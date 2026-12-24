@@ -31,6 +31,8 @@ spec:
       imagePullPolicy: Never
       restartPolicy: Always
       args: [/domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f50, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51]
+      env:
+        - { name: RUST_LOG, value: "info,ix_native::gpu=debug" }
       securityContext: &security
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

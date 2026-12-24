@@ -57,3 +57,30 @@ typedef struct ix_completion
     uint32_t finished; /* incremented for each signal */
     uint32_t* wake;    /* then incremented, with a futex wake */
 } ix_completion;
+
+typedef enum ix_log_level
+{
+    IX_LOG_LEVEL_ERROR,
+    IX_LOG_LEVEL_WARN,
+    IX_LOG_LEVEL_INFO,
+    IX_LOG_LEVEL_DEBUG,
+    IX_LOG_LEVEL_TRACE,
+} ix_log_level;
+
+typedef enum ix_log_interest
+{
+    IX_LOG_INTEREST_UNKNOWN,   /* the site is not registered yet */
+    IX_LOG_INTEREST_NEVER,
+    IX_LOG_INTEREST_SOMETIMES,
+} ix_log_interest;
+
+/* One log statement in the source code. It exists until the process ends. */
+typedef struct ix_log_site
+{
+    char const* target;
+    char const* file;
+    uint32_t line;
+    uint32_t level;
+    uint32_t interest;    /* atomic, written by the handler */
+    void const* callsite; /* belongs to the handler */
+} ix_log_site;

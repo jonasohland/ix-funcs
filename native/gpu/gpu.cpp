@@ -9,6 +9,8 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <ix/log.hpp>
+
 namespace ix
 {
     namespace
@@ -75,12 +77,16 @@ namespace ix
     {
         useGpu(gpu);
         checkCuda(cudaStreamCreate(&_stream), "cudaStreamCreate");
+        IX_LOG_DEBUG("created a stream on GPU {}", gpu);
     }
 
     Stream::~Stream()
     {
         cudaSetDevice(_gpu);
-        cudaStreamSynchronize(_stream);
+        if (auto const status = cudaStreamSynchronize(_stream); status != cudaSuccess)
+        {
+            IX_LOG_ERROR("cudaStreamSynchronize: {}", cudaGetErrorString(status));
+        }
         cudaStreamDestroy(_stream);
     }
 

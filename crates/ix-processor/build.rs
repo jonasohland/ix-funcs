@@ -24,6 +24,7 @@ fn main() {
         println!("cargo:rustc-link-search=native={native}/lib");
         println!("cargo:rustc-link-lib=static=ix_capi");
         println!("cargo:rustc-link-lib=static=ix_gpu");
+        println!("cargo:rustc-link-lib=static=ix_log");
     }
     if let Ok(cuda) = env::var("IX_CUDA_LIB_DIR") {
         println!("cargo:rustc-link-search=native={cuda}");

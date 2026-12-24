@@ -147,6 +147,17 @@ ix_status ix_stream_signal(ix_stream* stream, ix_completion* completion, ix_erro
 ix_status ix_stream_check(ix_stream* stream, ix_error* error);
 void ix_stream_destroy(ix_stream* stream); /* waits for the work */
 
+/* Log */
+
+typedef struct ix_log_handler
+{
+    void (*register_site)(ix_log_site* site);
+    void (*write)(ix_log_site const* site, char const* message, size_t length);
+} ix_log_handler;
+
+/* The first call sets the handler, and later calls have no effect. The handler can be called from any thread. */
+void ix_log_set_handler(ix_log_handler const* handler);
+
 #ifdef __cplusplus
 }
 #endif

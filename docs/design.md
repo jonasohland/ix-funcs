@@ -74,6 +74,16 @@ Structs that both languages use, such as parameters, are defined in `.proto` fil
 
 Parameters take effect at a TAI time. The core applies a set to the first grain at or after this time. A time is used instead of a grain index, because an index has a meaning only at one rate. For each tick, Rust code of the function calculates the position of transitions, such as a mix over 25 frames, and passes the result to the processor.
 
+## Log
+
+Rust and C++ code both write to `tracing`. `ix-logging` writes the events to stderr, and `RUST_LOG` sets the filter. The default is `info`.
+
+The output has its own thread and a bounded queue, so that a loop does not wait for it. If the queue is full, events are lost. The management layer can take over this work later, which saves the thread.
+
+An enabled event is still formatted on the thread that writes it. Messages that a loop writes for each tick therefore use the level trace.
+
+MXL writes its own log messages to stdout, and `MXL_LOG_LEVEL` sets their level. They do not go to `tracing`.
+
 ## gRPC
 
 Each media function has its own strongly typed service for its parameters.
@@ -105,11 +115,13 @@ crates/
   ix-core/            loops, inputs, outputs, sources, sinks, MXL
   ix-management/      gRPC server, schedule, metrics
   ix-processor/       Rust side of the C API
+  ix-logging/         log output of a media function
   ix-codegen/         generator, as a library and a command
   test-pattern/       writes and checks a flow in tests
 native/
   include/ix/         C++ headers, and types.h with the data shared with Rust
   capi/               C functions between Rust and C++
+  log/                log macros for C++
   gpu/                CUDA helper
   av/                 audio and video code shared by the processors
 functions/

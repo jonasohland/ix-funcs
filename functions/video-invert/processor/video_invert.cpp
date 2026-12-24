@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include <ix/av/invert.hpp>
+#include <ix/log.hpp>
 
 VideoInvert::VideoInvert(Config const& config)
 {
@@ -10,6 +11,7 @@ VideoInvert::VideoInvert(Config const& config)
     {
         throw std::invalid_argument{"the pixel format is not v210"};
     }
+    IX_LOG_INFO("created for {}x{} v210", config.format.width, config.format.height);
 }
 
 void VideoInvert::process(ix::Tick const&, Params const& params, Values const&, ix::Inputs in, ix::Outputs out, ix::Stream& stream)

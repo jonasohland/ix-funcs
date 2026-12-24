@@ -50,6 +50,7 @@ rustPlatform.buildRustPackage {
   cargoTestFlags = [
     "--package=${name}"
     "--package=ix-core"
+    "--package=ix-processor"
   ];
 
   nativeBuildInputs = [

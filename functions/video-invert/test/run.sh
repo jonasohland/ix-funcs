@@ -69,7 +69,9 @@ for node in "${nodes[@]}"; do
     | map("\(.name)=\(.state.terminated.exitCode)/\(.restartCount)") | sort | join(" ")')
   echo "exit codes/restarts: $codes"
   if [[ $codes == "early-writer=0/0 first=0/0 inverted-once=0/0 inverted-twice=0/0 second=0/0 writer=0/0" ]] &&
-    kubectl -n "$namespace" logs "$pod" -c first | grep -q "the input is open again"; then
+    log=$(kubectl -n "$namespace" logs "$pod" -c first) &&
+    grep -q "the input is open again" <<<"$log" &&
+    grep -q "DEBUG ix_native::gpu: created a stream" <<<"$log"; then
     echo "== $pod: PASS"
   else
     echo "== $pod: FAIL"

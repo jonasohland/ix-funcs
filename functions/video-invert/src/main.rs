@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("usage: video-invert <domain> <input-flow-id> <output-flow-id> [--bypass]".into()),
     };
 
+    let _logging = ix_logging::init();
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, stop.clone())?;
@@ -76,9 +77,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let instance = instance.clone();
         move || instance.time()
     });
-    println!("running with {} threads", std::fs::read_dir("/proc/self/task")?.count());
+    tracing::info!("running with {} threads", std::fs::read_dir("/proc/self/task")?.count());
     while invert.run_until(&counter, &stop)? == End::InputClosed {
-        println!("the input is closed");
+        tracing::info!("the input is closed");
         let Some(source) = open_input(&instance, input_id, &stop) else {
             break;
         };
@@ -87,19 +88,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Err("the format of the input has changed".into());
         }
         invert.reconnect(source, |process, source| process.connect((source.directory(), source.grain_count())))?;
-        println!("the input is open again");
+        tracing::info!("the input is open again");
     }
 
     let stats = invert.stats();
-    println!(
+    tracing::info!(
         "{} grains, {} lost, {} overwritten, {} dropped",
-        stats.grains, stats.lost, stats.overwritten, stats.dropped
+        stats.grains,
+        stats.lost,
+        stats.overwritten,
+        stats.dropped
     );
     if let Some([processing, latency]) = stats.timings() {
-        println!("processing: median {:.0} us, max {:.0} us", processing.0, processing.1);
-        println!("input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1);
+        tracing::info!("processing: median {:.0} us, max {:.0} us", processing.0, processing.1);
+        tracing::info!("input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1);
     }
-    println!("ended with {} threads", std::fs::read_dir("/proc/self/task")?.count());
+    tracing::info!("ended with {} threads", std::fs::read_dir("/proc/self/task")?.count());
     Ok(())
 }
 

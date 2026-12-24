@@ -6,9 +6,11 @@ publish.workspace = true
 
 [dependencies]
 ix-core = { workspace = true, features = ["gpu"] }
+ix-logging.workspace = true
 ix-processor.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
+tracing.workspace = true
 
 [build-dependencies]
 bindgen.workspace = true

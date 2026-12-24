@@ -4,10 +4,11 @@ Rough draft, 2026-12-24. The core is described in `core.md`. The split between R
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
-The API has two parts, which are both in `ix/capi.h`:
+The API has three parts, which are all in `ix/capi.h`:
 
 - The processor type, which each processor implements.
 - The GPU helper, a small C++ library that makes the CUDA calls for the core. The core decides when they are made and owns the handles.
+- The log handler, see "Log".
 
 ## Generated structs
 
@@ -89,7 +90,7 @@ The C functions are a thin layer on top of C++ code that does not know them:
 | Directory | Content | Can include |
 |---|---|---|
 | `native/include/ix/types.h` | Plain data that Rust and C++ share: enums, formats, frames, ticks | Nothing else |
-| `native/include`, `native/gpu`, `native/av` | C++ classes and functions, which report errors with exceptions | `types.h` |
+| `native/include`, `native/log`, `native/gpu`, `native/av` | C++ classes and functions, which report errors with exceptions | `types.h` |
 | `native/capi` | C functions, status codes, handles, and the template that adapts a processor class | Everything |
 | `functions/<name>/processor` | The processor class and `types.h` with its generated structs | C++ headers |
 | `functions/<name>/processor/capi` | The exported symbol of the processor | Everything |
@@ -162,6 +163,33 @@ typedef struct ix_completion
     uint32_t finished; /* incremented for each signal */
     uint32_t* wake;    /* then incremented, with a futex wake */
 } ix_completion;
+
+typedef enum ix_log_level
+{
+    IX_LOG_LEVEL_ERROR,
+    IX_LOG_LEVEL_WARN,
+    IX_LOG_LEVEL_INFO,
+    IX_LOG_LEVEL_DEBUG,
+    IX_LOG_LEVEL_TRACE,
+} ix_log_level;
+
+typedef enum ix_log_interest
+{
+    IX_LOG_INTEREST_UNKNOWN,   /* the site is not registered yet */
+    IX_LOG_INTEREST_NEVER,
+    IX_LOG_INTEREST_SOMETIMES,
+} ix_log_interest;
+
+/* One log statement in the source code. It exists until the process ends. */
+typedef struct ix_log_site
+{
+    char const* target;
+    char const* file;
+    uint32_t line;
+    uint32_t level;
+    uint32_t interest;    /* atomic, written by the handler */
+    void const* callsite; /* belongs to the handler */
+} ix_log_site;
 ```
 
 `ix/capi.h`:
@@ -314,6 +342,17 @@ ix_status ix_stream_signal(ix_stream* stream, ix_completion* completion, ix_erro
 ix_status ix_stream_check(ix_stream* stream, ix_error* error);
 void ix_stream_destroy(ix_stream* stream); /* waits for the work */
 
+/* Log */
+
+typedef struct ix_log_handler
+{
+    void (*register_site)(ix_log_site* site);
+    void (*write)(ix_log_site const* site, char const* message, size_t length);
+} ix_log_handler;
+
+/* The first call sets the handler, and later calls have no effect. The handler can be called from any thread. */
+void ix_log_set_handler(ix_log_handler const* handler);
+
 #ifdef __cplusplus
 }
 #endif
@@ -388,8 +427,31 @@ The functions call `ix::Stream` and the memory functions in `ix/gpu.hpp`.
 ## Errors
 
 - No call lets a C++ exception through. A call that fails writes a message to `error`.
-- The C++ code never calls Rust, so a Rust panic cannot reach it.
+- The C++ code calls Rust only through the log handler. These functions are `extern "C"`, so a panic in them ends the process and does not reach C++.
 - If `create` fails, the instance is not started and the gRPC call or the startup fails. If `process` or a stream fails, the process ends.
+
+## Log
+
+C++ code writes log messages with macros from `ix/log.hpp`, which have the syntax of `std::format`:
+
+```cpp
+IX_LOG_INFO("created for {}x{} v210", config.format.width, config.format.height);
+```
+
+There is one macro for each level of `tracing`: `IX_LOG_ERROR`, `IX_LOG_WARN`, `IX_LOG_INFO`, `IX_LOG_DEBUG` and `IX_LOG_TRACE`. They also work in `.cu` files, but not in device code.
+
+Each statement is a call site in `tracing`, as if it was written in Rust. It has its own level, target, file and line, and it belongs to the current span of the calling thread. This works as follows:
+
+1. The macro creates a static `ix_log_site`. On its first use, the C++ code registers it with the handler.
+2. Rust creates the call site for it. `tracing` then sets `interest` in the site, and sets it again if the filter changes.
+3. A disabled statement only reads `interest`. It does not call Rust, evaluate its arguments or format anything.
+4. An enabled statement formats the message in a buffer on the stack, without allocating memory, and calls the handler. The part after 1024 bytes is cut off.
+
+`IX_LOG_TARGET` is the target. CMake sets it for each library, for example `ix_native::gpu` for the GPU helper and `video_invert::processor` for a processor. The filter `video_invert=debug` therefore applies to the Rust and the C++ code of this function.
+
+`ix-processor` sets the handler before the first call into C++. Without a handler, for example in a C++ program for tests, the messages up to level info go to stderr.
+
+Messages have no structured fields yet.
 
 ## Decoders and encoders
 

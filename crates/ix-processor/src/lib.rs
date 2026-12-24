@@ -1,5 +1,7 @@
 //! Rust side of the C API for processors and the GPU helper.
 
+pub use log::forward_to_tracing;
+
 use std::{
     ffi::{CStr, c_void},
     mem::size_of,
@@ -9,6 +11,8 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
+
+mod log;
 
 #[allow(non_camel_case_types, non_upper_case_globals, non_snake_case)]
 pub mod ffi {
@@ -26,6 +30,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn call(function: impl FnOnce(*mut ffi::ix_error) -> ffi::ix_status) -> Result<()> {
+    log::forward_to_tracing();
     let mut error = ffi::ix_error::default();
     let status = function(&mut error);
     if status == ffi::IX_OK {
