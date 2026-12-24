@@ -1,0 +1,16 @@
+[package]
+name = "ix-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+gpu = ["dep:ix-processor"]
+
+[dependencies]
+ix-processor = { workspace = true, optional = true }
+libc.workspace = true
+mxl.workspace = true
+mxl-sys.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

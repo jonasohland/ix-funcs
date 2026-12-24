@@ -1,0 +1,77 @@
+# Template for run.sh, which replaces the names between @ characters.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: video-invert-@NODE@
+  labels:
+    app.kubernetes.io/name: video-invert-test
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/hostname: @NODE@
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: domain
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+  # Kubernetes sends SIGTERM to these containers when the others have ended.
+  initContainers:
+    - name: first
+      image: @IMAGE@
+      # The image is imported into containerd on the node. There is no registry.
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args: [/domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f50, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51]
+      securityContext: &security
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources: &resources
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts: &domain
+        - { name: domain, mountPath: /domain }
+    - name: second
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args: [/domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f52]
+      securityContext: *security
+      resources: *resources
+      volumeMounts: *domain
+    # Ends before the other containers start, so the first instance has to open its input again.
+    - name: early-writer
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f50, "100"]
+      securityContext: *security
+      volumeMounts: *domain
+  containers:
+    - name: writer
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f50, "1100"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: inverted-once
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check, /domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51, "500", --inverted]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: inverted-twice
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check, /domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f52, "500"]
+      securityContext: *security
+      volumeMounts: *domain

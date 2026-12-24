@@ -1,0 +1,163 @@
+# Media function design
+
+Rough draft, 2026-12-24.
+
+## Scope
+
+This repository contains media functions for a dynamic media facility (DMF) and the code they need. A media function is one container that reads media from MXL flows, processes it and writes MXL flows. Inputs and outputs at the edge of the facility use other transports on one side. Orchestration, user interfaces and gateways for browsers or NMOS are outside this repository.
+
+MXL is the media exchange. Nix flakes manage dependencies and build the container images.
+
+## Structure of a media function
+
+A media function is one process with three parts:
+
+| Part | Language | Content |
+|---|---|---|
+| Management layer | Rust | gRPC server, parameter checks, schedule, opening flows, metrics |
+| Core | Rust | Loops, waiting, deadlines, inputs, outputs, sources and sinks, MXL flows |
+| Processors | C++ | Processing steps on the CPU or GPU, and a helper for CUDA calls |
+
+The management layer and the core are the same for all media functions, except for the gRPC service and the declaration of the loops. A function that mostly uses the network, such as an HLS streamer, can be written completely in Rust. Decoders and encoders can be C or C++ libraries that a source or sink in Rust calls.
+
+Media stays in shared memory or on the GPU. Rust passes pointers to the processor, so a tick needs only a few calls between the languages.
+
+A crash in any part ends the process. Kubernetes restarts the container.
+
+## Core
+
+The topology is static. Processing steps, output formats and buffers are fixed when an instance is created, and all buffers are allocated then. The steps of a processor are called in a fixed order by ordinary C++ code. There is no generic graph engine. The core is described in `core.md`.
+
+These things change at runtime:
+
+- Parameters.
+- The flow connected to an input, if the input accepts the format of the new flow. Each input declares its accepted formats and a maximum size, and its buffers are allocated for that maximum. A mixer accepts one format, a multiviewer accepts many.
+
+Processing steps are C++ libraries in `native/av` that several processors can use. A step gets input buffers, output buffers and parameters. It does not know about MXL, gRPC or what triggers it, so it can be tested offline.
+
+### Buffers and GPU memory
+
+A buffer has a memory location, host or GPU. The core moves media to the location that a processor needs. The location of a flow is a property of the connection, not of the topology.
+
+A GPU step adds its work to a CUDA stream and returns. The core waits for the GPU once, before it commits the grain. A committed grain is always complete, and this will also be true for GPU-native exchange.
+
+MXL flows are in host memory today, so GPU functions copy each input grain to the GPU. An output kernel can write directly into the grain if the grain is registered with CUDA. MXL maps input grains read-only, and `cudaHostRegister` does not support read-only memory on the current hosts. The core therefore maps input grains a second time with write access and registers this mapping. A function needs write permission for the domain because of this.
+
+The MXL TSC is working on GPU-native exchange, where media stays on the GPU between functions. It will replace the copies in the core when it is available. The host path stays for CPU functions. Read-only access to GPU grains is planned in MXL but not fully specified. Inputs are `const` for the processors, and nothing relies on MXL to enforce it.
+
+### Reconnecting and writer restarts
+
+If a writer exits or crashes, its memory stays valid until a new writer allocates new memory. Readers do not crash, but they get no new grains and must open the flow again after the writer has restarted. For host flows, MXL returns `MXL_ERR_FLOW_INVALID` when the flow has been replaced.
+
+Reopening and reconnecting use the same code. The management layer opens the flow and checks its format. The loop switches to it between two grains. The old mapping is released after all GPU work that uses it has finished.
+
+### Timing
+
+DMF and MXL are asynchronous. A media function processes a grain as soon as the upstream producer has committed it. It does not wait for a clock.
+
+All flows share one time base. At a given grain rate, each grain index maps to a TAI timestamp, counted from the SMPTE 2059-1 epoch. An output grain keeps the timestamp of the input it was made from. A function that receives media from outside the facility computes the index from the origin timestamp, or from the current time if there is none. The system and TAI clocks of all hosts are synchronized through PTP to a GPS receiver, so functions can rely on correct TAI time on every host.
+
+Media is aligned in two cases only:
+
+- A function processes several inputs that must be aligned, such as a mixer. Each output index gives a timestamp, and the timestamp gives the index to read from each input at the rate of that input. This also covers inputs with different grain rates, and audio with video. The function waits until this data is available on all inputs that it needs.
+- A function sends media to a synchronous system, such as ST 2110. It sends each grain at the time of its index plus an offset.
+
+All other functions wait for their producer without a deadline. If the producer stops, they produce no output until it continues. They do not repeat grains or generate black. If a function is too slow and MXL has already overwritten the next grain, it continues with a newer grain and reports the lost ones.
+
+When media is aligned, a missing grain is replaced after a deadline, so that one failed source does not stop the output. The function repeats the last grain, switches to black after a configurable number of repeats, and sends an event. Missing audio is replaced with silence and is not repeated. The deadline is the time of the grain index plus an offset. The offset must cover the latency of all functions upstream. Only the control plane knows the whole chain, so it sets the offset as a parameter. The function reports how late its input grains are, so that the control plane can choose the value.
+
+## API between Rust and C++
+
+The core calls a C++ processor through a small C ABI, which is the same for all media functions. It is described in `c-api.md`. All state of a processor belongs to its handle, so that one process can run several instances later. C++ exceptions and Rust panics do not cross the ABI.
+
+Structs that both languages use, such as parameters, are defined in `.proto` files. A generator creates plain C structs from them, and the Rust conversion from the gRPC messages with the checks of limits. The processors do not use protobuf.
+
+Parameters take effect at a TAI time. The core applies a set to the first grain at or after this time. A time is used instead of a grain index, because an index has a meaning only at one rate. For each tick, Rust code of the function calculates the position of transitions, such as a mix over 25 frames, and passes the result to the processor.
+
+## gRPC
+
+Each media function has its own strongly typed service for its parameters.
+
+- All media functions also have a common service for lifecycle, connections, supported formats and health, so that an orchestrator does not need code for each function.
+- Controls that change quickly, such as faders, use a streaming call.
+- The connection uses mutual TLS. Client certificates come from a CA that is only used for the control plane, so that a media function cannot control another one with its own server certificate.
+
+Access is all or nothing: a client that is authenticated as the control plane can use every call, and all other clients are rejected. Permissions of individual users are handled in the control plane.
+
+A media function does not store its state. A higher layer owns the desired state and applies it again after a restart. An instance ID in the common service changes with each start, so that the higher layer can detect one.
+
+### Output flows
+
+The control plane assigns the IDs of all output flows and the name of the instance, and passes them in when it creates an instance. The function builds the rest of the flow definition from its configured format. The group hint contains the instance name, as MXL requires.
+
+A restarted function writes to the same flow IDs, so its readers can open the flows again without new configuration. If a flow with the ID already exists, MXL opens it instead of creating a new one. The function then checks that the format of the existing flow matches its own, and fails with an error if it does not.
+
+Only one instance writes to a flow ID. Kubernetes deployments use the `Recreate` strategy, because a rolling update starts the new pod before it stops the old one. The gap during an update is accepted.
+
+## Repository layout
+
+All Rust code is in one Cargo workspace, and all C++ code in one CMake project. Each media function has its own directory.
+
+```
+Cargo.toml  CMakeLists.txt  flake.nix
+proto/ix/             common gRPC service, options for the generator
+crates/
+  ix-core/            loops, inputs, outputs, sources, sinks, MXL
+  ix-management/      gRPC server, schedule, metrics
+  ix-processor/       Rust side of the C API
+  ix-codegen/         generator, as a library and a command
+  test-pattern/       writes and checks a flow in tests
+native/
+  include/ix/         C API header, C++ templates
+  gpu/                CUDA helper
+  av/                 audio and video code shared by the processors
+functions/
+  video-mixer/
+    proto/            service, and a separate file for internal values
+    src/              loops, prepare, checks
+    processor/        C++ and CUDA code, only if the function needs it
+nix/  docs/
+```
+
+`native/av` has the processing steps and other code that several functions use. Its subdirectories are added when the code exists.
+
+## Build and deployment
+
+The parts are built in this order:
+
+1. Cargo builds the generator.
+2. CMake runs the generator for the C headers and builds static libraries.
+3. The `build.rs` of each function uses the same generator for the Rust conversions, runs `bindgen` and links the C++ libraries.
+4. Nix creates one image per function.
+
+`build.rs` finds the C++ libraries through an environment variable and does not start CMake. A change in Rust code then does not compile the CUDA code again. A script runs both builds for development.
+
+- `ix-core` has a `gpu` feature. The image of a function that does not use it has no CUDA libraries.
+- Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.
+- The Rust crates of MXL are a Cargo dependency with the same commit as the flake input. They use `mxl-sdk` through `MXL_PREBUILT_DIR`. This was tested with a small program. MXL is loaded at run time, so the path of the library is set in the binary when it is built.
+- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster.
+
+`functions/video-invert` tests the complete path: the CMake and Cargo builds, a Rust binary with the static C++ and CUDA libraries, the Nix image and two chained instances on each GPU node. `functions/video-invert/test/run.sh` runs the test. The tests of the core run without a GPU, also in the Nix build.
+
+The containers are unprivileged and share each GPU through MPS.
+
+- The image has no NVIDIA driver. The node mounts it at `/run/opengl-driver`.
+- `nix/mxl-sdk.nix` has only the MXL libraries and headers. The full MXL package has a closure of 912 MiB because it includes GStreamer.
+- Images are built for x86_64 on a cluster node, because the development machine is aarch64.
+- There is no registry yet. Images are imported into containerd over SSH.
+
+A fatal GPU fault in one container ends all CUDA programs on that GPU, because they share it through MPS.
+
+Median times for one 1080p v210 grain, including a small test kernel. A frame lasts 20 ms at 50 frames per second.
+
+| | RTX 4000 Ada | RTX A5000 |
+|---|---|---|
+| Write, copy to the grain | 0.35 ms | 0.88 to 1.01 ms |
+| Write, directly into the grain | 0.23 ms | 0.46 ms |
+| Read, copy to the GPU | 0.47 to 0.59 ms | 1.0 ms |
+
+## Open points
+
+- Where images are stored.
+- How the generator is implemented.
+- The subdirectories of `native/av`.

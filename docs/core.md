@@ -1,0 +1,500 @@
+# Core library
+
+Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
+
+`crates/ix-core` has a first part of it: a `follow` loop with one flow source, one flow sink and one processor, `futex_waitv`, and the second mapping for CUDA. `functions/video-invert` uses it. `Setup`, the traits for sources and sinks, `timeline`, the schedule, audio, events and queue sinks do not exist yet. In this version, the uploads and downloads are in the code that calls the processor and not in the input and output.
+
+## Model
+
+The core is a Rust library. It has the loops, inputs, outputs, sources and sinks, and it reads and writes the MXL flows. The processing steps are in a processor, which is written in C++ or, if the processing is simple, in Rust.
+
+A media function has one or more loops. A loop runs once for each output grain, or for each input grain if there is no output. It calls a processor, or passes one input on to one output without changing it.
+
+- A source provides media, for example from an MXL flow, a file or a browser engine. It can have its own threads.
+- An input is a slot of a function. It is connected to a source, selects grains from it, moves them to the memory that the processor needs and replaces missing ones.
+- A processor calculates the outputs of one tick from the inputs and the parameters.
+- An output is a slot of a function that passes finished media to a sink.
+- A sink takes the media, for example an MXL flow, an encoder or a network sender. It can have its own threads.
+
+A processor does not know sources, sinks, loops or MXL.
+
+Interlaced video is not supported for now.
+
+A receiver for a network protocol can write directly into an MXL flow. It has no input and no processor, and does not use the source interface.
+
+## Media function
+
+A function declares its inputs, outputs and loops through `Setup`. All memory is allocated when this has returned. The topology cannot change after that.
+
+```rust
+pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
+    let format = config.format;
+    let a = setup.video_input("a", Location::Gpu, InputOptions::new(Accepts::only(format)));
+    let b = setup.video_input("b", Location::Gpu, InputOptions::new(Accepts::only(format)));
+    let program = setup.video_output("program", Location::Gpu, format);
+
+    setup.timeline(format.rate, Loop {
+        inputs: vec![a, b],
+        outputs: vec![program],
+        prepare: move |tick: Tick, params: &Params, inputs: &mut Inputs| {
+            let amount = amount_of_b(tick, params);
+            if amount == 1.0 { inputs.skip(a); }
+            if amount == 0.0 { inputs.skip(b); }
+            Values { amount }
+        },
+        process: Native::new(ix_video_mixer(), config)?,
+    });
+    Ok(())
+}
+```
+
+`Config`, `Params` and `Values` are generated structs that Rust and C++ share. `Native` calls a C++ processor through the C API. A processor in Rust implements the same trait as `Native`.
+
+For each tick, a loop does these steps:
+
+1. It calls `prepare`. The function can skip inputs for this tick, control local sources, and calculates the values for the processor. An input that is skipped is not waited for or copied. A mixer skips the inputs that are not on air.
+2. It waits for the remaining inputs.
+3. It calls the processor with the tick, the parameters, the values, the inputs and the outputs.
+4. It waits for the GPU and commits the outputs.
+
+`prepare` and the processor do not wait or allocate memory. Both get the same parameters. `prepare` can keep state between ticks, but a transition is calculated from its times.
+
+A loop lists its inputs and outputs. `Setup` reports an error if an input or output belongs to no loop or to several, or if the slots of the loop do not match the slots that the processor declares.
+
+Each processor belongs to one loop, and only this loop calls it. A processor therefore needs no locks.
+
+### Loops without a processor
+
+A recorder, an HLS streamer or a simple clip player does not change the media. Its loop has no processor and connects one input to one output:
+
+```rust
+setup.follow(video, Pass { input: video, output: recording });
+```
+
+The input copies the grain directly into the buffer of the sink, from host to host or from host to GPU. There is only one copy. It is needed because a grain in a flow is only valid until the writer overwrites it, by default after about 200 ms, and a sink with its own thread can need it for longer. A reader cannot stop the writer from overwriting a grain. In a clip player, the copy moves the decoded frame into the grain of the output flow.
+
+The other steps of the loop stay the same. There is no `prepare`, unless the function controls a local source. After the copy, the loop checks that the grain was not overwritten during it.
+
+If a grain is lost, a `follow` loop commits an invalid grain. A `timeline` loop repeats the last good frame, so the input keeps the last good frame until the next one is available. Audio is replaced with silence.
+
+`Setup` reports an error if the input accepts a format that the output does not have, or if the input uses `before` or `after`.
+
+### Parameters and values
+
+- Parameters are what the control plane has set, for example the layout of a multiviewer. They are part of the gRPC service.
+- Values are what `prepare` has calculated for this tick, for example the mix amount or the current area of a tile that moves. They are not part of the gRPC service.
+
+The management layer passes a schedule to the core: a list of complete parameter sets, ordered by TAI time. The first entry is the set that is active now. The entries after it are changes in the future. In each tick, a loop uses the last entry whose time is not after the time of the tick. A new schedule replaces the old one completely.
+
+The schedule is needed because the sets are complete. Example: a cut is scheduled in one second, and the operator then moves a fader. If the core had a queue of sets, the scheduled set would reset the fader when it takes effect, because it was created before. The management layer therefore keeps the list of changes, applies them in order, and submits the resulting schedule again after each change.
+
+The management layer exchanges the pointer to the schedule atomically, and each loop takes the newest one at the start of a tick. No side waits for the other. A loop does not free an old schedule. It passes it back to the management layer, because freeing memory can take time.
+
+## Time
+
+```rust
+pub struct Tick {
+    pub index: u64,      // exact, identifies the output grain
+    pub time: Timestamp, // TAI time of the index
+}
+```
+
+The index has a meaning only at the rate of the loop. The time is used for everything that does not depend on this rate, such as parameters, transitions and clip positions. It is rounded to nanoseconds, so conversions between rates start from the index.
+
+A transition is calculated from its start time and the time of the tick, not by counting ticks. A lost grain then does not change the transition.
+
+## Position
+
+```rust
+pub struct Position {
+    pub index: u64, // grain of the source
+    pub phase: f32, // 0 to 1, position between this grain and the next
+}
+```
+
+Each source converts a tick into a position. For a flow, the position is the grain that contains the output time. For a clip, it is the frame that has to be played at that time.
+
+The phase is 0 if the source and the output have the same rate and play at normal speed. Frame rate conversion and slow motion use it to interpolate.
+
+The position in a flow is calculated from the index of the tick, the rate of the loop and the rate of the flow. The calculation uses integers and rounds down. If the rates are equal, the index is used as it is. `mxlTimestampToIndex` is not used for this, because it rounds to the nearest index. For an input with 25 grains per second and an output with 50, it would select grains that are not due yet.
+
+## Source
+
+```rust
+pub trait Source: Send {
+    fn advance(&mut self, tick: Tick);
+    fn position(&self) -> Option<Position>;
+    fn newest(&self) -> Option<u64>;
+    fn notification(&self) -> Option<Notification>;
+    fn check(&mut self, index: u64) -> Availability;
+    fn grain(&mut self, index: u64) -> Option<Grain>;
+}
+```
+
+None of these functions block.
+
+- `advance` is called once per tick, before the other functions. A clip source moves its playback position here and requests the next frames from its decoder thread.
+- `position` is empty if the source has no position, for example a browser engine that only has a newest frame.
+- `notification` returns the address and the current value of the counter of an MXL flow. It is empty for a local source, which increments the counter of the loop thread instead. See "Waiting".
+- `check` returns `Ready`, `Pending` if the grain is not there yet, `Lost` if it can no longer be read, or `Closed` if the source has to be opened again.
+- `grain` returns a view of the media with its format and memory location. It keeps the memory allocated and mapped until the loop drops it, which the loop does after the GPU work of the tick has finished.
+
+### Flow source
+
+This source reads an MXL flow. The media stays in the ring buffer of the flow.
+
+| MXL result | Meaning |
+|---|---|
+| `MXL_STATUS_OK`, index matches | `Ready` |
+| `MXL_STATUS_OK`, index does not match | `Lost`, the ring buffer still has an older grain in this position |
+| `MXL_STATUS_OK` with `MXL_GRAIN_FLAG_INVALID` | `Lost`, the producer has marked the grain as invalid or has skipped it |
+| `MXL_ERR_TIMEOUT`, `MXL_ERR_OUT_OF_RANGE_TOO_EARLY` | `Pending` |
+| `MXL_ERR_OUT_OF_RANGE_TOO_LATE` | `Lost` |
+| `MXL_ERR_FLOW_INVALID` | `Closed` |
+
+If a running writer skips indexes, MXL marks the skipped grains as invalid. This does not work across a writer crash. A new writer opens the existing flow and does not know the last index of the old one, so the grains between them are not marked. A read of such an index returns `MXL_STATUS_OK` and an older grain without the invalid flag. The MXL reader does not compare the index, so the flow source does. This was tested with MXL 1.1.0 by killing a writer.
+
+A flow keeps 200 ms of media by default, which is 10 grains at 50 grains per second. A writer can overwrite a grain while a slow function is still reading it. After the work of the tick has finished, the loop therefore checks that all grains read directly from a flow are still available. If not, it marks the output grain as invalid and reports it.
+
+The flow source only uses the MXL functions that do not block.
+
+Another process can change the memory of a flow at any time. The core therefore handles it with raw pointers and does not keep Rust references to it.
+
+### MXL bindings
+
+The core has its own thin wrapper around `mxl-sys`. It uses the `mxl` crate only to load the library and for its error type, for these reasons:
+
+- In the `mxl` crate, a grain cannot be marked as invalid.
+- An open grain borrows the writer, so a loop cannot keep it while it waits for the GPU.
+- The handle of an instance is not public. Using `mxl-sys` only for writing would need a second instance.
+
+An MXL instance has one reader for each flow ID and returns the same one again as long as it is open. This has two consequences:
+
+- A source must be released before its flow can be opened again. Otherwise the new source has the old, closed flow.
+- Two inputs with the same flow share a reader. MXL readers are not thread-safe, so this must be solved before a function can have several loops that read the same flow.
+
+A new flow has the head index 0 until the first grain is written. The source then reports that there is no newest grain, and the loop waits.
+
+### Local sources
+
+Clip decoders, replay stores and browser engines have their own threads. They write into a fixed pool of buffers that is allocated when the instance is created, and pass complete grains to the loop through a bounded queue. A buffer returns to the pool when the loop has released it. If the pool is empty, the source thread waits. The loop never waits for the pool.
+
+The source and its queue are written in Rust. A decoder can be a C or C++ library that the source thread calls.
+
+A clip source has these transport parameters: clip, start time, start position and speed. The position follows from the time of the tick. If the speed changes while the clip plays, `advance` continues from the current position with the new speed. The source reports an event when the frames at the start position are decoded and the clip can start without delay.
+
+## Input
+
+```rust
+setup.video_input("tile0", Location::Gpu, InputOptions {
+    accepts: Accepts { pixels: &[V210, V210A], max_width: 3840, max_height: 2160, rate: None },
+    select: Select::Latest,
+    before: 0,
+    after: 0,
+});
+```
+
+| Property | Values | Default |
+|---|---|---|
+| Kind | Video, audio, data or clip | |
+| Location | `Host` or `Gpu`, for video and clips. Audio and data are always in host memory | |
+| `accepts` | Pixel formats, maximum size, grain rate | None, must be set |
+| `select` | `At`: the grain at the output time. `Latest`: the newest grain | `At` |
+| `before`, `after` | Number of additional grains around the position | 0 |
+
+Memory is allocated for the maximum of `accepts`. The accepted formats can come from the configuration of the instance.
+
+The kind fixes the source. A video input reads an MXL flow. A clip input reads a clip source and has an additional function for transport parameters, which `prepare` calls.
+
+`after` adds latency, because the function has to wait for later grains. The deadline offset must include it. `Latest` cannot be combined with `before` or `after`, and never waits.
+
+### What the processor gets
+
+| Value | Content |
+|---|---|
+| Frames | The grain at the position and the window around it. Always valid memory |
+| State | `Live`, `Repeated`, `Replaced`, `Skipped` or `Unconnected` |
+| Age | Time between the tick and the grain |
+| Phase | Phase of the position |
+
+A processor that does not need the state can ignore it. `Repeated` is the last good grain. In the last three states, the frame is black.
+
+In C++, the type of a frame contains the memory location, so a step for the CPU does not compile with a GPU frame. The compiler cannot check this between Rust and C++. The processor declares the location of each slot, and `Setup` compares it.
+
+### Memory
+
+If the grain is already in the right location, the input passes on the view. Otherwise it copies the grain into a buffer of its own pool, or into the buffer of the sink if the loop has no processor. It keeps the copy while the grain is still needed, so that grains in a window, repeated grains and inputs with a lower rate are copied only once.
+
+A repeated grain needs its own copy or an unchanged ring buffer. A stopped writer does not overwrite its grains, so the last one can still be read from the flow. If the writer continues but one grain is lost, the previous grain is still in the ring buffer for some time. The input copies it before it is overwritten.
+
+### Upload to the GPU
+
+CUDA copies memory that is not registered with the CPU, and the calling thread is busy during this time. MXL maps flows read-only, and the current hosts cannot register read-only memory. The input therefore maps the grain files a second time with write access and registers this mapping. It never writes to it. CPU steps use the read-only mapping of MXL.
+
+This has these consequences:
+
+- A function needs write permission for the domain, also if it only reads flows. This is accepted until MXL has GPU-native exchange.
+- The names of the grain files and the payload offset of 8192 bytes are internal details of MXL. The code for them is in the same file as the code for the notification counter.
+- Registering a 1080p flow with 10 grains takes 60 to 100 ms. The management layer does this when it opens a flow, before the loop uses it.
+
+Measured in unprivileged pods, median for one 1080p grain:
+
+| | RTX 4000 Ada | RTX A5000 |
+|---|---|---|
+| CPU time to start the work, mapping of MXL | 591 µs | 944 µs |
+| CPU time to start the work, registered mapping | 33 µs | 53 µs |
+| Time until the work is done, mapping of MXL | 730 µs | 1123 µs |
+| Time until the work is done, registered mapping | 337 µs | 736 µs |
+
+### Audio
+
+The unit is the range of samples between two ticks. At 48 kHz and 60000/1001 ticks per second, the number of samples alternates between 800 and 801, so the processor gets the count with each call. `before` and `after` are numbers of samples.
+
+Audio is always copied into contiguous memory, one block per channel. The amount of data is small, and a range in an MXL ring buffer can consist of two parts. Missing audio is replaced with silence and is not repeated. The input fades in after a gap. It cannot fade out before one, because the samples before the gap have already been processed.
+
+### Ancillary data
+
+Missing data is replaced with an empty grain and is not repeated.
+
+## Output and sink
+
+### Output
+
+An output gives the processor the memory for the current tick. It belongs to one loop.
+
+| Kind | Memory |
+|---|---|
+| Video | One frame, on the host or the GPU |
+| Audio | Contiguous memory for the samples of the tick, one block per channel |
+| Data | One ancillary data grain. The processor sets the length |
+
+The memory is always valid. If the sink cannot take a grain, the output provides memory whose content is discarded, so the processor does not need to handle this.
+
+Each loop with GPU slots has one CUDA stream. The processor and the copies of the inputs and outputs add their work to it.
+
+The format is fixed when the instance is created.
+
+### Sink
+
+```rust
+pub trait Sink: Send {
+    fn open(&mut self, tick: Tick) -> Option<Buffer>;
+    fn commit(&mut self, tick: Tick, buffer: Buffer, validity: Validity);
+    fn drain(self: Box<Self>, deadline: Timestamp);
+}
+```
+
+- `open` returns the memory for one grain. It is empty if the sink has no free memory. The grain is then lost and reported.
+- `commit` passes the grain on. It is called after the GPU work has finished, and is also called for invalid grains.
+- `drain` is called on stop, after the loops have ended. A recorder writes its queue and finishes the file. This is the only function that blocks.
+
+A loop never waits for a sink.
+
+### End of a tick
+
+After the processor has returned, or the copy of a loop without a processor has been started, the loop does these steps:
+
+1. It adds the copies from GPU outputs to host memory to the stream, and then a host function that increments the counter of the loop thread.
+2. It returns from `run` and waits for the counter. Other loops can run on the thread during this time.
+3. It checks that no input grain was overwritten while it was used.
+4. It commits all outputs with the same validity.
+
+A loop has only one tick in progress. The next tick starts after the commit. The time for the processor, the GPU work and the copies must therefore be shorter than the period of the loop. Several ticks at the same time would only help if different parts of the GPU could work on them in parallel, and a flow writer can only have one open grain.
+
+### Flow sink
+
+This sink writes an MXL flow. A CPU function writes directly into the grain. For a GPU function, the memory of all grains is registered with CUDA when the instance is created, and the output is one of these:
+
+- The function writes into GPU memory, and the output copies the frame into the grain. This is the default. A step can read and overwrite the frame, for example for several layers.
+- The last step writes directly into the grain. In a test, this was faster by 0.12 ms on the RTX 4000 Ada. It is only possible if the step writes each word once and does not read it. The function selects it with an option of the output. The processor must be written for this.
+
+An invalid grain has `MXL_GRAIN_FLAG_INVALID` and all slices set, so that readers do not wait for it.
+
+If a flow already exists when the instance starts, its previous writer has crashed. The sink then reads the head index and does the following:
+
+- It writes one invalid grain directly after the head, or at the start of the ring buffer range if the gap is longer. When it writes the next grain, MXL marks the grains between them as invalid. Without this, readers get old grains from before the crash.
+- It does not write an index that is not after the head. MXL accepts such a grain from a new writer and moves the head backwards.
+
+Both were tested with MXL 1.1.0.
+
+### Queue sink
+
+Recorders, encoders and senders have their own thread. Each has a fixed pool of buffers that is allocated when the instance is created. `open` takes a buffer from the pool, `commit` puts it into a queue, and the sink thread returns it to the pool. If the pool is empty, new grains are lost and the loop continues. The memory of the pool is where the consumer needs it, for example on the GPU for a hardware encoder.
+
+A sink with several outputs, such as a recording with video and audio, has one queue for each output. Each output belongs to one loop, so a queue has one writer and one reader and needs no lock. The sink thread takes the entry with the earliest time from all queues. If one queue is empty, it waits for it for a limited time, by default 500 ms, so that a stopped audio flow does not stop the recording. The queues must be longer than this.
+
+An invalid grain is recorded as a gap. The recording keeps the TAI time of each grain.
+
+Queue sinks are written in Rust. An encoder can be a C or C++ library that the sink thread calls. The memory of the grain stays valid until the encoder has released it.
+
+### Network sinks
+
+A sink for a network protocol without exact send times, such as HLS, is a tokio task. It has the same pool and queue as other queue sinks, so a slow client or network does not delay the loop.
+
+An HLS streamer works as follows:
+
+1. A `follow` loop without a processor copies the grains of the flow into the buffers of a queue sink. If the picture has to be scaled or converted, the loop has a processor.
+2. The thread of the sink calls the encoder. Encoding on the CPU is not allowed on the tokio runtime, because it would delay gRPC.
+3. The packets go through a bounded queue to a tokio task, which creates the segments and playlists and answers HTTP requests.
+
+### Synchronous sender
+
+An ST 2110 sender is a queue sink. Its thread sends each grain at the time of the index plus its own offset. This offset must be larger than the offset of the loop, by at least the time for the processor and the copies. If a grain is not there in time, the loop has fallen behind. The sender then repeats the last grain, so that the stream continues, and reports it.
+
+## Loops
+
+A function declares each loop with one of these calls:
+
+- `setup.follow(input, ...)`: the loop runs for each grain of one input and waits for it without a deadline. The output keeps its index. A lost grain is not replaced. The loop writes an output grain that is marked as invalid, so that functions downstream do not wait for it. If the producer stops, the loop produces nothing.
+- `setup.timeline(rate, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing.
+
+The lower limit in `timeline` matters for functions whose inputs are always ready, such as a clip player or a multiviewer. Without it they would run faster than real time.
+
+A `follow` loop can have more inputs, for example a graphic that is keyed over the followed video. They must use `Latest`, so that they never delay the loop. `Setup` reports an error for other inputs. A function that has to align several inputs uses `timeline`.
+
+If a `timeline` loop falls behind, it continues with the first index whose deadline has not passed, and reports the skipped grains. When the output writes the next grain, MXL marks the skipped ones as invalid.
+
+### Running a loop
+
+A loop never blocks its thread. It is a state machine that runs as far as it can and returns what it needs to continue:
+
+```rust
+pub struct WaitFor {
+    pub flow: Option<Notification>,  // counter of an MXL flow
+    pub until: Option<Timestamp>,    // continue at this time in any case
+}
+
+fn run(&mut self) -> WaitFor;
+```
+
+The thread always waits for its own counter as well. Finished GPU work, local sources and new connections change this counter, so they need no field.
+
+If several inputs are missing, the loop returns them one after the other with the same deadline. The result is the same as waiting for all of them at once, and it also works for a mix of flows and local sources.
+
+### Threads
+
+The number of threads in the whole system must be as small as possible. Earlier experiments have shown that this is one of the best ways to run many functions on one host.
+
+In the first version, each loop has its own thread. A small runner calls `run` and then waits for the result.
+
+Later, a scheduler will run several loops on one thread. It runs the loop with the earliest deadline among those that are ready. Media functions do not change. A long CPU step delays the other loops on the same thread, so loops with such steps keep their own thread.
+
+Other threads:
+
+- The management layer uses the single-threaded runtime of tokio. Loops never run on it, because a media deadline must not depend on network requests.
+- CPU steps that are too slow for one thread share one small pool per process, which belongs to the C++ code.
+- The number of threads in clip decoders and encoders is limited explicitly.
+- The CUDA driver starts its own threads in each process. In a test there were 5, and one more for host functions.
+
+### Waiting
+
+A thread waits with `futex_waitv`, which returns when any of up to 128 futexes changes. The same call is used for one loop per thread and for the scheduler. These futexes are in the list:
+
+- The notification counter of each MXL flow that a loop waits for.
+- One counter of the thread for everything else: complete frames of local sources, new connections, stop, and finished GPU work. A CUDA host function increments it when the GPU work of a loop has finished.
+
+```rust
+pub struct Notification {
+    pub address: *const u32,
+    pub value: u32,
+}
+```
+
+The value of a flow counter must be read before `check` is called, and the value of the thread counter before `run` is called. Otherwise a change between the two calls is missed until the next one. If a value has already changed, `futex_waitv` returns at once.
+
+The futex of a flow is shared between processes, the futex of the thread is private.
+
+The thread counter has no information about which GPU work has finished. Each loop therefore has its own completion counter, which the host function increments first. The loop does not use `cudaStreamQuery` for this, because the stream is still busy while the host function runs.
+
+`futex_waitv` does not support the TAI clock, so deadlines are converted to `CLOCK_MONOTONIC`. A wait is at most 100 ms long, because a flow that has been replaced does not change its old counter. The loop then calls `check`, which returns `Closed`. If GPU work is not finished after this time, the loop checks the stream for errors.
+
+MXL has no public function for the address of the counter. A reader can only wait for one flow, and a synchronization group waits until all its flows are ready. The flow source therefore maps the `data` file of the flow read-only. The counter follows `mxlFlowInfo` and the inode, at offset 2056. This is an internal detail of MXL that can change, so the code for it is in one file, checks the version and size in `mxlFlowInfo`, and has a test. It is removed when MXL can notify when any flow of a group is ready.
+
+An audio flow changes its counter once per batch of samples, as configured by its writer, and not for each commit.
+
+This was tested with MXL 1.1.0 on Linux 6.18 in unprivileged pods with the default seccomp profile. The median time between commit and wake-up was 32 and 64 µs on the two GPU nodes. The median time between the CUDA host function and the wake-up was 13 and 18 µs. In a separate test, one thread waited for three flows of another process and one counter of its own, and saw all 600 commits.
+
+### Several instances in one process
+
+A container runs one instance for now. A scheduler can only share threads within one process, so a high density will probably need several instances in one process. A crash then ends all of them. To keep this possible, the core has no global state, and all state of a C++ processor belongs to its handle.
+
+### Audio blocks
+
+Audio has no grains, so a loop that only processes audio works in blocks of a fixed number of samples. The block size is an argument of the loop:
+
+```rust
+setup.follow(audio, Block(config.block_size), Loop { ... });
+setup.timeline(Block(config.block_size), Loop { ... });
+```
+
+Block `k` contains the samples from `k * size` to `k * size + size - 1`, counted from the TAI epoch. `Tick::index` is the number of the block, and the rate of the loop is the sample rate divided by the block size. All functions with the same block size therefore have the same block boundaries, also after a restart.
+
+The default is 480 samples, which is 10 ms at 48 kHz. The control plane can set another multiple of 48, up to 2400, when it creates an instance. Low-delay audio, such as monitoring, uses 48 or 96.
+
+The first function in a chain has to collect a complete block. The following functions with the same block size can start as soon as a block is committed, so the block size adds delay only once. Functions in one chain should use the same size. A smaller block after a larger one does not reduce the delay, and a larger one adds waiting time.
+
+A loop with the rate of a video output does not use blocks. It gets the samples that belong to each video grain. An algorithm that needs a different size, such as an FFT, buffers samples itself.
+
+## Connections
+
+An input is always in one of these states:
+
+| State | Meaning |
+|---|---|
+| Unconnected | No flow is assigned |
+| Opening | The flow does not exist yet or is being opened. The input tries again until it succeeds |
+| Connected | The source delivers grains |
+| Stalled | The flow is open, but no new grain has been written for some time |
+
+Opening a flow includes checking its format, mapping its grains and registering them with CUDA. This takes too long for a loop, so the management layer does it in a blocking task. If the format is not accepted, the request fails and the input keeps its current flow.
+
+The loop switches to the new flow at its next tick. If the new flow has no grain yet, there is a gap, and the input handles it like any other missing grain. Gaps are also accepted when a function starts, stops or crashes. The core does nothing to hide them.
+
+If a flow returns `Closed`, the loop releases the source first, and then the management layer opens the flow again. A flow is also closed when its writer ends normally, because MXL then removes it. The function keeps running and keeps its output flow.
+
+If an input gets a different flow, the new one is opened before the old one is released. When the GPU work with the old flow has finished, the loop passes it back to the management layer, which removes the registration and closes it.
+
+## Events, status and errors
+
+An event is something that must not be missed, such as a lost grain, a closed flow or a finished transition. A loop writes events into a bounded queue to the management layer. If the queue is full, the event is dropped and counted. Repeated events of the same type and slot are combined: the loop sends the first one at once, and then at most one per second with the count.
+
+Status is a value where only the newest one matters, such as an audio level or the position of a transition. After the commit, the loop copies the status of the processor to a place where the management layer reads it when a client or the metrics need it. There is no queue.
+
+If a processor returns an error or a thread panics, the process ends with an error, and Kubernetes restarts the container. A CUDA context cannot be used after most errors, so the core does not try to continue.
+
+On stop, each loop ends after its current tick. The core then drains the sinks. If the timeout expires, it reports that the recording may be incomplete.
+
+## Test cases
+
+### Clip player
+
+- `timeline` loop with one clip input. It has no processor, except for slow motion with interpolation.
+- `prepare` passes the transport parameters to the input. The source calculates the frame and requests the next ones. The frame is already decoded, so the loop starts at the time of the index.
+- The decoder is too slow: `check` still returns `Pending` at the deadline, and the last frame is repeated.
+- Slow motion with interpolation: `after = 1`, and the processor mixes the two frames by the phase.
+- Two clips that follow each other without a gap: two inputs. The second one is prepared while the first one plays, and `prepare` skips the one that is not on air.
+
+### Multiviewer
+
+- `timeline` loop with 16 video inputs, `Latest`, different formats and rates.
+- The loop starts at the time of the index and takes the newest grain of each flow. It never waits for a source.
+- A source stops: its last grain is shown, and its age increases. The processor decides when it shows a "no signal" message.
+- An input with 25 grains per second is copied to the GPU 25 times per second, not 50.
+- A tile changes from 1080p to 2160p: the new format is accepted and fits into the allocated memory.
+- Audio level meters: separate audio inputs with `At`. The processor calculates the levels, keeps the state of the ballistics and draws the meter. The layout of a meter is a parameter, see the example in `c-api.md`.
+- A tile moves: `prepare` calculates its current area, and the processor draws it there.
+
+### Recorder
+
+- Two `follow` loops, one for video grains and one for audio blocks. The recording has one output for each of them.
+- Neither loop has a processor. The inputs copy the media into the buffers of the sink. The sink thread encodes it and writes the file.
+- Recording starts and stops with a parameter that contains a TAI time, not with the instance. The instance is already connected, so the recording starts on an exact grain.
+- The disk is too slow: the pool is empty, and the lost grains are reported. The loops continue.
+- The audio flow stops: the recording continues with video after 500 ms.
+
+### HLS streamer
+
+- Two `follow` loops without a processor, one for video grains and one for audio blocks, with one queue sink that has two outputs.
+- The encoder is too slow: the pool is empty, and the lost grains are reported. The loops continue.
+- A client is slow or disconnects: only its HTTP request is affected.
+- The flow stops: no new segments are created until it returns.

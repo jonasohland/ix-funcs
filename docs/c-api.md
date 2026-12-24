@@ -1,0 +1,351 @@
+# C API between the core and C++ processors
+
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/include/ix/api.h` and used by `functions/video-invert`, except for values, status, audio and data. The generator does not exist yet, so the structs of this function are written by hand.
+
+A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
+
+The API has two parts:
+
+- The processor type, which each processor implements.
+- The GPU helper, a small C++ library that makes the CUDA calls for the core. The core decides when they are made and owns the handles.
+
+## Generated structs
+
+Structs that Rust and C++ share are defined as protobuf messages. A generator reads the `.proto` files at build time and writes:
+
+- A C header with plain structs. The processor includes it and does not need protobuf.
+- The Rust conversion between the gRPC messages and the structs, including the checks of limits.
+
+`bindgen` creates the Rust types from the C headers, so both sides have the same memory layout. Both are always built together into one binary, so the structs need no versions. Compatibility rules apply only to the messages of the gRPC service: field numbers are not reused, and new fields have a default.
+
+| Struct | Content | Part of the gRPC service |
+|---|---|---|
+| Config | Fixed when the instance is created | Yes |
+| Params | Set by the control plane | Yes |
+| Values | Calculated by `prepare` for each tick | No |
+| Status | Written by the processor, for example audio levels | Yes |
+
+Values and the enums with the positions of the inputs and outputs are in a separate `.proto` file, which the gRPC service does not import.
+
+| Protobuf | C |
+|---|---|
+| `repeated` | Fixed array with a count. The maximum is an option of the field |
+| `optional` | The default from an option of the field. Without a default, a call without the field is rejected |
+| Message field | If it is missing, all its fields get their defaults. If one of them has no default, the call is rejected |
+| `oneof` | Tag and union |
+| `string`, `bytes` | Fixed maximum length from an option of the field |
+| `map`, recursive messages | Not supported, the build fails |
+| Scalar field without `optional` | Not supported, because a missing value cannot be distinguished from 0 |
+
+If a processor needs a different struct than the gRPC message, the function defines a second message for it and a conversion written by hand.
+
+### Example
+
+Part of the parameters of a multiviewer. A tile can have a level meter on top of the picture.
+
+```proto
+message Layout {
+  repeated Tile tiles = 1 [(ix.max_count) = 16];  // drawing order
+}
+
+message Tile {
+  optional uint32 input = 1 [(ix.lt) = 16];
+  Rect area = 2;                                  // fraction of the output
+  Rect crop = 3;                                  // fraction of the input
+  optional float opacity = 4 [(ix.default_float) = 1.0];
+  Border border = 5;
+  repeated Overlay overlays = 6 [(ix.max_count) = 4];
+}
+
+message Overlay {
+  Rect area = 1;                                  // fraction of the tile
+  oneof kind {
+    LevelMeter meter = 2;
+    Label label = 3;
+  }
+}
+
+message LevelMeter {
+  optional uint32 audio_input = 1 [(ix.lt) = 16];
+  repeated uint32 channels = 2 [(ix.max_count) = 16];
+  optional Scale scale = 3;
+  optional Ballistics ballistics = 4;
+  repeated ColorZone zones = 5 [(ix.max_count) = 4];
+}
+```
+
+The area of a meter is relative to its tile, so the meter moves and scales with it. The C struct of the complete layout has about 10 KB.
+
+### Checks
+
+The generated code checks limits, counts and required fields. Rules that depend on several fields or on a connection are written by hand in Rust, for example that the channel of a meter exists in the connected audio flow. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
+
+A flow can be connected or replaced after this check. A channel can then be missing, and the input provides silence for it.
+
+## Header
+
+```c
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum ix_status
+{
+    IX_OK = 0,
+    IX_ERR_INVALID_ARGUMENT,
+    IX_ERR_OUT_OF_MEMORY,
+    IX_ERR_GPU,
+    IX_ERR_INTERNAL,
+} ix_status;
+
+typedef struct ix_error
+{
+    char message[256];
+} ix_error;
+
+typedef enum ix_location
+{
+    IX_LOCATION_HOST,
+    IX_LOCATION_GPU,
+} ix_location;
+
+/* Media */
+
+typedef enum ix_media
+{
+    IX_MEDIA_VIDEO,
+    IX_MEDIA_AUDIO,
+    IX_MEDIA_DATA,
+} ix_media;
+
+typedef enum ix_pixel
+{
+    IX_PIXEL_V210,
+    IX_PIXEL_V210A,
+} ix_pixel;
+
+typedef struct ix_video_format
+{
+    uint32_t pixel;
+    uint32_t width;
+    uint32_t height;
+    uint32_t strides[2]; /* bytes, the second plane is the alpha channel */
+} ix_video_format;
+
+typedef struct ix_video_frame
+{
+    ix_video_format format;
+    void const* planes[2];
+} ix_video_frame;
+
+typedef struct ix_video_input
+{
+    ix_video_frame const* frames; /* the frame at the position */
+    uint32_t before;              /* frames[-before] to frames[after] are valid */
+    uint32_t after;
+    float phase;
+} ix_video_input;
+
+typedef struct ix_audio_input
+{
+    float const* const* channels; /* first sample of the tick */
+    uint32_t channel_count;
+    uint32_t sample_count;
+    uint32_t before;
+    uint32_t after;
+} ix_audio_input;
+
+typedef struct ix_data_input
+{
+    uint8_t const* data;
+    size_t size;
+} ix_data_input;
+
+typedef enum ix_input_state
+{
+    IX_INPUT_LIVE,
+    IX_INPUT_REPEATED,
+    IX_INPUT_REPLACED,
+    IX_INPUT_SKIPPED,
+    IX_INPUT_UNCONNECTED,
+} ix_input_state;
+
+typedef struct ix_input
+{
+    uint32_t media;
+    uint32_t state;
+    int64_t age_ns;
+    union
+    {
+        ix_video_input video;
+        ix_audio_input audio;
+        ix_data_input data;
+    };
+} ix_input;
+
+typedef struct ix_video_output
+{
+    ix_video_format format;
+    void* planes[2];
+} ix_video_output;
+
+typedef struct ix_audio_output
+{
+    float* const* channels;
+    uint32_t channel_count;
+    uint32_t sample_count;
+} ix_audio_output;
+
+typedef struct ix_data_output
+{
+    uint8_t* data;
+    size_t capacity;
+    size_t size; /* set by process */
+} ix_data_output;
+
+typedef struct ix_output
+{
+    uint32_t media;
+    union
+    {
+        ix_video_output video;
+        ix_audio_output audio;
+        ix_data_output data;
+    };
+} ix_output;
+
+/* Processor */
+
+typedef struct ix_processor ix_processor;
+typedef struct ix_stream ix_stream;
+
+typedef struct ix_slot
+{
+    char const* name;
+    uint32_t media;
+    uint32_t location;
+} ix_slot;
+
+typedef struct ix_tick
+{
+    uint64_t index;
+    uint64_t time; /* TAI, nanoseconds */
+} ix_tick;
+
+typedef struct ix_process_info
+{
+    ix_tick tick;
+    void const* params;
+    void const* values;
+    ix_input const* inputs;
+    ix_output* outputs;
+    ix_stream* stream; /* null if the processor has no GPU slot */
+} ix_process_info;
+
+typedef struct ix_processor_type
+{
+    char const* name;
+    ix_slot const* inputs;
+    size_t input_count;
+    ix_slot const* outputs;
+    size_t output_count;
+    size_t config_size;
+    size_t params_size;
+    size_t values_size;
+    size_t status_size;
+
+    ix_status (*create)(void const* config, int32_t gpu, ix_processor** processor, ix_error* error);
+    ix_status (*process)(ix_processor* processor, ix_process_info const* info, ix_error* error);
+    void (*read_status)(ix_processor* processor, void* status);
+    void (*destroy)(ix_processor* processor);
+} ix_processor_type;
+
+/* GPU helper */
+
+typedef struct ix_completion
+{
+    uint32_t finished; /* incremented for each signal */
+    uint32_t* wake;    /* then incremented, with a futex wake */
+} ix_completion;
+
+ix_status ix_gpu_alloc(int32_t gpu, ix_location location, size_t size, void** memory, ix_error* error);
+void ix_gpu_free(int32_t gpu, ix_location location, void* memory);
+ix_status ix_gpu_register(int32_t gpu, void* memory, size_t size, ix_error* error);
+void ix_gpu_unregister(int32_t gpu, void* memory);
+
+ix_status ix_stream_create(int32_t gpu, ix_stream** stream, ix_error* error);
+ix_status ix_stream_copy(ix_stream* stream, void* target, void const* source, size_t size, ix_error* error);
+ix_status ix_stream_signal(ix_stream* stream, ix_completion* completion, ix_error* error);
+ix_status ix_stream_check(ix_stream* stream, ix_error* error);
+void ix_stream_destroy(ix_stream* stream); /* waits for the work */
+
+#ifdef __cplusplus
+}
+#endif
+```
+
+Each processor exports one symbol, for example `ix_processor_type const* ix_video_mixer(void)`. The Rust code that calls a processor is the same for all functions.
+
+## Processor
+
+- `create` allocates all memory that the processor needs, including its GPU memory. It can take a long time and is called before the loops start.
+- `process` does the work of one tick. A CPU step is finished when it returns. A GPU step adds its work to the stream and returns.
+- `read_status` is called after the work of the tick has finished. It is null if the processor has no status.
+- `destroy` is called after all GPU work has finished.
+
+`create` runs on another thread than `process`. Calls for one processor never overlap. The code that adapts a C++ class to this API sets the CUDA device of the thread before each call.
+
+At startup, the core compares `config_size`, `params_size`, `values_size` and `status_size` with its own structs, and the slots with the declaration of the loop. The inputs and outputs in `ix_process_info` have the order of the slots.
+
+A processor in C++ is a class. Templates adapt it to `ix_processor_type`, so that the code of a function has typed structs and frames:
+
+```cpp
+class VideoInvert
+{
+public:
+    using Config = ix_video_invert_config;
+    using Params = ix_video_invert_params;
+    using Values = ix::None;
+    using Status = ix::None;
+
+    static constexpr ix_slot inputs[] = {{"input", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
+    static constexpr ix_slot outputs[] = {{"output", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
+
+    explicit VideoInvert(Config const& config);
+
+    void process(ix::Tick const&, Params const& params, Values const&, ix::Inputs const& in, ix::Outputs const& out, cudaStream_t stream)
+    {
+        ix::av::invert(stream, in.video<ix::Gpu>(0), out.video<ix::Gpu>(0), params.enabled != 0);
+    }
+};
+```
+
+`in.video<Gpu>` checks the slot against the declared location in debug builds.
+
+## GPU helper
+
+- `ix_gpu_alloc` allocates GPU memory or registered host memory. `ix_gpu_register` registers existing host memory, such as the second mapping of a flow.
+- `ix_stream_copy` copies between host and GPU in both directions.
+- `ix_stream_signal` adds a host function to the stream. It increments `finished`, then the counter that `wake` points to, and wakes the thread that waits for this counter. The core compares `finished` with the number of signals that it has added.
+- `ix_stream_check` returns an error if work in the stream has failed. It does not wait. Work that is not finished is not an error.
+
+## Memory and lifetime
+
+- `params`, `values` and all structs in `ix_process_info` are valid until `process` returns. A GPU step that needs them later passes them by value to the kernel or copies them.
+- The media memory of the inputs and outputs is valid until the completion of the tick. The core keeps the grains and buffers in one object per tick, which it releases only after the completion. The compiler cannot check this, so it is implemented in one place.
+- `ix_completion` and the counter in `wake` stay valid until the stream is destroyed.
+- Input memory is `const`. The mapping used by the GPU is writable, so nothing else prevents a processor from writing to it.
+
+## Errors
+
+- No call lets a C++ exception through. A call that fails writes a message to `error`.
+- The C++ code never calls Rust, so a Rust panic cannot reach it.
+- If `create` fails, the instance is not started and the gRPC call or the startup fails. If `process` or a stream fails, the process ends.
+
+## Decoders and encoders
+
+Sources and sinks can use C or C++ libraries for decoding and encoding. They do not use the processor API, because an encoder returns packets of different sizes, often several grains later. Each library gets its own Rust wrapper, which only the thread of the source or sink calls.
