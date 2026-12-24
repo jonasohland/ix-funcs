@@ -1,10 +1,10 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/include/ix/api.h` and used by `functions/video-invert`, except for values, status, audio and data. The generator does not exist yet, so the structs of this function are written by hand.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio and data. The generator does not exist yet, so the structs of this function are written by hand.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
-The API has two parts:
+The API has two parts, which are both in `ix/capi.h`:
 
 - The processor type, which each processor implements.
 - The GPU helper, a small C++ library that makes the CUDA calls for the core. The core decides when they are made and owns the handles.
@@ -82,38 +82,38 @@ The generated code checks limits, counts and required fields. Rules that depend 
 
 A flow can be connected or replaced after this check. A channel can then be missing, and the input provides silence for it.
 
-## Header
+## Separation from the C++ code
+
+The C functions are a thin layer on top of C++ code that does not know them:
+
+| Directory | Content | Can include |
+|---|---|---|
+| `native/include/ix/types.h` | Plain data that Rust and C++ share: enums, formats, frames, ticks | Nothing else |
+| `native/include`, `native/gpu`, `native/av` | C++ classes and functions, which report errors with exceptions | `types.h` |
+| `native/capi` | C functions, status codes, handles, and the template that adapts a processor class | Everything |
+| `functions/<name>/processor` | The processor class and `types.h` with its generated structs | C++ headers |
+| `functions/<name>/processor/capi` | The exported symbol of the processor | Everything |
+
+The code in the `capi` directories only converts: handles to objects, C structs to C++ types, and exceptions to status codes. It has no processing and makes no CUDA calls.
+
+CMake enforces this. The headers in `native/capi` belong to the library `ix_capi`, and only libraries whose name ends with `_capi` link to it. Other C++ code that includes them does not compile.
+
+The C++ code can use the plain data in `types.h` and the generated structs directly. A second definition of the same data in C++ would have to be kept equal by hand.
+
+## Headers
+
+`ix/types.h`:
 
 ```c
-#include <stdbool.h>
-#include <stddef.h>
+/* Plain data that Rust and C++ share. This header has no functions and no handles. */
+
 #include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-typedef enum ix_status
-{
-    IX_OK = 0,
-    IX_ERR_INVALID_ARGUMENT,
-    IX_ERR_OUT_OF_MEMORY,
-    IX_ERR_GPU,
-    IX_ERR_INTERNAL,
-} ix_status;
-
-typedef struct ix_error
-{
-    char message[256];
-} ix_error;
 
 typedef enum ix_location
 {
     IX_LOCATION_HOST,
     IX_LOCATION_GPU,
 } ix_location;
-
-/* Media */
 
 typedef enum ix_media
 {
@@ -142,6 +142,58 @@ typedef struct ix_video_frame
     void const* planes[2];
 } ix_video_frame;
 
+typedef enum ix_input_state
+{
+    IX_INPUT_LIVE,
+    IX_INPUT_REPEATED,
+    IX_INPUT_REPLACED,
+    IX_INPUT_SKIPPED,
+    IX_INPUT_UNCONNECTED,
+} ix_input_state;
+
+typedef struct ix_tick
+{
+    uint64_t index;
+    uint64_t time; /* TAI, nanoseconds */
+} ix_tick;
+
+typedef struct ix_completion
+{
+    uint32_t finished; /* incremented for each signal */
+    uint32_t* wake;    /* then incremented, with a futex wake */
+} ix_completion;
+```
+
+`ix/capi.h`:
+
+```c
+/* The functions between Rust and C++. Only code in capi directories includes this header. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <ix/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum ix_status
+{
+    IX_OK = 0,
+    IX_ERR_INVALID_ARGUMENT,
+    IX_ERR_OUT_OF_MEMORY,
+    IX_ERR_GPU,
+    IX_ERR_INTERNAL,
+} ix_status;
+
+typedef struct ix_error
+{
+    char message[256];
+} ix_error;
+
+/* Media */
+
 typedef struct ix_video_input
 {
     ix_video_frame const* frames; /* the frame at the position */
@@ -164,15 +216,6 @@ typedef struct ix_data_input
     uint8_t const* data;
     size_t size;
 } ix_data_input;
-
-typedef enum ix_input_state
-{
-    IX_INPUT_LIVE,
-    IX_INPUT_REPEATED,
-    IX_INPUT_REPLACED,
-    IX_INPUT_SKIPPED,
-    IX_INPUT_UNCONNECTED,
-} ix_input_state;
 
 typedef struct ix_input
 {
@@ -230,12 +273,6 @@ typedef struct ix_slot
     uint32_t location;
 } ix_slot;
 
-typedef struct ix_tick
-{
-    uint64_t index;
-    uint64_t time; /* TAI, nanoseconds */
-} ix_tick;
-
 typedef struct ix_process_info
 {
     ix_tick tick;
@@ -266,12 +303,6 @@ typedef struct ix_processor_type
 
 /* GPU helper */
 
-typedef struct ix_completion
-{
-    uint32_t finished; /* incremented for each signal */
-    uint32_t* wake;    /* then incremented, with a futex wake */
-} ix_completion;
-
 ix_status ix_gpu_alloc(int32_t gpu, ix_location location, size_t size, void** memory, ix_error* error);
 void ix_gpu_free(int32_t gpu, ix_location location, void* memory);
 ix_status ix_gpu_register(int32_t gpu, void* memory, size_t size, ix_error* error);
@@ -301,7 +332,7 @@ Each processor exports one symbol, for example `ix_processor_type const* ix_vide
 
 At startup, the core compares `config_size`, `params_size`, `values_size` and `status_size` with its own structs, and the slots with the declaration of the loop. The inputs and outputs in `ix_process_info` have the order of the slots.
 
-A processor in C++ is a class. Templates adapt it to `ix_processor_type`, so that the code of a function has typed structs and frames:
+A processor in C++ is a class. It uses only C++ types and the generated structs:
 
 ```cpp
 class VideoInvert
@@ -312,21 +343,35 @@ public:
     using Values = ix::None;
     using Status = ix::None;
 
-    static constexpr ix_slot inputs[] = {{"input", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
-    static constexpr ix_slot outputs[] = {{"output", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
+    static constexpr ix::Slot inputs[] = {{"input", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
+    static constexpr ix::Slot outputs[] = {{"output", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
 
     explicit VideoInvert(Config const& config);
 
-    void process(ix::Tick const&, Params const& params, Values const&, ix::Inputs const& in, ix::Outputs const& out, cudaStream_t stream)
-    {
-        ix::av::invert(stream, in.video<ix::Gpu>(0), out.video<ix::Gpu>(0), params.enabled != 0);
-    }
+    void process(ix::Tick const& tick, Params const& params, Values const& values, ix::Inputs in, ix::Outputs out, ix::Stream& stream);
 };
+
+void VideoInvert::process(ix::Tick const&, Params const& params, Values const&, ix::Inputs in, ix::Outputs out, ix::Stream& stream)
+{
+    ix::av::invert(stream, in[0].video<ix::Gpu>(), out[0].video<ix::Gpu>(), params.enabled != 0);
+}
 ```
 
-`in.video<Gpu>` checks the slot against the declared location in debug builds.
+The concept `ix::Processor` checks the members of the class at compile time. `video<ix::Gpu>` checks in debug builds that the slot is declared with this location. The class can be tested without Rust and without the C functions.
+
+The file in `capi` creates the C functions from the class:
+
+```cpp
+ix_processor_type const* ix_video_invert()
+{
+    static constexpr auto type = ix::capi::ProcessorType<VideoInvert>::make("video-invert");
+    return &type;
+}
+```
 
 ## GPU helper
+
+The functions call `ix::Stream` and the memory functions in `ix/gpu.hpp`.
 
 - `ix_gpu_alloc` allocates GPU memory or registered host memory. `ix_gpu_register` registers existing host memory, such as the second mapping of a flow.
 - `ix_stream_copy` copies between host and GPU in both directions.

@@ -68,7 +68,7 @@ When media is aligned, a missing grain is replaced after a deadline, so that one
 
 ## API between Rust and C++
 
-The core calls a C++ processor through a small C ABI, which is the same for all media functions. It is described in `c-api.md`. All state of a processor belongs to its handle, so that one process can run several instances later. C++ exceptions and Rust panics do not cross the ABI.
+The core calls a C++ processor through a small C ABI, which is the same for all media functions. It is described in `c-api.md`. The C functions are in separate `capi` directories, and the other C++ code cannot include them. All state of a processor belongs to its handle, so that one process can run several instances later. C++ exceptions and Rust panics do not cross the ABI.
 
 Structs that both languages use, such as parameters, are defined in `.proto` files. A generator creates plain C structs from them, and the Rust conversion from the gRPC messages with the checks of limits. The processors do not use protobuf.
 
@@ -108,7 +108,8 @@ crates/
   ix-codegen/         generator, as a library and a command
   test-pattern/       writes and checks a flow in tests
 native/
-  include/ix/         C API header, C++ templates
+  include/ix/         C++ headers, and types.h with the data shared with Rust
+  capi/               C functions between Rust and C++
   gpu/                CUDA helper
   av/                 audio and video code shared by the processors
 functions/
@@ -116,6 +117,7 @@ functions/
     proto/            service, and a separate file for internal values
     src/              loops, prepare, checks
     processor/        C++ and CUDA code, only if the function needs it
+      capi/           exported C symbol of the processor
 nix/  docs/
 ```
 

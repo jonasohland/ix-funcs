@@ -1,8 +1,11 @@
 #pragma once
 
-#include <stdbool.h>
+/* The functions between Rust and C++. Only code in capi directories includes this header. */
+
 #include <stddef.h>
 #include <stdint.h>
+
+#include <ix/types.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,40 +25,7 @@ typedef struct ix_error
     char message[256];
 } ix_error;
 
-typedef enum ix_location
-{
-    IX_LOCATION_HOST,
-    IX_LOCATION_GPU,
-} ix_location;
-
 /* Media */
-
-typedef enum ix_media
-{
-    IX_MEDIA_VIDEO,
-    IX_MEDIA_AUDIO,
-    IX_MEDIA_DATA,
-} ix_media;
-
-typedef enum ix_pixel
-{
-    IX_PIXEL_V210,
-    IX_PIXEL_V210A,
-} ix_pixel;
-
-typedef struct ix_video_format
-{
-    uint32_t pixel;
-    uint32_t width;
-    uint32_t height;
-    uint32_t strides[2]; /* bytes, the second plane is the alpha channel */
-} ix_video_format;
-
-typedef struct ix_video_frame
-{
-    ix_video_format format;
-    void const* planes[2];
-} ix_video_frame;
 
 typedef struct ix_video_input
 {
@@ -79,15 +49,6 @@ typedef struct ix_data_input
     uint8_t const* data;
     size_t size;
 } ix_data_input;
-
-typedef enum ix_input_state
-{
-    IX_INPUT_LIVE,
-    IX_INPUT_REPEATED,
-    IX_INPUT_REPLACED,
-    IX_INPUT_SKIPPED,
-    IX_INPUT_UNCONNECTED,
-} ix_input_state;
 
 typedef struct ix_input
 {
@@ -145,12 +106,6 @@ typedef struct ix_slot
     uint32_t location;
 } ix_slot;
 
-typedef struct ix_tick
-{
-    uint64_t index;
-    uint64_t time; /* TAI, nanoseconds */
-} ix_tick;
-
 typedef struct ix_process_info
 {
     ix_tick tick;
@@ -180,12 +135,6 @@ typedef struct ix_processor_type
 } ix_processor_type;
 
 /* GPU helper */
-
-typedef struct ix_completion
-{
-    uint32_t finished; /* incremented for each signal */
-    uint32_t* wake;    /* then incremented, with a futex wake */
-} ix_completion;
 
 ix_status ix_gpu_alloc(int32_t gpu, ix_location location, size_t size, void** memory, ix_error* error);
 void ix_gpu_free(int32_t gpu, ix_location location, void* memory);

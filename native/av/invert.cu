@@ -19,10 +19,10 @@ namespace ix::av
         }
     }
 
-    void invert(cudaStream_t stream, Frame<Gpu> const& input, MutableFrame<Gpu> const& output, bool enabled)
+    void invert(Stream& stream, Frame<Gpu> const& input, MutableFrame<Gpu> const& output, bool enabled)
     {
         auto const count = static_cast<std::uint32_t>(std::size_t{input.format.strides[0]} * input.format.height / sizeof(std::uint32_t));
-        invertWords<<<BLOCKS, THREADS, 0, stream>>>(static_cast<std::uint32_t const*>(input.planes[0]),
+        invertWords<<<BLOCKS, THREADS, 0, stream.native()>>>(static_cast<std::uint32_t const*>(input.planes[0]),
             static_cast<std::uint32_t*>(output.planes[0]),
             count,
             enabled ? SAMPLE_BITS : 0U);

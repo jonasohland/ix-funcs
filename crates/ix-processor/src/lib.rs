@@ -12,7 +12,7 @@ use std::{
 
 #[allow(non_camel_case_types, non_upper_case_globals, non_snake_case)]
 pub mod ffi {
-    include!(concat!(env!("OUT_DIR"), "/api.rs"));
+    include!(concat!(env!("OUT_DIR"), "/capi.rs"));
 }
 
 #[derive(Debug, thiserror::Error)]

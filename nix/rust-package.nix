@@ -30,6 +30,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.lock
       ../crates
       ../native/include
+      ../native/capi/include
       (lib.fileset.fileFilter (
         file:
         file.name == "Cargo.toml"

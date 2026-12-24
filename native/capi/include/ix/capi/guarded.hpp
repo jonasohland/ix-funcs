@@ -4,9 +4,9 @@
 #include <exception>
 #include <new>
 
-#include <ix/api.h>
+#include <ix/capi.h>
 
-namespace ix
+namespace ix::capi
 {
     // Calls the function and converts exceptions to a status and a message.
     template<typename Function>

@@ -9,16 +9,21 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include <ix/error.hpp>
-
-struct ix_stream
-{
-    std::int32_t gpu;
-    cudaStream_t stream;
-};
-
 namespace ix
 {
+    namespace
+    {
+        void complete(void* data)
+        {
+            auto* completion = static_cast<Completion*>(data);
+            // The owner can continue as soon as it sees the new value of finished.
+            auto* wake = completion->wake;
+            std::atomic_ref{completion->finished}.fetch_add(1, std::memory_order_release);
+            std::atomic_ref{*wake}.fetch_add(1, std::memory_order_release);
+            ::syscall(SYS_futex, wake, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+        }
+    }
+
     void checkCuda(cudaError_t status, char const* what)
     {
         if (status != cudaSuccess)
@@ -32,96 +37,71 @@ namespace ix
         checkCuda(cudaSetDevice(gpu), "cudaSetDevice");
     }
 
-    cudaStream_t native(ix_stream* stream)
+    void* allocate(std::int32_t gpu, ix_location location, std::size_t size)
     {
-        return stream->stream;
-    }
-
-    namespace
-    {
-        void complete(void* data)
-        {
-            auto* completion = static_cast<ix_completion*>(data);
-            // The owner can continue as soon as it sees the new value of finished.
-            auto* wake = completion->wake;
-            std::atomic_ref{completion->finished}.fetch_add(1, std::memory_order_release);
-            std::atomic_ref{*wake}.fetch_add(1, std::memory_order_release);
-            ::syscall(SYS_futex, wake, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
-        }
-    }
-}
-
-using namespace ix;
-
-ix_status ix_gpu_alloc(int32_t gpu, ix_location location, size_t size, void** memory, ix_error* error)
-{
-    return guarded(error, IX_ERR_GPU, [&] {
         useGpu(gpu);
-        location == IX_LOCATION_GPU ? checkCuda(cudaMalloc(memory, size), "cudaMalloc") : checkCuda(cudaMallocHost(memory, size), "cudaMallocHost");
-    });
-}
+        auto* memory = static_cast<void*>(nullptr);
+        if (location == IX_LOCATION_GPU)
+        {
+            checkCuda(cudaMalloc(&memory, size), "cudaMalloc");
+        }
+        else
+        {
+            checkCuda(cudaMallocHost(&memory, size), "cudaMallocHost");
+        }
+        return memory;
+    }
 
-void ix_gpu_free(int32_t gpu, ix_location location, void* memory)
-{
-    cudaSetDevice(gpu);
-    location == IX_LOCATION_GPU ? cudaFree(memory) : cudaFreeHost(memory);
-}
+    void release(std::int32_t gpu, ix_location location, void* memory) noexcept
+    {
+        cudaSetDevice(gpu);
+        location == IX_LOCATION_GPU ? cudaFree(memory) : cudaFreeHost(memory);
+    }
 
-ix_status ix_gpu_register(int32_t gpu, void* memory, size_t size, ix_error* error)
-{
-    return guarded(error, IX_ERR_GPU, [&] {
+    void registerMemory(std::int32_t gpu, void* memory, std::size_t size)
+    {
         useGpu(gpu);
         checkCuda(cudaHostRegister(memory, size, cudaHostRegisterDefault), "cudaHostRegister");
-    });
-}
+    }
 
-void ix_gpu_unregister(int32_t gpu, void* memory)
-{
-    cudaSetDevice(gpu);
-    cudaHostUnregister(memory);
-}
+    void unregisterMemory(std::int32_t gpu, void* memory) noexcept
+    {
+        cudaSetDevice(gpu);
+        cudaHostUnregister(memory);
+    }
 
-ix_status ix_stream_create(int32_t gpu, ix_stream** stream, ix_error* error)
-{
-    return guarded(error, IX_ERR_GPU, [&] {
+    Stream::Stream(std::int32_t gpu)
+        : _gpu{gpu}
+    {
         useGpu(gpu);
-        auto handle = cudaStream_t{};
-        checkCuda(cudaStreamCreate(&handle), "cudaStreamCreate");
-        *stream = new ix_stream{gpu, handle};
-    });
-}
+        checkCuda(cudaStreamCreate(&_stream), "cudaStreamCreate");
+    }
 
-ix_status ix_stream_copy(ix_stream* stream, void* target, void const* source, size_t size, ix_error* error)
-{
-    return guarded(error, IX_ERR_GPU, [&] {
-        useGpu(stream->gpu);
-        checkCuda(cudaMemcpyAsync(target, source, size, cudaMemcpyDefault, stream->stream), "cudaMemcpyAsync");
-    });
-}
+    Stream::~Stream()
+    {
+        cudaSetDevice(_gpu);
+        cudaStreamSynchronize(_stream);
+        cudaStreamDestroy(_stream);
+    }
 
-ix_status ix_stream_signal(ix_stream* stream, ix_completion* completion, ix_error* error)
-{
-    return guarded(error, IX_ERR_GPU, [&] {
-        useGpu(stream->gpu);
-        checkCuda(cudaLaunchHostFunc(stream->stream, complete, completion), "cudaLaunchHostFunc");
-    });
-}
+    void Stream::copy(void* target, void const* source, std::size_t size)
+    {
+        useGpu(_gpu);
+        checkCuda(cudaMemcpyAsync(target, source, size, cudaMemcpyDefault, _stream), "cudaMemcpyAsync");
+    }
 
-ix_status ix_stream_check(ix_stream* stream, ix_error* error)
-{
-    return guarded(error, IX_ERR_GPU, [&] {
-        useGpu(stream->gpu);
-        if (auto const status = cudaStreamQuery(stream->stream); status != cudaErrorNotReady)
+    void Stream::signal(Completion& completion)
+    {
+        useGpu(_gpu);
+        checkCuda(cudaLaunchHostFunc(_stream, complete, &completion), "cudaLaunchHostFunc");
+    }
+
+    void Stream::check() const
+    {
+        useGpu(_gpu);
+        if (auto const status = cudaStreamQuery(_stream); status != cudaErrorNotReady)
         {
             checkCuda(status, "cudaStreamQuery");
         }
-    });
-}
-
-void ix_stream_destroy(ix_stream* stream)
-{
-    cudaSetDevice(stream->gpu);
-    cudaStreamSynchronize(stream->stream);
-    cudaStreamDestroy(stream->stream);
-    delete stream;
+    }
 }
