@@ -17,23 +17,18 @@ typedef enum ix_media
     IX_MEDIA_DATA,
 } ix_media;
 
-typedef enum ix_pixel
+/* How a frame is stored in memory. */
+typedef struct ix_video_layout
 {
-    IX_PIXEL_V210,
-    IX_PIXEL_V210A,
-} ix_pixel;
-
-typedef struct ix_video_format
-{
-    uint32_t pixel;
+    uint32_t pixel; /* ix_pixel */
     uint32_t width;
     uint32_t height;
     uint32_t strides[2]; /* bytes, the second plane is the alpha channel */
-} ix_video_format;
+} ix_video_layout;
 
 typedef struct ix_video_frame
 {
-    ix_video_format format;
+    ix_video_layout layout;
     void const* planes[2];
 } ix_video_frame;
 

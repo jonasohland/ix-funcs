@@ -22,7 +22,7 @@ namespace ix::av
 
     void invert(Stream& stream, Frame<Gpu> const& input, MutableFrame<Gpu> const& output, bool enabled)
     {
-        auto const count = static_cast<std::uint32_t>(std::size_t{input.format.strides[0]} * input.format.height / sizeof(std::uint32_t));
+        auto const count = static_cast<std::uint32_t>(std::size_t{input.layout.strides[0]} * input.layout.height / sizeof(std::uint32_t));
         IX_LOG_TRACE("invert {} words, enabled {}", count, enabled);
         invertWords<<<BLOCKS, THREADS, 0, stream.native()>>>(static_cast<std::uint32_t const*>(input.planes[0]),
             static_cast<std::uint32_t*>(output.planes[0]),

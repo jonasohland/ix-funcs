@@ -1,0 +1,17 @@
+[package]
+name = "ix-codegen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# The Rust output, for build scripts. The command only writes C headers.
+build = ["dep:bindgen", "dep:prost-build"]
+
+[dependencies]
+bindgen = { workspace = true, optional = true }
+heck.workspace = true
+prost-build = { workspace = true, optional = true }
+prost-reflect.workspace = true
+protox.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package ix;
+
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.MessageOptions {
+  // Generates a C struct for the message and for the messages in its fields.
+  bool native = 50000;
+}
+
+extend google.protobuf.FieldOptions {
+  // Value of a scalar field that is not set, for example "1.5", "true" or "PIXEL_V210".
+  // A field without a default must be set.
+  string default = 50000;
+  // Limits of a number. Both are allowed values.
+  double min = 50001;
+  double max = 50002;
+  // Maximum number of elements of a repeated field.
+  uint32 max_count = 50003;
+  // Maximum length of a string or bytes field in bytes.
+  uint32 max_length = 50004;
+}

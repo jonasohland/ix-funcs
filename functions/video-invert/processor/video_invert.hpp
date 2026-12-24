@@ -1,8 +1,8 @@
 #pragma once
 
-#include <ix/processor.hpp>
+#include <video_invert.native.h>
 
-#include "types.h"
+#include <ix/processor.hpp>
 
 class VideoInvert
 {

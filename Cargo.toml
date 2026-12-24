@@ -9,13 +9,20 @@ publish = false
 
 [workspace.dependencies]
 bindgen = "0.72"
+heck = "0.5"
+ix-codegen = { path = "crates/ix-codegen" }
 ix-core = { path = "crates/ix-core" }
 ix-logging = { path = "crates/ix-logging" }
+ix-proto = { path = "crates/ix-proto" }
 ix-processor = { path = "crates/ix-processor" }
 libc = "0.2"
 # The same commit as the mxl input in flake.lock.
 mxl = { git = "https://github.com/jonasohland/mxl", rev = "2f6b7d566d5bb7f8a00c75387846448f9613fffd" }
 mxl-sys = { git = "https://github.com/jonasohland/mxl", rev = "2f6b7d566d5bb7f8a00c75387846448f9613fffd" }
+prost = "0.14"
+prost-build = "0.14"
+prost-reflect = "0.16"
+protox = "0.9"
 serde_json = "1"
 signal-hook = "0.3"
 thiserror = "2"

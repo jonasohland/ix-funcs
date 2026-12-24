@@ -2,8 +2,6 @@
 
 #include <ix/capi.h>
 
-#include "../types.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif

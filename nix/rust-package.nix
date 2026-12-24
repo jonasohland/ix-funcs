@@ -7,10 +7,23 @@
   cudaPackages,
   autoAddDriverRunpath,
   mxl-sdk,
-  ix-native,
 }:
 
-{ name }:
+{
+  name,
+  # The C++ libraries, or null if the package does not link to them.
+  ix-native ? null,
+  # Workspace directories that the package needs.
+  sources ? [
+    ../crates
+    ../functions
+    ../native/include
+    ../native/capi/include
+    ../proto
+  ],
+  # Other packages whose tests run in this build.
+  tests ? [ ],
+}:
 
 let
   # The same compiler and C++ library as for the C++ code.
@@ -25,33 +38,34 @@ rustPlatform.buildRustPackage {
 
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [
-      ../Cargo.toml
-      ../Cargo.lock
-      ../crates
-      ../native/include
-      ../native/capi/include
-      (lib.fileset.fileFilter (
+    fileset = lib.fileset.unions (
+      [
+        ../Cargo.toml
+        ../Cargo.lock
+      ]
+      ++ map (lib.fileset.fileFilter (
         file:
         file.name == "Cargo.toml"
         || lib.any file.hasExt [
           "rs"
           "h"
+          "proto"
         ]
-      ) ../functions)
-    ];
+      )) sources
+    );
   };
+
+  # Cargo rejects a pattern in the workspace members that matches no directory.
+  postPatch = ''
+    [ -d functions ] || substituteInPlace Cargo.toml --replace-fail ', "functions/*"' ""
+  '';
 
   cargoLock = {
     lockFile = ../Cargo.lock;
     allowBuiltinFetchGit = true;
   };
   cargoBuildFlags = [ "--package=${name}" ];
-  cargoTestFlags = [
-    "--package=${name}"
-    "--package=ix-core"
-    "--package=ix-processor"
-  ];
+  cargoTestFlags = map (package: "--package=${package}") ([ name ] ++ tests);
 
   nativeBuildInputs = [
     rustPlatform.bindgenHook
@@ -62,6 +76,8 @@ rustPlatform.buildRustPackage {
   env = {
     MXL_PREBUILT_DIR = mxl-sdk;
     IX_MXL_LIBRARY = "${mxl-sdk}/lib/libmxl.so";
+  }
+  // lib.optionalAttrs (ix-native != null) {
     IX_NATIVE_DIR = ix-native;
     IX_CUDA_LIB_DIR = "${lib.getLib cudaPackages.cuda_cudart}/lib";
   };

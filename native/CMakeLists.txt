@@ -1,9 +1,11 @@
+ix_add_proto(ix_proto ${PROJECT_SOURCE_DIR}/proto ix/v1/media.proto)
+
 add_library(ix_log STATIC log/log.cpp)
 target_include_directories(ix_log PUBLIC include)
 
 add_library(ix_gpu STATIC gpu/gpu.cpp)
 target_include_directories(ix_gpu PUBLIC include)
-target_link_libraries(ix_gpu PUBLIC ix_log CUDA::cudart_static)
+target_link_libraries(ix_gpu PUBLIC ix_proto ix_log CUDA::cudart_static)
 target_compile_definitions(ix_gpu PRIVATE IX_LOG_TARGET="ix_native::gpu")
 
 add_library(ix_av STATIC av/invert.cu)

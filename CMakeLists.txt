@@ -13,6 +13,7 @@ set(prefix_map -fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=)
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:${prefix_map}> $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${prefix_map}>)
 
 find_package(CUDAToolkit REQUIRED)
+include(cmake/IxProto.cmake)
 
 add_subdirectory(native)
 add_subdirectory(functions/video-invert/processor)

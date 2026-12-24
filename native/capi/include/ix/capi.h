@@ -65,7 +65,7 @@ typedef struct ix_input
 
 typedef struct ix_video_output
 {
-    ix_video_format format;
+    ix_video_layout layout;
     void* planes[2];
 } ix_video_output;
 

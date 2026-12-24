@@ -46,18 +46,35 @@
         };
     in
     {
-      packages = forAllSystems (pkgs: rec {
-        mxl-sdk = pkgs.callPackage ./nix/mxl-sdk.nix { };
-        ix-native = pkgs.callPackage ./nix/native.nix { };
-        video-invert = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk ix-native; } {
-          name = "video-invert";
-        };
-        video-invert-image = image pkgs video-invert;
-        test-pattern = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk ix-native; } {
-          name = "test-pattern";
-        };
-        test-pattern-image = image pkgs test-pattern;
-      });
+      packages = forAllSystems (
+        pkgs:
+        let
+          inherit (pkgs.stdenv.hostPlatform) system;
+          mxl-sdk = pkgs.callPackage ./nix/mxl-sdk.nix { };
+          rustPackage = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk; };
+        in
+        {
+          inherit mxl-sdk;
+          # Built from its own directory only, so that other changes in Rust do not rebuild the C++ code.
+          ix-codegen = rustPackage {
+            name = "ix-codegen";
+            sources = [ ./crates/ix-codegen ];
+          };
+          ix-native = pkgs.callPackage ./nix/native.nix { inherit (self.packages.${system}) ix-codegen; };
+          video-invert = rustPackage {
+            name = "video-invert";
+            inherit (self.packages.${system}) ix-native;
+            tests = [
+              "ix-codegen-tests"
+              "ix-core"
+              "ix-processor"
+            ];
+          };
+          video-invert-image = image pkgs self.packages.${system}.video-invert;
+          test-pattern = rustPackage { name = "test-pattern"; };
+          test-pattern-image = image pkgs self.packages.${system}.test-pattern;
+        }
+      );
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell.override { stdenv = pkgs.cudaPackages.backendStdenv; } {

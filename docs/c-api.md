@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio and data. The generator does not exist yet, so the structs of this function are written by hand.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio and data. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -15,30 +15,42 @@ The API has three parts, which are all in `ix/capi.h`:
 Structs that Rust and C++ share are defined as protobuf messages. A generator reads the `.proto` files at build time and writes:
 
 - A C header with plain structs. The processor includes it and does not need protobuf.
-- The Rust conversion between the gRPC messages and the structs, including the checks of limits.
+- The Rust conversion from the protobuf messages to the structs, including the checks of limits. The conversion of a status struct back to a message does not exist yet.
 
-`bindgen` creates the Rust types from the C headers, so both sides have the same memory layout. Both are always built together into one binary, so the structs need no versions. Compatibility rules apply only to the messages of the gRPC service: field numbers are not reused, and new fields have a default.
+`bindgen` creates the Rust types from the C headers, so both sides have the same memory layout. Both are always built together into one binary, so the structs need no versions. Compatibility rules apply only to the messages that the control plane uses: field numbers are not reused, and new fields have a default.
 
-| Struct | Content | Part of the gRPC service |
+| Struct | Content | Used by the control plane |
 |---|---|---|
 | Config | Fixed when the instance is created | Yes |
 | Params | Set by the control plane | Yes |
 | Values | Calculated by `prepare` for each tick | No |
 | Status | Written by the processor, for example audio levels | Yes |
 
-Values and the enums with the positions of the inputs and outputs are in a separate `.proto` file, which the gRPC service does not import.
+Values and the enums with the positions of the inputs and outputs are in a separate `.proto` file, which the control plane does not use.
+
+A message is converted if it has the option `(ix.native)`, or if a converted message in the same file contains it. The options are in `proto/ix/options.proto`. `ix.video_invert.v1.Config` becomes `ix_video_invert_config`: the version is not part of the C name.
 
 | Protobuf | C |
 |---|---|
-| `repeated` | Fixed array with a count. The maximum is an option of the field |
-| `optional` | The default from an option of the field. Without a default, a call without the field is rejected |
-| Message field | If it is missing, all its fields get their defaults. If one of them has no default, the call is rejected |
-| `oneof` | Tag and union |
-| `string`, `bytes` | Fixed maximum length from an option of the field |
-| `map`, recursive messages | Not supported, the build fails |
-| Scalar field without `optional` | Not supported, because a missing value cannot be distinguished from 0 |
+| `repeated` | Fixed array, and a count with the suffix `_count`. `(ix.max_count)` is the maximum |
+| `optional` | The value of `(ix.default)` if the field is not set. Without a default, a message without the field is rejected |
+| Message field | If it is missing, all its fields get their defaults. If one of them has no default, the message is rejected |
+| `oneof` | Tag and anonymous union. The tag has the name of the `oneof`. One field must be set |
+| Enum | `uint32_t`, and a C enum with the values. The value 0 must be `..._UNSPECIFIED` and is rejected |
+| `string` | `char` array that ends with 0. `(ix.max_length)` is the maximum length in bytes |
+| `bytes` | `uint8_t` array and a count, with `(ix.max_length)` |
 
-If a processor needs a different struct than the gRPC message, the function defines a second message for it and a conversion written by hand.
+`(ix.min)` and `(ix.max)` are limits for numbers, and both are allowed values. NaN and infinity are always rejected. `(ix.default)` is a string for all types, for example `"1.5"`, `"true"` or `"PIXEL_V210"`, and is checked in the build.
+
+The build fails for these definitions:
+
+- Scalar field without `optional`, because a missing value cannot be distinguished from 0.
+- `map` and recursive messages.
+- `repeated` with `string` or `bytes`, and `bytes` in a `oneof`. A message with the field can be used instead.
+- `repeated`, `string` or `bytes` without a maximum.
+- Names that are keywords in C, C++ or Rust.
+
+If a processor needs a different struct than the message from the control plane, the function defines a second message for it and a conversion written by hand.
 
 ### Example
 
@@ -46,14 +58,16 @@ Part of the parameters of a multiviewer. A tile can have a level meter on top of
 
 ```proto
 message Layout {
+  option (ix.native) = true;
+
   repeated Tile tiles = 1 [(ix.max_count) = 16];  // drawing order
 }
 
 message Tile {
-  optional uint32 input = 1 [(ix.lt) = 16];
+  optional uint32 input = 1 [(ix.max) = 15];
   Rect area = 2;                                  // fraction of the output
   Rect crop = 3;                                  // fraction of the input
-  optional float opacity = 4 [(ix.default_float) = 1.0];
+  optional float opacity = 4 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
   Border border = 5;
   repeated Overlay overlays = 6 [(ix.max_count) = 4];
 }
@@ -67,7 +81,7 @@ message Overlay {
 }
 
 message LevelMeter {
-  optional uint32 audio_input = 1 [(ix.lt) = 16];
+  optional uint32 audio_input = 1 [(ix.max) = 15];
   repeated uint32 channels = 2 [(ix.max_count) = 16];
   optional Scale scale = 3;
   optional Ballistics ballistics = 4;
@@ -75,11 +89,11 @@ message LevelMeter {
 }
 ```
 
-The area of a meter is relative to its tile, so the meter moves and scales with it. The C struct of the complete layout has about 10 KB.
+A similar message is in the tests of the generator. The area of a meter is relative to its tile, so the meter moves and scales with it. The C struct of the complete layout has about 10 KB.
 
 ### Checks
 
-The generated code checks limits, counts and required fields. Rules that depend on several fields or on a connection are written by hand in Rust, for example that the channel of a meter exists in the connected audio flow. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
+The generated code checks limits, counts and required fields. An error has the path of the field, for example `tiles[1].overlays[0].meter.channels[1]: 64 is above the maximum 63`. Rules that depend on several fields or on a connection are written by hand in Rust, for example that the channel of a meter exists in the connected audio flow. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
 
 A flow can be connected or replaced after this check. A channel can then be missing, and the input provides silence for it.
 
@@ -89,10 +103,10 @@ The C functions are a thin layer on top of C++ code that does not know them:
 
 | Directory | Content | Can include |
 |---|---|---|
-| `native/include/ix/types.h` | Plain data that Rust and C++ share: enums, formats, frames, ticks | Nothing else |
+| `native/include/ix/types.h` | Plain data that Rust and C++ share: memory layouts, frames, ticks | Nothing else |
 | `native/include`, `native/log`, `native/gpu`, `native/av` | C++ classes and functions, which report errors with exceptions | `types.h` |
 | `native/capi` | C functions, status codes, handles, and the template that adapts a processor class | Everything |
-| `functions/<name>/processor` | The processor class and `types.h` with its generated structs | C++ headers |
+| `functions/<name>/processor` | The processor class | C++ headers, generated structs |
 | `functions/<name>/processor/capi` | The exported symbol of the processor | Everything |
 
 The code in the `capi` directories only converts: handles to objects, C structs to C++ types, and exceptions to status codes. It has no processing and makes no CUDA calls.
@@ -100,6 +114,8 @@ The code in the `capi` directories only converts: handles to objects, C structs 
 CMake enforces this. The headers in `native/capi` belong to the library `ix_capi`, and only libraries whose name ends with `_capi` link to it. Other C++ code that includes them does not compile.
 
 The C++ code can use the plain data in `types.h` and the generated structs directly. A second definition of the same data in C++ would have to be kept equal by hand.
+
+Shared messages such as `ix.v1.VideoFormat` are in `proto/ix/v1/media.proto`, with the header `ix/v1/media.native.h`. A video format is what the control plane configures. `ix_video_layout` in `types.h` is how a frame is stored in memory, including its strides, and Rust calculates it from the format or the flow.
 
 ## Headers
 
@@ -123,23 +139,18 @@ typedef enum ix_media
     IX_MEDIA_DATA,
 } ix_media;
 
-typedef enum ix_pixel
+/* How a frame is stored in memory. */
+typedef struct ix_video_layout
 {
-    IX_PIXEL_V210,
-    IX_PIXEL_V210A,
-} ix_pixel;
-
-typedef struct ix_video_format
-{
-    uint32_t pixel;
+    uint32_t pixel; /* ix_pixel */
     uint32_t width;
     uint32_t height;
     uint32_t strides[2]; /* bytes, the second plane is the alpha channel */
-} ix_video_format;
+} ix_video_layout;
 
 typedef struct ix_video_frame
 {
-    ix_video_format format;
+    ix_video_layout layout;
     void const* planes[2];
 } ix_video_frame;
 
@@ -260,7 +271,7 @@ typedef struct ix_input
 
 typedef struct ix_video_output
 {
-    ix_video_format format;
+    ix_video_layout layout;
     void* planes[2];
 } ix_video_output;
 
@@ -392,7 +403,7 @@ public:
 
 void VideoInvert::process(ix::Tick const&, Params const& params, Values const&, ix::Inputs in, ix::Outputs out, ix::Stream& stream)
 {
-    ix::av::invert(stream, in[0].video<ix::Gpu>(), out[0].video<ix::Gpu>(), params.enabled != 0);
+    ix::av::invert(stream, in[0].video<ix::Gpu>(), out[0].video<ix::Gpu>(), params.enabled);
 }
 ```
 
@@ -428,7 +439,7 @@ The functions call `ix::Stream` and the memory functions in `ix/gpu.hpp`.
 
 - No call lets a C++ exception through. A call that fails writes a message to `error`.
 - The C++ code calls Rust only through the log handler. These functions are `extern "C"`, so a panic in them ends the process and does not reach C++.
-- If `create` fails, the instance is not started and the gRPC call or the startup fails. If `process` or a stream fails, the process ends.
+- If `create` fails, the instance is not started, and the function reports the error to the control plane. If `process` or a stream fails, the process ends.
 
 ## Log
 

@@ -5,11 +5,12 @@
 #include <span>
 
 #include <ix/types.h>
+#include <ix/v1/media.native.h>
 
 namespace ix
 {
     using Tick = ix_tick;
-    using VideoFormat = ix_video_format;
+    using VideoLayout = ix_video_layout;
 
     struct Host
     {
@@ -24,14 +25,14 @@ namespace ix
     template<typename Location>
     struct Frame
     {
-        VideoFormat format;
+        VideoLayout layout;
         void const* planes[2];
     };
 
     template<typename Location>
     struct MutableFrame
     {
-        VideoFormat format;
+        VideoLayout layout;
         void* planes[2];
     };
 
@@ -59,21 +60,21 @@ namespace ix
         {
             assert(slot.media == IX_MEDIA_VIDEO && slot.location == Location::location);
             auto const& frame = frames[offset];
-            return {frame.format, {frame.planes[0], frame.planes[1]}};
+            return {frame.layout, {frame.planes[0], frame.planes[1]}};
         }
     };
 
     struct Output
     {
         Slot slot;
-        VideoFormat format;
+        VideoLayout layout;
         void* planes[2];
 
         template<typename Location>
         MutableFrame<Location> video() const
         {
             assert(slot.media == IX_MEDIA_VIDEO && slot.location == Location::location);
-            return {format, {planes[0], planes[1]}};
+            return {layout, {planes[0], planes[1]}};
         }
     };
 

@@ -16,5 +16,5 @@ VideoInvert::VideoInvert(Config const& config)
 
 void VideoInvert::process(ix::Tick const&, Params const& params, Values const&, ix::Inputs in, ix::Outputs out, ix::Stream& stream)
 {
-    ix::av::invert(stream, in[0].video<ix::Gpu>(), out[0].video<ix::Gpu>(), params.enabled != 0);
+    ix::av::invert(stream, in[0].video<ix::Gpu>(), out[0].video<ix::Gpu>(), params.enabled);
 }

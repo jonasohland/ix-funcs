@@ -76,7 +76,7 @@ namespace ix::capi
 
         static Output convert(Slot const& slot, ix_output const& output)
         {
-            return {slot, output.video.format, {output.video.planes[0], output.video.planes[1]}};
+            return {slot, output.video.layout, {output.video.planes[0], output.video.planes[1]}};
         }
 
         template<typename Data>

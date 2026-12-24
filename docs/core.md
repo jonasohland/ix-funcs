@@ -81,12 +81,12 @@ If a grain is lost, a `follow` loop commits an invalid grain. A `timeline` loop 
 
 ### Parameters and values
 
-- Parameters are what the control plane has set, for example the layout of a multiviewer. They are part of the gRPC service.
-- Values are what `prepare` has calculated for this tick, for example the mix amount or the current area of a tile that moves. They are not part of the gRPC service.
+- Parameters are what the control plane has set, for example the layout of a multiviewer. They are part of the desired state.
+- Values are what `prepare` has calculated for this tick, for example the mix amount or the current area of a tile that moves. The control plane does not know them.
 
 The management layer passes a schedule to the core: a list of complete parameter sets, ordered by TAI time. The first entry is the set that is active now. The entries after it are changes in the future. In each tick, a loop uses the last entry whose time is not after the time of the tick. A new schedule replaces the old one completely.
 
-The schedule is needed because the sets are complete. Example: a cut is scheduled in one second, and the operator then moves a fader. If the core had a queue of sets, the scheduled set would reset the fader when it takes effect, because it was created before. The management layer therefore keeps the list of changes, applies them in order, and submits the resulting schedule again after each change.
+The control plane sends the complete schedule after each change. Example: a cut is scheduled in one second, and the operator then moves a fader. Both the active set and the scheduled set must get the new fader value, or the scheduled set would reset the fader when it takes effect. The control plane has the list of changes and calculates all sets from it. The function does not merge changes.
 
 The management layer exchanges the pointer to the schedule atomically, and each loop takes the newest one at the start of a tick. No side waits for the other. A loop does not free an old schedule. It passes it back to the management layer, because freeing memory can take time.
 
@@ -334,7 +334,7 @@ A sink for a network protocol without exact send times, such as HLS, is a tokio 
 An HLS streamer works as follows:
 
 1. A `follow` loop without a processor copies the grains of the flow into the buffers of a queue sink. If the picture has to be scaled or converted, the loop has a processor.
-2. The thread of the sink calls the encoder. Encoding on the CPU is not allowed on the tokio runtime, because it would delay gRPC.
+2. The thread of the sink calls the encoder. Encoding on the CPU is not allowed on the tokio runtime, because it would delay the connection to the control plane.
 3. The packets go through a bounded queue to a tokio task, which creates the segments and playlists and answers HTTP requests.
 
 ### Synchronous sender
@@ -429,7 +429,7 @@ setup.timeline(Block(config.block_size), Loop { ... });
 
 Block `k` contains the samples from `k * size` to `k * size + size - 1`, counted from the TAI epoch. `Tick::index` is the number of the block, and the rate of the loop is the sample rate divided by the block size. All functions with the same block size therefore have the same block boundaries, also after a restart.
 
-The default is 480 samples, which is 10 ms at 48 kHz. The control plane can set another multiple of 48, up to 2400, when it creates an instance. Low-delay audio, such as monitoring, uses 48 or 96.
+The default is 480 samples, which is 10 ms at 48 kHz. The control plane can set another multiple of 48, up to 2400, in the config. Low-delay audio, such as monitoring, uses 48 or 96.
 
 The first function in a chain has to collect a complete block. The following functions with the same block size can start as soon as a block is committed, so the block size adds delay only once. Functions in one chain should use the same size. A smaller block after a larger one does not reduce the delay, and a larger one adds waiting time.
 
@@ -446,7 +446,7 @@ An input is always in one of these states:
 | Connected | The source delivers grains |
 | Stalled | The flow is open, but no new grain has been written for some time |
 
-Opening a flow includes checking its format, mapping its grains and registering them with CUDA. This takes too long for a loop, so the management layer does it in a blocking task. If the format is not accepted, the request fails and the input keeps its current flow.
+Opening a flow includes checking its format, mapping its grains and registering them with CUDA. This takes too long for a loop, so the management layer does it in a blocking task. If the format is not accepted, the management layer reports an error for the revision and the input keeps its current flow.
 
 The loop switches to the new flow at its next tick. If the new flow has no grain yet, there is a gap, and the input handles it like any other missing grain. Gaps are also accepted when a function starts, stops or crashes. The core does nothing to hide them.
 
@@ -458,7 +458,7 @@ If an input gets a different flow, the new one is opened before the old one is r
 
 An event is something that must not be missed, such as a lost grain, a closed flow or a finished transition. A loop writes events into a bounded queue to the management layer. If the queue is full, the event is dropped and counted. Repeated events of the same type and slot are combined: the loop sends the first one at once, and then at most one per second with the count.
 
-Status is a value where only the newest one matters, such as an audio level or the position of a transition. After the commit, the loop copies the status of the processor to a place where the management layer reads it when a client or the metrics need it. There is no queue.
+Status is a value where only the newest one matters, such as an audio level or the position of a transition. After the commit, the loop copies the status of the processor to a place where the management layer reads it when it sends status or metrics. There is no queue.
 
 If a processor returns an error or a thread panics, the process ends with an error, and Kubernetes restarts the container. A CUDA context cannot be used after most errors, so the core does not try to continue.
 

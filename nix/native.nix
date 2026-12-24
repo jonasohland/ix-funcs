@@ -4,6 +4,7 @@
   cudaPackages,
   cmake,
   ninja,
+  ix-codegen,
 }:
 
 cudaPackages.backendStdenv.mkDerivation {
@@ -14,12 +15,15 @@ cudaPackages.backendStdenv.mkDerivation {
     root = ../.;
     fileset = lib.fileset.unions [
       ../CMakeLists.txt
+      ../cmake
+      ../proto
       ../native
       (lib.fileset.fileFilter (
         file:
         file.name == "CMakeLists.txt"
         || lib.any file.hasExt [
           "h"
+          "proto"
           "hpp"
           "cpp"
           "cu"
@@ -33,6 +37,7 @@ cudaPackages.backendStdenv.mkDerivation {
     cmake
     ninja
     cudaPackages.cuda_nvcc
+    ix-codegen
   ];
 
   buildInputs = [ cudaPackages.cuda_cudart ];

@@ -43,7 +43,7 @@ pub struct GpuProcess<Params> {
     inputs: RegisteredGrains,
     outputs: RegisteredGrains,
     gpu: i32,
-    format: ffi::ix_video_format,
+    layout: ffi::ix_video_layout,
     params: Params,
 }
 
@@ -52,7 +52,7 @@ impl<Params: Copy + Send> GpuProcess<Params> {
         gpu: i32,
         counter: &ThreadCounter,
         processor: Processor,
-        format: ffi::ix_video_format,
+        layout: ffi::ix_video_layout,
         params: Params,
         input: FlowGrains,
         output: FlowGrains,
@@ -64,7 +64,7 @@ impl<Params: Copy + Send> GpuProcess<Params> {
                 return Err(Error::Unsupported("the processor needs one video slot on the GPU per side".into()));
             }
         }
-        let size = format.strides[0] as usize * format.height as usize;
+        let size = layout.strides[0] as usize * layout.height as usize;
         Ok(Self {
             stream: Stream::new(gpu, counter.shared())?,
             processor,
@@ -73,7 +73,7 @@ impl<Params: Copy + Send> GpuProcess<Params> {
             inputs: RegisteredGrains::new(gpu, input.0, input.1, size)?,
             outputs: RegisteredGrains::new(gpu, output.0, output.1, size)?,
             gpu,
-            format,
+            layout,
             params,
         })
     }
@@ -85,7 +85,7 @@ impl<Params: Copy + Send> GpuProcess<Params> {
     }
 
     fn size(&self) -> usize {
-        self.format.strides[0] as usize * self.format.height as usize
+        self.layout.strides[0] as usize * self.layout.height as usize
     }
 }
 
@@ -93,11 +93,11 @@ impl<Params: Copy + Send> Process for GpuProcess<Params> {
     fn start(&mut self, tick: Tick, input: &Grain, output: &Grain) -> Result<()> {
         let size = self.size();
         if input.size != size || output.size != size {
-            return Err(Error::Unsupported("the grain size does not match the format".into()));
+            return Err(Error::Unsupported("the grain size does not match the layout".into()));
         }
 
         let frame = ffi::ix_video_frame {
-            format: self.format,
+            layout: self.layout,
             planes: [self.input_memory.address(), std::ptr::null_mut()].map(|p| p.cast_const()),
         };
         let mut inputs = [ffi::ix_input::default()];
@@ -107,7 +107,7 @@ impl<Params: Copy + Send> Process for GpuProcess<Params> {
         let mut outputs = [ffi::ix_output::default()];
         outputs[0].media = ffi::IX_MEDIA_VIDEO;
         outputs[0].__bindgen_anon_1.video =
-            ffi::ix_video_output { format: self.format, planes: [self.output_memory.address(), std::ptr::null_mut()] };
+            ffi::ix_video_output { layout: self.layout, planes: [self.output_memory.address(), std::ptr::null_mut()] };
         let info = ffi::ix_process_info {
             tick: ffi::ix_tick { index: tick.index, time: tick.time },
             params: (&raw const self.params).cast(),

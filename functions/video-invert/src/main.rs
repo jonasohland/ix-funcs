@@ -20,11 +20,18 @@ use ix_core::{
     wait::ThreadCounter,
 };
 use ix_processor::{Processor, ffi};
+use ix_proto::{
+    ToNative,
+    v1::{Pixel, Rational, VideoFormat},
+};
 use serde_json::json;
 
-#[allow(non_camel_case_types)]
-mod processor {
-    include!(concat!(env!("OUT_DIR"), "/processor.rs"));
+mod proto {
+    include!(concat!(env!("OUT_DIR"), "/ix.video_invert.v1.rs"));
+}
+
+unsafe extern "C" {
+    fn ix_video_invert() -> *const ffi::ix_processor_type;
 }
 
 const GPU: i32 = 0;
@@ -57,17 +64,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     definition["tags"]["urn:x-nmos:tag:grouphint/v1.0"] = json!([format!("video-invert-{output_id}:Video")]);
     let sink = FlowSink::create(instance.clone(), &definition)?;
 
-    let config = processor::ix_video_invert_config { format };
-    let params = processor::ix_video_invert_params { enabled: enabled.into() };
-    let native = unsafe {
-        Processor::new::<_, processor::ix_video_invert_params, ()>(&*processor::ix_video_invert(), &config, GPU)
-    }?;
+    // The control plane will send these messages.
+    let config = proto::Config { format: Some(format) }.to_native()?;
+    let params = proto::Params { enabled: Some(enabled) }.to_native()?;
+    let native =
+        unsafe { Processor::new::<_, proto::native::ix_video_invert_params, ()>(&*ix_video_invert(), &config, GPU) }?;
     let counter = ThreadCounter::default();
     let process = GpuProcess::new(
         GPU,
         &counter,
         native,
-        format,
+        layout(&config.format),
         params,
         (source.directory(), source.grain_count()),
         (sink.directory(), sink.grain_count()),
@@ -84,7 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             break;
         };
         let new = video_format(&instance.flow_definition(input_id)?)?;
-        if (new.width, new.height) != (format.width, format.height) {
+        if new != format {
             return Err("the format of the input has changed".into());
         }
         invert.reconnect(source, |process, source| process.connect((source.directory(), source.grain_count())))?;
@@ -118,19 +125,26 @@ fn open_input(instance: &Arc<Instance>, flow_id: &str, stop: &AtomicBool) -> Opt
     None
 }
 
-fn video_format(definition: &serde_json::Value) -> Result<ffi::ix_video_format, Box<dyn Error>> {
+fn video_format(definition: &serde_json::Value) -> Result<VideoFormat, Box<dyn Error>> {
     if definition["media_type"] != "video/v210" {
         return Err("the input is not v210".into());
     }
-    let size = |field: &str| -> Result<u32, Box<dyn Error>> {
-        Ok(definition[field].as_u64().ok_or_else(|| format!("the flow definition has no {field}"))?.try_into()?)
-    };
-    let width = size("frame_width")?;
-    Ok(ffi::ix_video_format {
-        pixel: ffi::IX_PIXEL_V210,
-        width,
-        height: size("frame_height")?,
-        // A v210 line has 128 bytes for each started group of 48 pixels.
-        strides: [width.div_ceil(48) * 128, 0],
+    let number = |value: &serde_json::Value| value.as_u64().and_then(|value| value.try_into().ok());
+    let rate = &definition["grain_rate"];
+    Ok(VideoFormat {
+        pixel: Some(Pixel::V210.into()),
+        width: number(&definition["frame_width"]),
+        height: number(&definition["frame_height"]),
+        rate: Some(Rational { numerator: number(&rate["numerator"]), denominator: number(&rate["denominator"]) }),
     })
+}
+
+fn layout(format: &ix_proto::v1::native::ix_video_format) -> ffi::ix_video_layout {
+    ffi::ix_video_layout {
+        pixel: format.pixel,
+        width: format.width,
+        height: format.height,
+        // A v210 line has 128 bytes for each started group of 48 pixels.
+        strides: [format.width.div_ceil(48) * 128, 0],
+    }
 }

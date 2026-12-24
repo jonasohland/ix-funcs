@@ -1,0 +1,15 @@
+[package]
+name = "ix-codegen-tests"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ix-proto.workspace = true
+prost.workspace = true
+
+[dev-dependencies]
+ix-codegen.workspace = true
+
+[build-dependencies]
+ix-codegen = { workspace = true, features = ["build"] }

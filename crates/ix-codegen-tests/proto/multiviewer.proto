@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package ix.multiviewer.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Layout {
+  option (ix.native) = true;
+
+  repeated Tile tiles = 1 [(ix.max_count) = 16];
+  ix.v1.VideoFormat format = 2;
+  optional bytes tag = 3 [(ix.max_length) = 4];
+}
+
+// Has no option, but Layout contains it.
+message Tile {
+  optional uint32 input = 1 [(ix.max) = 15];
+  Rect area = 2;
+  optional float opacity = 3 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  repeated Overlay overlays = 4 [(ix.max_count) = 4];
+}
+
+message Rect {
+  optional float x = 1 [(ix.default) = "0"];
+  optional float y = 2 [(ix.default) = "0"];
+  optional float width = 3 [(ix.default) = "1", (ix.min) = 0];
+  optional float height = 4 [(ix.default) = "1", (ix.min) = 0];
+}
+
+message Overlay {
+  Rect area = 1;
+  oneof kind {
+    LevelMeter meter = 2;
+    string label = 3 [(ix.max_length) = 8];
+    int64 clock_offset = 4 [(ix.min) = -10];
+  }
+}
+
+message LevelMeter {
+  enum Ballistics {
+    BALLISTICS_UNSPECIFIED = 0;
+    BALLISTICS_PPM = 1;
+    BALLISTICS_VU = 5;
+  }
+
+  message ColorZone {
+    optional double level = 1;
+    optional fixed32 color = 2;
+  }
+
+  optional uint32 audio_input = 1;
+  repeated uint32 channels = 2 [(ix.max_count) = 16, (ix.max) = 63];
+  optional Ballistics ballistics = 3 [(ix.default) = "BALLISTICS_VU"];
+  repeated ColorZone zones = 4 [(ix.max_count) = 2];
+}
+
+// Is not converted, so its map is allowed.
+message Report {
+  map<string, uint32> counts = 1;
+}
