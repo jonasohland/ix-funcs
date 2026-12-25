@@ -10,23 +10,31 @@ use std::{
 };
 
 use ix_control::v1::{
-    DesiredState, FunctionMessage, Registration, TableUpdate, WatchRequest, control_client::ControlClient,
-    function_message::Message,
+    DesiredState, FetchRequest, FunctionMessage, Registration, TableUpdate, WatchRequest,
+    control_client::ControlClient, function_message::Message,
 };
-use tokio::{sync::mpsc, task::JoinHandle};
+use ix_core::{AssetError, AssetLoader, LoadedAsset};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{
     Status,
     transport::{Channel, Endpoint},
 };
 
-use crate::{Error, Settings};
+use crate::{Error, Settings, unblock};
 
-const FIRST_DELAY: Duration = Duration::from_millis(100);
-const MAX_DELAY: Duration = Duration::from_secs(5);
+/// The delays between two attempts of a call.
+pub const FIRST_DELAY: Duration = Duration::from_millis(100);
+pub const MAX_DELAY: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// Finds a connection that is lost without a message from the network.
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
+/// The longest time between two chunks of an asset.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub enum Incoming {
     /// A new connection. The sender is used for all messages after the registration.
@@ -182,4 +190,51 @@ async fn read_updates(
         }
     }
     Ok(())
+}
+
+/// Gets the data of an asset on a separate connection and loads it. Is empty if `cancelled` completes
+/// before the end of the transfer.
+pub async fn fetch(
+    endpoint: Endpoint,
+    request: FetchRequest,
+    mut loader: AssetLoader,
+    mut cancelled: oneshot::Receiver<()>,
+) -> Option<Result<LoadedAsset, AssetError>> {
+    let failed = |error: String| Some(Err(AssetError::Failed(error)));
+    let too_slow = || failed(format!("the control plane has sent no data for {} s", CHUNK_TIMEOUT.as_secs()));
+    let call = async {
+        let channel = endpoint.connect().await.map_err(|error| Status::unavailable(error.to_string()))?;
+        ControlClient::new(channel).fetch(request).await
+    };
+    let result = tokio::select! {
+        _ = &mut cancelled => return None,
+        result = timeout(CHUNK_TIMEOUT, call) => result,
+    };
+    let mut chunks = match result {
+        Ok(Ok(response)) => response.into_inner(),
+        Ok(Err(status)) => return failed(status.to_string()),
+        Err(_) => return too_slow(),
+    };
+    loop {
+        let result = tokio::select! {
+            _ = &mut cancelled => return None,
+            result = timeout(CHUNK_TIMEOUT, chunks.message()) => result,
+        };
+        let chunk = match result {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            Ok(Err(status)) => return failed(status.to_string()),
+            Err(_) => return too_slow(),
+        };
+        let result;
+        (loader, result) = unblock(move || {
+            let result = loader.write(&chunk.data);
+            (loader, result)
+        })
+        .await;
+        if let Err(error) = result {
+            return Some(Err(error));
+        }
+    }
+    Some(unblock(move || loader.finish()).await)
 }

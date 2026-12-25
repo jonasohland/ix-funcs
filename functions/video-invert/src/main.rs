@@ -37,7 +37,14 @@ impl MediaFunction for VideoInvert {
         let process = unsafe { Native::new(&*ix_video_invert(), config, setup.gpu()?) }?;
         setup.follow(
             input,
-            Loop { inputs: vec![input], outputs: vec![output], tables: vec![], prepare: |_, _: &_, _: &_| (), process },
+            Loop {
+                inputs: vec![input],
+                outputs: vec![output],
+                tables: vec![],
+                assets: vec![],
+                prepare: |_, _: &_, _: &_, _: &_| (),
+                process,
+            },
         )
     }
 }

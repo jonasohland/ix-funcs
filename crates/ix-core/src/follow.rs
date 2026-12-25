@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    Availability, Result, Tables, Tick, Validity,
+    Assets, Availability, Result, Tables, Tick, Validity,
     exchange::Object,
     gpu::Stream,
     input::VideoInput,
@@ -111,6 +111,7 @@ pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
     params: Option<Box<Object<Schedule<Params>>>>,
     schedule: Arc<ScheduleLink<Params>>,
     tables: Tables,
+    assets: Assets,
     /// Is empty until the source has a grain.
     next: Option<u64>,
     current: Option<Current>,
@@ -122,7 +123,7 @@ pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
 impl<Params, Prepare, Process, Values> FollowLoop<Params, Prepare, Process, Values>
 where
     Params: Send,
-    Prepare: FnMut(Tick, &Params, &Tables) -> Values + Send,
+    Prepare: FnMut(Tick, &Params, &Tables, &Assets) -> Values + Send,
     Process: Processor<Params, Values>,
 {
     #[allow(clippy::too_many_arguments)]
@@ -134,6 +135,7 @@ where
         outputs: Vec<VideoOutput>,
         schedule: Arc<ScheduleLink<Params>>,
         tables: Tables,
+        assets: Assets,
         mxl: Arc<Instance>,
     ) -> Self {
         let stats = Stats {
@@ -151,6 +153,7 @@ where
             params: None,
             schedule,
             tables,
+            assets,
             next: None,
             current: None,
             stats,
@@ -183,7 +186,8 @@ where
                     None => Event::Disconnected { input },
                 });
             }
-            if !self.tables.ready() {
+            self.assets.update(|slot, version| events(Event::Asset { slot: slot.into(), version }));
+            if !self.tables.ready() || !self.assets.ready() {
                 return Ok(Progress::Wait(WaitFor::default()));
             }
             let Some(connection) = self.input.connection() else {
@@ -248,12 +252,13 @@ where
         }
         let params = self.params.as_ref().expect("a loop starts with a schedule").at(tick.time);
         self.tables.update();
-        let values = (self.prepare)(tick, params, &self.tables);
+        let values = (self.prepare)(tick, params, &self.tables, &self.assets);
         self.process.process(Info {
             tick,
             params,
             values: &values,
             tables: &self.tables,
+            assets: &self.assets,
             inputs: &[input],
             outputs: &self.frames,
             stream: self.stream.as_mut(),
@@ -298,7 +303,7 @@ where
 impl<Params, Prepare, Process, Values> Run<Params> for FollowLoop<Params, Prepare, Process, Values>
 where
     Params: Send,
-    Prepare: FnMut(Tick, &Params, &Tables) -> Values + Send,
+    Prepare: FnMut(Tick, &Params, &Tables, &Assets) -> Values + Send,
     Process: Processor<Params, Values>,
 {
     fn run_until(&mut self, counter: &ThreadCounter, stop: &AtomicBool, events: &Events) -> Result<Stats> {

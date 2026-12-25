@@ -32,6 +32,16 @@ namespace ix::capi
                 return std::size_t{0};
             }
         }();
+        static constexpr auto ASSETS = [] {
+            if constexpr (HasAssets<T>)
+            {
+                return std::size(T::assets);
+            }
+            else
+            {
+                return std::size_t{0};
+            }
+        }();
         static constexpr auto HAS_STATUS = !std::same_as<typename T::Status, None>;
 
         struct Instance
@@ -64,6 +74,19 @@ namespace ix::capi
                 for (auto i = std::size_t{0}; i < TABLES; ++i)
                 {
                     result[i] = {T::tables[i].name, T::tables[i].rowSize};
+                }
+            }
+            return result;
+        }();
+
+        static constexpr auto ASSET_SLOTS = [] {
+            auto result = std::array<ix_asset_slot, ASSETS>{};
+            if constexpr (HasAssets<T>)
+            {
+                for (auto i = std::size_t{0}; i < ASSETS; ++i)
+                {
+                    auto const& slot = T::assets[i];
+                    result[i] = {slot.name, slot.location, slot.infoSize, slot.objectSize};
                 }
             }
             return result;
@@ -138,15 +161,19 @@ namespace ix::capi
                 auto const& params = unwrapData<typename T::Params>(info->params);
                 auto const& values = unwrapData<typename T::Values>(info->values);
                 auto& stream = unwrap(info->stream);
+                auto tables = Tables{};
                 if constexpr (HasTables<T>)
                 {
-                    auto const tables = Tables{T::tables, info->tables, info->tables_version};
-                    instance->processor.process(info->tick, params, values, tables, inputs, outputs, stream);
+                    tables = {T::tables, info->tables, info->tables_version};
                 }
-                else
+                auto assets = Assets{};
+                if constexpr (HasAssets<T>)
                 {
-                    instance->processor.process(info->tick, params, values, inputs, outputs, stream);
+                    assets = {T::assets, info->assets};
                 }
+                withOptional<T>(tables, assets, [&](auto const&... optional) {
+                    instance->processor.process(info->tick, params, values, optional..., inputs, outputs, stream);
+                });
             });
         }
 
@@ -174,6 +201,8 @@ namespace ix::capi
                 .output_count = OUTPUTS,
                 .tables = TABLE_SLOTS.data(),
                 .table_count = TABLES,
+                .assets = ASSET_SLOTS.data(),
+                .asset_count = ASSETS,
                 .config_size = SIZE<typename T::Config>,
                 .params_size = SIZE<typename T::Params>,
                 .values_size = SIZE<typename T::Values>,

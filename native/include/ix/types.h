@@ -2,6 +2,7 @@
 
 /* Plain data that Rust and C++ share. This header has no functions and no handles. */
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum ix_location
@@ -55,6 +56,14 @@ typedef struct ix_table
     uint32_t const* changed; /* indexes, can have duplicates. Null if all rows can have changed */
     uint32_t changed_count;
 } ix_table;
+
+typedef struct ix_asset
+{
+    void const* info; /* the C struct of the description, or null */
+    void const* data; /* null if the slot is empty */
+    size_t size;
+    uint64_t version; /* changes with each asset in the slot */
+} ix_asset;
 
 typedef struct ix_completion
 {

@@ -9,16 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ix_control::v1::{Failure, FunctionMessage, TableUpdate, WatchRequest, function_message::Message};
+use ix_control::v1::{Failure, FetchRequest, FunctionMessage, TableUpdate, WatchRequest, function_message::Message};
 use ix_core::{Event, MediaFunction, mxl::Instance as Mxl};
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     task::JoinHandle,
     time::{Interval, MissedTickBehavior},
 };
 
 use client::{Incoming, Watch};
-use instance::{Manager, Opened};
+use instance::{AssetKey, Manager, Opened};
 
 pub use settings::Settings;
 
@@ -51,11 +51,11 @@ pub enum Error {
 pub fn run<F: MediaFunction>() -> ExitCode {
     let _logging = ix_logging::init();
     let result = Settings::from_env().and_then(|settings| {
-        // One thread for the manager, one for opening flows, and one for DNS lookups. The last two can
-        // block for a long time. The threads end when they are not used.
+        // One thread for the manager, one for opening flows, one for loading assets, and two for DNS
+        // lookups. All except the first can block for a long time. The threads end when they are not used.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .max_blocking_threads(3)
+            .max_blocking_threads(5)
             .build()
             .map_err(Error::Runtime)?;
         let result = runtime.block_on(async {
@@ -95,7 +95,7 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
     let mut manager = Manager::<F>::new(mxl, settings.gpu, event_sender);
     let (incoming_sender, mut incoming) = mpsc::channel(16);
     let identity = settings.identity.clone();
-    let connection = tokio::spawn(client::run(endpoint, settings, F::NAME, F::VERSION, incoming_sender));
+    let connection = tokio::spawn(client::run(endpoint.clone(), settings, F::NAME, F::VERSION, incoming_sender));
     let mut outgoing = None;
     let mut client = None;
     // The number of the instance, and its table updates.
@@ -104,6 +104,9 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
     let mut table_status = interval(TABLE_STATUS_PERIOD);
     let mut collect = interval(COLLECT_PERIOD);
     let mut flow_job: Option<JoinHandle<Option<Opened>>> = None;
+    let mut asset_job = None;
+    // The asset of the job. Dropping the sender cancels the transfer.
+    let mut transfer: Option<(AssetKey, oneshot::Sender<()>)> = None;
     tokio::pin!(stop);
 
     let result = loop {
@@ -125,7 +128,7 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                             outgoing = Some(sender);
                             client = Some(new);
                             watch = None;
-                            manager.report_inputs();
+                            manager.report_all();
                             // A state from the connection before this one is outdated.
                             state = None;
                         }
@@ -151,6 +154,23 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                 let job = manager.next_job();
                 flow_job = Some(tokio::task::spawn_blocking(move || job.run()));
             }
+            result = finished(&mut asset_job) => {
+                asset_job = None;
+                transfer = None;
+                let (key, result) = result;
+                if let Some(result) = result {
+                    manager = blocking(manager, move |manager| manager.handle_asset(key, result)).await;
+                }
+            }
+            () = reached(manager.next_asset_time()), if asset_job.is_none() => {
+                if let Some((key, loader)) = manager.next_asset() {
+                    let request = FetchRequest { identity: identity.clone(), sha256: key.asset.sha256.into() };
+                    let (cancel, cancelled) = oneshot::channel();
+                    let fetch = client::fetch(endpoint.clone(), request, loader, cancelled);
+                    transfer = Some((key.clone(), cancel));
+                    asset_job = Some(tokio::spawn(async move { (key, fetch.await) }));
+                }
+            }
             _ = table_status.tick(), if manager.has_table_status() => manager.report_tables(),
             _ = collect.tick(), if manager.has_old_tables() => manager.collect_tables(),
             Some(updates) = next_updates(&mut watch) => {
@@ -171,6 +191,9 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                 }
             }
             _ => watch = None,
+        }
+        if transfer.as_ref().is_some_and(|(key, _)| !manager.needs_asset(key)) {
+            transfer = None;
         }
         for message in manager.take_messages() {
             // Without a connection, messages are not needed. The next one starts with a new report.
@@ -204,10 +227,10 @@ fn interval(period: Duration) -> Interval {
     interval
 }
 
-async fn finished(job: &mut Option<JoinHandle<Option<Opened>>>) -> Option<Opened> {
+async fn finished<T>(job: &mut Option<JoinHandle<T>>) -> T {
     let Some(job) = job else { return std::future::pending().await };
     match job.await {
-        Ok(opened) => opened,
+        Ok(result) => result,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }
@@ -247,12 +270,17 @@ async fn blocking<F: MediaFunction>(
     mut manager: Manager<F>,
     work: impl FnOnce(&mut Manager<F>) + Send + 'static,
 ) -> Manager<F> {
-    let task = tokio::task::spawn_blocking(move || {
+    unblock(move || {
         work(&mut manager);
         manager
-    });
-    match task.await {
-        Ok(manager) => manager,
+    })
+    .await
+}
+
+/// Runs a function that blocks on another thread.
+async fn unblock<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => result,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }

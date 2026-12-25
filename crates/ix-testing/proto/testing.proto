@@ -24,3 +24,11 @@ message Offset {
 
   optional uint32 value = 1 [(ix.default) = "0", (ix.max) = 255];
 }
+
+// Describes the asset `pattern`, which has one byte for each pixel.
+message Pattern {
+  option (ix.native) = true;
+
+  optional uint32 width = 1 [(ix.min) = 1, (ix.max) = 2048];
+  optional uint32 height = 2 [(ix.min) = 1, (ix.max) = 2048];
+}

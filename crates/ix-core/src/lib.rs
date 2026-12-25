@@ -1,5 +1,6 @@
 //! Loops, inputs, outputs and MXL flows of media functions. See `docs/core.md`.
 
+mod assets;
 mod exchange;
 pub mod follow;
 mod function;
@@ -20,6 +21,7 @@ mod tables;
 pub mod video;
 pub mod wait;
 
+pub use assets::{Asset, AssetError, AssetId, AssetLoader, Assets, LoadedAsset, Need, Raw};
 pub use function::{MediaFunction, NativeParams};
 pub use input::{FlowRequest, OldFlows, OpenFlow};
 pub use running::{Event, Running};

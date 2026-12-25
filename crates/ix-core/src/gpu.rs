@@ -7,7 +7,7 @@ use ix_processor::{Processor as Handle, Registration, ffi};
 use crate::{
     Error, Grain, Result,
     layout::{Mapping, map_grains},
-    processor::{Info, Processor, Slot, Slots, TableSlot},
+    processor::{AssetSlot, Info, Processor, Slot, Slots, TableSlot},
     video::{Frame, Location},
 };
 
@@ -66,6 +66,7 @@ pub struct Native<Params, Values> {
     inputs: Vec<ffi::ix_input>,
     outputs: Vec<ffi::ix_output>,
     tables: Vec<ffi::ix_table>,
+    assets: Vec<ffi::ix_asset>,
     types: PhantomData<fn(Params, Values)>,
 }
 
@@ -81,13 +82,14 @@ impl<Params, Values> Native<Params, Values> {
         if handle.inputs().iter().chain(handle.outputs()).any(|slot| slot.media != ffi::IX_MEDIA_VIDEO) {
             return Err(Error::Unsupported("only video slots are implemented".into()));
         }
-        let tables = handle.tables().len();
+        let (tables, assets) = (handle.tables().len(), handle.assets().len());
         Ok(Self {
             handle,
             frames: Vec::with_capacity(inputs),
             inputs: Vec::with_capacity(inputs),
             outputs: Vec::with_capacity(outputs),
             tables: Vec::with_capacity(tables),
+            assets: Vec::with_capacity(assets),
             types: PhantomData,
         })
     }
@@ -97,11 +99,12 @@ fn name(name: *const std::ffi::c_char) -> String {
     unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
 }
 
+fn location(location: ffi::ix_location) -> Location {
+    if location == ffi::IX_LOCATION_GPU { Location::Gpu } else { Location::Host }
+}
+
 fn slot(slot: &ffi::ix_slot) -> Slot {
-    Slot {
-        name: name(slot.name),
-        location: if slot.location == ffi::IX_LOCATION_GPU { Location::Gpu } else { Location::Host },
-    }
+    Slot { name: name(slot.name), location: location(slot.location) }
 }
 
 fn layout(frame: &Frame) -> ffi::ix_video_layout {
@@ -119,6 +122,17 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
                 .tables()
                 .iter()
                 .map(|table| TableSlot { name: name(table.name), row_size: table.row_size })
+                .collect(),
+            assets: self
+                .handle
+                .assets()
+                .iter()
+                .map(|asset| AssetSlot {
+                    name: name(asset.name),
+                    location: location(asset.location),
+                    info_size: asset.info_size,
+                    object_size: asset.object_size,
+                })
                 .collect(),
         })
     }
@@ -154,6 +168,13 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
             changed: table.changed.map_or(std::ptr::null(), |changed| changed.as_ptr()),
             changed_count: table.changed.map_or(0, |changed| changed.len() as u32),
         }));
+        self.assets.clear();
+        self.assets.extend(info.assets.raw().map(|asset| ffi::ix_asset {
+            info: asset.info,
+            data: asset.data,
+            size: asset.size,
+            version: asset.version,
+        }));
         let native = ffi::ix_process_info {
             tick: ffi::ix_tick { index: info.tick.index, time: info.tick.time },
             params: std::ptr::from_ref(info.params).cast(),
@@ -162,6 +183,7 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
             outputs: self.outputs.as_mut_ptr(),
             tables: self.tables.as_ptr(),
             tables_version: info.tables.version(),
+            assets: self.assets.as_ptr(),
             stream: stream.as_ptr(),
         };
         unsafe { self.handle.process(&native) }?;

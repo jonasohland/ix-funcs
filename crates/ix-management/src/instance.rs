@@ -7,17 +7,20 @@ use std::{
 };
 
 use ix_control::v1::{
-    Connection, DesiredState, FunctionMessage, InputStatus, Instance, OutputFlow, Result as Applied, TableStatus,
-    TableUpdate, function_message::Message as Outgoing, input_status::State, result::Outcome, table_status,
+    AssetStatus, Connection, DesiredState, FunctionMessage, InputStatus, Instance, OutputFlow, Result as Applied,
+    TableStatus, TableUpdate, asset_status, function_message::Message as Outgoing, input_status::State,
+    result::Outcome, table_status,
 };
 use ix_core::{
-    Context, Event, FlowRequest, MediaFunction, NativeParams, OldFlows, OpenFlow, Running, Schedule, Setup,
-    TableResult, TableRow, mxl::Instance as Mxl,
+    AssetError, AssetLoader, Context, Event, FlowRequest, LoadedAsset, MediaFunction, NativeParams, OldFlows, OpenFlow,
+    Running, Schedule, Setup, TableResult, TableRow, mxl::Instance as Mxl,
 };
 use ix_proto::{InvalidField, ToNative};
 use prost::Name;
 use prost_types::Any;
 use tokio::sync::mpsc;
+
+use crate::client::{FIRST_DELAY, MAX_DELAY};
 
 /// The time between two attempts to open a flow.
 const RETRY: Duration = Duration::from_millis(100);
@@ -60,6 +63,40 @@ impl FlowJob {
     }
 }
 
+/// Identifies the data and its description.
+#[derive(Clone, PartialEq)]
+pub struct Asset {
+    pub sha256: [u8; 32],
+    size: u64,
+    info: Option<Any>,
+}
+
+/// An asset that is being loaded for a slot of an instance.
+#[derive(Clone)]
+pub struct AssetKey {
+    instance: u64,
+    slot: String,
+    pub asset: Asset,
+}
+
+/// The desired asset of a slot.
+struct DesiredAsset {
+    asset: Asset,
+    state: asset_status::State,
+    error: String,
+    /// Is empty if the data is being loaded or is not needed.
+    next_attempt: Option<Instant>,
+    /// The time between the next failure and the attempt after it.
+    delay: Duration,
+}
+
+/// The last asset that was passed to the loop.
+struct PassedAsset {
+    asset: Asset,
+    version: u64,
+    active: bool,
+}
+
 struct Active<F: MediaFunction> {
     /// The last state that was applied.
     revision: u64,
@@ -70,6 +107,10 @@ struct Active<F: MediaFunction> {
     config: F::Config,
     running: Running<NativeParams<F>>,
     links: BTreeMap<String, Link>,
+    /// The key is the slot.
+    assets: BTreeMap<String, DesiredAsset>,
+    /// The key is the slot.
+    passed: BTreeMap<String, PassedAsset>,
 }
 
 /// An instance that needs table updates.
@@ -89,6 +130,8 @@ struct Desired<F: MediaFunction> {
     native: <F::Config as ToNative>::Native,
     connections: Vec<Connection>,
     schedule: Schedule<NativeParams<F>>,
+    /// With their slots.
+    assets: Vec<(String, Asset)>,
 }
 
 /// Owns the instance of the process. The functions block.
@@ -272,10 +315,11 @@ impl<F: MediaFunction> Manager<F> {
         let unchanged = self.active.as_ref().is_some_and(|active| {
             active.name == desired.name && active.outputs == desired.outputs && active.config == desired.config
         });
-        let connections = desired.connections;
+        let (connections, assets) = (desired.connections, desired.assets);
         if unchanged {
             let active = self.active.as_mut().expect("the instance is active");
             check_inputs(&active.running, &connections).map_err(Failure::Rejected)?;
+            check_assets(&active.running, &assets).map_err(Failure::Rejected)?;
             active.running.set_schedule(desired.schedule);
             active.revision = desired.revision;
         } else {
@@ -297,8 +341,10 @@ impl<F: MediaFunction> Manager<F> {
                     }
                 })
                 .map_err(failed)?;
-            // The inputs are only known now.
-            check_inputs(&running, &connections).map_err(|error| Failure::Failed(error.to_string()))?;
+            // The inputs and asset slots are only known now.
+            check_inputs(&running, &connections)
+                .and_then(|()| check_assets(&running, &assets))
+                .map_err(|error| Failure::Failed(error.to_string()))?;
             tracing::info!("created the instance {}", desired.name);
             self.count += 1;
             self.active = Some(Active {
@@ -309,9 +355,12 @@ impl<F: MediaFunction> Manager<F> {
                 config: desired.config,
                 running,
                 links: BTreeMap::new(),
+                assets: BTreeMap::new(),
+                passed: BTreeMap::new(),
             });
         }
         self.set_connections(connections);
+        self.set_assets(assets);
         Ok(())
     }
 
@@ -343,7 +392,130 @@ impl<F: MediaFunction> Manager<F> {
         }
     }
 
+    /// Changes the desired assets. A slot keeps its asset until the new one is loaded.
+    fn set_assets(&mut self, assets: Vec<(String, Asset)>) {
+        let Some(active) = &mut self.active else { return };
+        let mut old = std::mem::take(&mut active.assets);
+        for (slot, asset) in assets {
+            let desired = match old.remove(&slot) {
+                Some(desired) if desired.asset == asset => desired,
+                _ => {
+                    let passed = active.passed.get(&slot).filter(|passed| passed.asset == asset);
+                    let desired = DesiredAsset {
+                        asset,
+                        state: match passed {
+                            Some(PassedAsset { active: true, .. }) => asset_status::State::Active,
+                            _ => asset_status::State::Loading,
+                        },
+                        error: String::new(),
+                        next_attempt: passed.is_none().then(Instant::now),
+                        delay: FIRST_DELAY,
+                    };
+                    self.messages.push(asset_status(&slot, &desired));
+                    desired
+                }
+            };
+            active.assets.insert(slot, desired);
+        }
+        for slot in old.keys() {
+            if active.passed.remove(slot).is_some()
+                && let Err(error) = active.running.unload(slot)
+            {
+                tracing::error!("cannot remove the asset {slot}: {error}");
+            }
+        }
+    }
+
+    /// The time at which `next_asset` has something to do. Is empty if there is nothing.
+    pub fn next_asset_time(&self) -> Option<Instant> {
+        self.active.iter().flat_map(|active| active.assets.values()).filter_map(|desired| desired.next_attempt).min()
+    }
+
+    /// Returns the next asset that must be loaded. Must only be called if no other one is being loaded.
+    pub fn next_asset(&mut self) -> Option<(AssetKey, AssetLoader)> {
+        let active = self.active.as_mut()?;
+        // The asset that has waited for the longest time, so that a missing one does not delay others.
+        let waiting = active.assets.iter_mut().filter(|(_, desired)| desired.next_attempt.is_some());
+        let (slot, desired) = waiting.min_by_key(|(_, desired)| desired.next_attempt)?;
+        desired.next_attempt = None;
+        let asset = desired.asset.clone();
+        match active.running.load(slot, asset.sha256, asset.size, asset.info.as_ref()) {
+            Ok(loader) => Some((AssetKey { instance: active.number, slot: slot.clone(), asset }, loader)),
+            Err(error) => {
+                tracing::error!("cannot load the asset {slot}: {error}");
+                None
+            }
+        }
+    }
+
+    /// Whether the asset is still needed. It is also needed if the slot has another desired asset,
+    /// because frequent changes could otherwise prevent any asset from becoming active.
+    pub fn needs_asset(&self, key: &AssetKey) -> bool {
+        let Some(active) = self.active.as_ref().filter(|active| active.number == key.instance) else { return false };
+        let passed = active.passed.get(&key.slot).map(|passed| &passed.asset);
+        active.assets.get(&key.slot).is_some_and(|desired| passed != Some(&desired.asset))
+    }
+
+    /// Passes a loaded asset to its loop if it is still needed.
+    pub fn handle_asset(&mut self, key: AssetKey, result: Result<LoadedAsset, AssetError>) {
+        if !self.needs_asset(&key) {
+            return;
+        }
+        let Some(active) = &mut self.active else { return };
+        let AssetKey { slot, asset, .. } = key;
+        let desired = active.assets.get_mut(&slot).filter(|desired| desired.asset == asset);
+        let result = result.and_then(|loaded| {
+            active.running.pass_asset(&slot, loaded).map_err(|error| AssetError::Failed(error.to_string()))
+        });
+        let error = match result {
+            Ok(version) => {
+                // The loop reports when it uses the asset.
+                active.passed.insert(slot, PassedAsset { asset, version, active: false });
+                if let Some(desired) = desired {
+                    desired.next_attempt = None;
+                }
+                return;
+            }
+            Err(error) => error,
+        };
+        let Some(desired) = desired else { return };
+        let state = match error {
+            AssetError::Rejected(_) => {
+                desired.next_attempt = None;
+                asset_status::State::Rejected
+            }
+            AssetError::Failed(_) => {
+                desired.next_attempt = Some(Instant::now() + desired.delay);
+                desired.delay = (desired.delay * 2).min(MAX_DELAY);
+                asset_status::State::Failed
+            }
+        };
+        let error = error.to_string();
+        if (desired.state, &desired.error) != (state, &error) {
+            tracing::warn!("cannot load the asset {slot}: {error}");
+            desired.state = state;
+            desired.error = error;
+            self.messages.push(asset_status(&slot, desired));
+        }
+    }
+
+    fn handle_active_asset(&mut self, slot: &str, version: u64) {
+        let Some(active) = &mut self.active else { return };
+        active.running.collect_assets();
+        let Some(passed) = active.passed.get_mut(slot).filter(|passed| passed.version == version) else { return };
+        passed.active = true;
+        tracing::info!("the asset {slot} is active");
+        if let Some(desired) = active.assets.get_mut(slot).filter(|desired| desired.asset == passed.asset) {
+            desired.state = asset_status::State::Active;
+            desired.error.clear();
+            self.messages.push(asset_status(slot, desired));
+        }
+    }
+
     pub fn handle(&mut self, event: Event) {
+        if let Event::Asset { slot, version } = &event {
+            return self.handle_active_asset(slot, *version);
+        }
         let Some(active) = &mut self.active else { return };
         let (input, flow_id, state) = match &event {
             Event::Connected { input, flow_id } => (input, flow_id, State::Connected),
@@ -352,7 +524,7 @@ impl<F: MediaFunction> Manager<F> {
                 self.has_old_flows = true;
                 return;
             }
-            Event::Failed { .. } => return,
+            Event::Asset { .. } | Event::Failed { .. } => return,
         };
         self.has_old_flows = true;
         // An event can be older than the last change of the connection.
@@ -370,12 +542,18 @@ impl<F: MediaFunction> Manager<F> {
         self.messages.push(status(input, link));
     }
 
-    /// Reports the state of all inputs to a new connection.
-    pub fn report_inputs(&mut self) {
+    /// Reports the state of all inputs and assets to a new connection.
+    pub fn report_all(&mut self) {
         self.messages.clear();
         self.applied = None;
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             self.messages.extend(active.links.iter().map(|(input, link)| status(input, link)));
+            for (slot, desired) in &mut active.assets {
+                self.messages.push(asset_status(slot, desired));
+                // The new connection can have the data.
+                desired.next_attempt = desired.next_attempt.map(|_| Instant::now());
+                desired.delay = FIRST_DELAY;
+            }
         }
     }
 
@@ -415,6 +593,28 @@ fn table_status(version: u64, state: table_status::State, error: String) -> Func
     FunctionMessage { message: Some(Outgoing::Tables(TableStatus { version, state: state.into(), error })) }
 }
 
+fn asset_status(slot: &str, desired: &DesiredAsset) -> FunctionMessage {
+    FunctionMessage {
+        message: Some(Outgoing::Asset(AssetStatus {
+            slot: slot.into(),
+            sha256: desired.asset.sha256.into(),
+            state: desired.state.into(),
+            error: desired.error.clone(),
+        })),
+    }
+}
+
+fn check_assets<Params: Clone + Send + 'static>(
+    running: &Running<Params>,
+    assets: &[(String, Asset)],
+) -> Result<(), InvalidField> {
+    for (index, (slot, asset)) in assets.iter().enumerate() {
+        let loader = running.load(slot, asset.sha256, asset.size, asset.info.as_ref());
+        loader.map_err(|error| error.within(&format!("assets[{index}]")))?;
+    }
+    Ok(())
+}
+
 fn check_inputs<Params: Clone + Send + 'static>(
     running: &Running<Params>,
     connections: &[Connection],
@@ -440,8 +640,17 @@ fn check<F: MediaFunction>(revision: u64, mut instance: Instance) -> Result<Desi
     let inputs: Vec<&str> = instance.connections.iter().map(|connection| connection.input.as_str()).collect();
     check_unique("connections", "input", &inputs)?;
 
-    if let Some(asset) = instance.assets.first() {
-        return Err(InvalidField::new("assets[0].slot", format!("the function has no asset slot {}", asset.slot)));
+    let slots: Vec<&str> = instance.assets.iter().map(|asset| asset.slot.as_str()).collect();
+    check_unique("assets", "slot", &slots)?;
+    let mut assets = Vec::with_capacity(instance.assets.len());
+    for (index, asset) in instance.assets.into_iter().enumerate() {
+        let sha256 = asset.sha256.try_into().map_err(|wrong: Vec<u8>| {
+            InvalidField::new(format!("assets[{index}].sha256"), format!("has {} bytes instead of 32", wrong.len()))
+        })?;
+        if asset.size == 0 {
+            return Err(InvalidField::new(format!("assets[{index}].size"), "is 0"));
+        }
+        assets.push((asset.slot, Asset { sha256, size: asset.size, info: asset.info }));
     }
 
     // The order has no meaning, so another order must not create a new instance.
@@ -465,6 +674,7 @@ fn check<F: MediaFunction>(revision: u64, mut instance: Instance) -> Result<Desi
         native,
         connections: instance.connections,
         schedule,
+        assets,
     })
 }
 

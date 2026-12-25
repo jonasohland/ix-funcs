@@ -91,6 +91,13 @@ impl Processor {
         }
     }
 
+    pub fn assets(&self) -> &'static [ffi::ix_asset_slot] {
+        match self.kind.asset_count {
+            0 => &[],
+            count => unsafe { std::slice::from_raw_parts(self.kind.assets, count) },
+        }
+    }
+
     /// # Safety
     /// All pointers in `info` must be valid as described in the C API. The media memory must
     /// stay valid until the work in the stream has finished.

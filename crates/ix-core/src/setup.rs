@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use ix_proto::ToNative;
-use prost::Message;
+use ix_proto::{InvalidField, ToNative};
+use prost::{Message, Name};
 
 use crate::{
-    Error, Result, Tables, Tick,
+    Assets, Error, Raw, Result, Tables, Tick,
+    assets::{Asset, AssetId, AssetSender, Definition as AssetDefinition, Need, assets},
     follow::{FollowLoop, Run},
     gpu::Stream,
     input::{Connector, VideoInput, video_input},
@@ -43,6 +44,7 @@ pub struct Loop<Prepare, Process> {
     pub inputs: Vec<InputId>,
     pub outputs: Vec<OutputId>,
     pub tables: Vec<TableId>,
+    pub assets: Vec<AssetId>,
     /// Calculates the values for the processor in each tick. Does not block or allocate memory.
     pub prepare: Prepare,
     pub process: Process,
@@ -53,6 +55,7 @@ pub(crate) struct LoopParts<Params> {
     pub counter: ThreadCounter,
     pub schedule: Arc<ScheduleLink<Params>>,
     pub tables: TableSender,
+    pub assets: Vec<AssetSender>,
 }
 
 pub struct Setup<Params> {
@@ -65,6 +68,8 @@ pub struct Setup<Params> {
     connectors: Vec<(Connector, Option<usize>)>,
     /// With whether a loop uses the table.
     tables: Vec<(Arc<Definition>, bool)>,
+    /// With whether a loop uses the slot.
+    assets: Vec<(Arc<AssetDefinition>, bool)>,
     loops: Vec<LoopParts<Params>>,
 }
 
@@ -81,6 +86,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             output_names: Vec::new(),
             connectors: Vec::new(),
             tables: Vec::new(),
+            assets: Vec::new(),
             loops: Vec::new(),
         }
     }
@@ -136,6 +142,50 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Ok(Table::new(TableId(self.tables.len() - 1)))
     }
 
+    fn add_asset<T>(&mut self, definition: AssetDefinition) -> Result<Asset<T>> {
+        if self.assets.iter().any(|(known, _)| known.name == definition.name) {
+            return error(format!("there are two asset slots {}", definition.name));
+        }
+        self.assets.push((Arc::new(definition), false));
+        Ok(Asset::new(AssetId(self.assets.len() - 1)))
+    }
+
+    /// A slot for raw data, which the message `Info` describes. `size` returns the number of bytes that
+    /// the data must have for a description. Slots on the GPU are not implemented.
+    pub fn asset<Info>(
+        &mut self,
+        name: &str,
+        location: Location,
+        max_size: usize,
+        need: Need,
+        size: impl Fn(&Info::Native) -> u64 + Send + Sync + 'static,
+    ) -> Result<Asset<Raw<Info::Native>>>
+    where
+        Info: Name + Default + ToNative<Native: Send + 'static>,
+    {
+        self.add_asset(AssetDefinition::raw::<Info>(name, location, max_size, need, size)?)
+    }
+
+    /// A slot for objects that `load` creates from the data. `load` is called on another thread than the
+    /// loop, so it can take a long time and allocate memory. A processor in C++ does not get the object.
+    pub fn asset_object<T: Send + 'static>(
+        &mut self,
+        name: &str,
+        max_size: usize,
+        need: Need,
+        load: impl Fn(&[u8]) -> std::result::Result<T, InvalidField> + Send + Sync + 'static,
+    ) -> Result<Asset<T>> {
+        self.add_asset(AssetDefinition::object(name, max_size, need, load)?)
+    }
+
+    /// A slot for encoded messages of the type `M`, which are converted to the C struct.
+    pub fn asset_message<M>(&mut self, name: &str, max_size: usize, need: Need) -> Result<Asset<M::Native>>
+    where
+        M: Message + Default + ToNative<Native: Send + 'static>,
+    {
+        self.add_asset(AssetDefinition::message::<M>(name, max_size, need)?)
+    }
+
     /// Declares a loop that runs for each grain of the input `followed`.
     pub fn follow<Values, Prepare, Process>(
         &mut self,
@@ -144,7 +194,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     ) -> Result<()>
     where
         Values: 'static,
-        Prepare: FnMut(Tick, &Params, &Tables) -> Values + Send + 'static,
+        Prepare: FnMut(Tick, &Params, &Tables, &Assets) -> Values + Send + 'static,
         Process: Processor<Params, Values> + 'static,
     {
         let [input] = declaration.inputs[..] else {
@@ -177,10 +227,20 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             definitions.push((id, definition.clone()));
         }
 
+        let mut asset_definitions = Vec::with_capacity(declaration.assets.len());
+        for id in declaration.assets {
+            let (definition, used) = &mut self.assets[id.0];
+            if std::mem::replace(used, true) {
+                return error(format!("the asset slot {} is used twice", definition.name));
+            }
+            asset_definitions.push((id, definition.clone()));
+        }
+
         let slots = Slots {
             inputs: vec![Slot { name: input.name.clone(), location: input.location }],
             outputs: outputs.iter().map(|o| Slot { name: o.name.clone(), location: o.location }).collect(),
             tables: definitions.iter().map(|(_, definition)| definition.slot()).collect(),
+            assets: asset_definitions.iter().filter_map(|(_, definition)| definition.slot()).collect(),
         };
         if let Some(declared) = declaration.process.slots()
             && declared != slots
@@ -193,6 +253,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         let stream = if uses_gpu { Some(Stream::new(self.gpu()?, counter.shared())?) } else { None };
         let schedule = Arc::<ScheduleLink<Params>>::default();
         let (table_sender, tables) = tables(definitions);
+        let (asset_senders, assets) = assets(asset_definitions);
         let runner = FollowLoop::new(
             stream,
             declaration.prepare,
@@ -201,10 +262,17 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             outputs,
             schedule.clone(),
             tables,
+            assets,
             self.context.mxl.clone(),
         );
         self.connectors[followed.0].1 = Some(self.loops.len());
-        self.loops.push(LoopParts { runner: Box::new(runner), counter, schedule, tables: table_sender });
+        self.loops.push(LoopParts {
+            runner: Box::new(runner),
+            counter,
+            schedule,
+            tables: table_sender,
+            assets: asset_senders,
+        });
         Ok(())
     }
 
@@ -222,6 +290,9 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         }
         if let Some((table, _)) = self.tables.iter().find(|(_, used)| !used) {
             return error(format!("the table {} belongs to no loop", table.name));
+        }
+        if let Some((asset, _)) = self.assets.iter().find(|(_, used)| !used) {
+            return error(format!("the asset slot {} belongs to no loop", asset.name));
         }
         if let Some((name, _)) = self.context.outputs.iter().find(|(name, _)| !self.output_names.contains(name)) {
             return error(format!("the function has no output {name}"));

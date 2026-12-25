@@ -112,6 +112,14 @@ typedef struct ix_table_slot
     size_t row_size;
 } ix_table_slot;
 
+typedef struct ix_asset_slot
+{
+    char const* name;
+    uint32_t location;
+    size_t info_size;   /* 0 if the assets have no description */
+    size_t object_size; /* 0 if the assets are raw data */
+} ix_asset_slot;
+
 typedef struct ix_process_info
 {
     ix_tick tick;
@@ -121,6 +129,7 @@ typedef struct ix_process_info
     ix_output* outputs;
     ix_table const* tables;
     uint64_t tables_version; /* of the last update */
+    ix_asset const* assets;
     ix_stream* stream; /* null if the processor has no GPU slot */
 } ix_process_info;
 
@@ -133,6 +142,8 @@ typedef struct ix_processor_type
     size_t output_count;
     ix_table_slot const* tables;
     size_t table_count;
+    ix_asset_slot const* assets;
+    size_t asset_count;
     size_t config_size;
     size_t params_size;
     size_t values_size;

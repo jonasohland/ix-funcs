@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, tables, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert` uses it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert` uses it.
 
-These parts do not exist yet: assets, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected input, a closed input and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
 ## Model
 
@@ -39,7 +39,8 @@ pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
         inputs: vec![a, b],
         outputs: vec![program],
         tables: vec![],
-        prepare: move |tick: Tick, params: &Params, tables: &Tables, inputs: &mut Inputs| {
+        assets: vec![],
+        prepare: move |tick: Tick, params: &Params, tables: &Tables, assets: &Assets, inputs: &mut Inputs| {
             let amount = amount_of_b(tick, params);
             if amount == 1.0 { inputs.skip(a); }
             if amount == 0.0 { inputs.skip(b); }
@@ -66,8 +67,10 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 | `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |
 | `has_tables()` | Returns whether the function has tables |
 | `update_tables(update)` | Checks the rows of an update and passes them to the loops |
-| `load(slot, asset)` | Returns a loader, which gets the data of an asset in chunks and then passes it to the loop |
+| `load(slot, sha256, size, info)` | Checks the description of an asset and returns a loader, which gets the data in chunks on another thread |
+| `pass_asset(slot, asset)` | Passes a loaded asset to the loop and does not block |
 | `unload(slot)` | Removes the asset from the slot |
+| `collect_assets()` | Frees the assets that the loops do not use anymore |
 | `stop()` | Ends the loops after their current tick |
 
 The loops report events by calling a function that is passed to `start`. It must not block.
@@ -138,27 +141,33 @@ The loop takes a new copy first and then reads the queue. The management layer n
 
 ### Assets
 
-There are two kinds of asset slots:
+There are three kinds of asset slots:
 
 ```rust
-let lut = setup.asset::<proto::Lut>("lut", Location::Gpu, MAX_LUT_SIZE, Need::Required)?;
+let lut = setup.asset::<proto::Lut>("lut", Location::Host, MAX_LUT_SIZE, Need::Required, |lut| lut_size(lut))?;
+let zones = setup.asset_message::<proto::Zones>("zones", MAX_ZONES_SIZE, Need::Optional)?;
 let cues = setup.asset_object("cues", MAX_CUES_SIZE, Need::Optional, CueSheet::load)?;
 ```
 
-| Kind | Content | Memory |
+| Kind | Content | Processor in C++ |
 |---|---|---|
-| Raw | The bytes from the control plane, on the host or the GPU, and the C struct of their description | Two buffers of the maximum size, allocated when the instance is created |
-| Object | A Rust value that a function of the media function creates from the bytes | Allocated for each asset |
+| `asset` | The bytes from the control plane, and the C struct of their description | Yes |
+| `asset_message` | The C struct of an encoded message | Yes |
+| `asset_object` | A Rust value that a function of the media function creates from the bytes | No |
 
-Each slot belongs to one loop. A loop has no ticks until its required slots have an asset. An optional slot can be empty, so `prepare` and the processor must handle this.
+A loop lists the `id()` of its slots in `assets`, and each slot belongs to one loop. `prepare` and a processor in Rust read an asset with `assets.get(lut)`. A processor in C++ declares all slots of its loop except those with `asset_object`. The version of a slot changes with each asset, so a processor can copy a LUT to the GPU only when it is new.
 
-Object slots and raw slots on the host are implemented first. Slots on the GPU are only needed for large images, because a processor can copy a LUT to the GPU itself.
+A loop has no ticks while one of its required slots is empty. An optional slot can be empty, so `prepare` and the processor must handle this.
 
-The loader of a raw slot copies each chunk into the buffer that the loop does not use. For a GPU slot, it uses its own CUDA stream. One buffer is in use while the other one is loaded, so no GPU memory is allocated or freed while the loops run. These calls can delay the work of other streams. An image slot for 2160p v210a needs about 60 MB.
+The last argument of `asset` returns the number of bytes that the data must have for a description. The size in the desired state is compared with it before the transfer, so a processor can calculate positions in the data from the description. The data starts at an address that is a multiple of 64.
 
-The function for an object slot runs in a blocking task of the management layer, so it can take a long time and allocate memory. It checks the data, and its error has the path of the wrong field. `prepare` can use each type of object. A processor in C++ only gets objects that are generated C structs.
+The function for an object slot runs in a blocking task of the management layer, so it can take a long time and allocate memory. It checks the data, and its error has the path of the wrong field.
 
-The loader calculates the hash while it gets the data. If the hash is correct, it passes the asset to the loop in the same way as a new connection. The loop switches to it when no tick is in progress, also if its input is not connected. It passes the old buffer or object back to the management layer. An asset is active when the loop has switched to it.
+The loader calculates the hash while it gets the data. If the size and the hash are correct, it converts the data. The management layer then passes the asset to the loop in the same way as a new connection. The loop switches to it when no tick is in progress, also if its input is not connected. It passes the old asset back to the management layer, which frees it. An asset is active when the loop has switched to it.
+
+The memory on the host is allocated for each asset, with the size of the asset. While a new asset is loaded, the slot therefore needs memory for both.
+
+Slots on the GPU are not implemented yet. They are only needed for large images, because a processor can copy a LUT to the GPU itself. Such a slot gets two buffers of the maximum size, which are allocated when the instance is created. The loader copies each chunk into the buffer that the loop does not use, with its own CUDA stream. No GPU memory is then allocated or freed while the loops run, because these calls can delay the work of other streams. An image slot for 2160p v210a needs about 60 MB.
 
 ## Time
 

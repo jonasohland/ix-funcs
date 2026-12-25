@@ -20,4 +20,5 @@ tracing.workspace = true
 [dev-dependencies]
 ix-testing.workspace = true
 mock-control-plane.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

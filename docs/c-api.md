@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio, data and assets. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio, data and assets on the GPU. No function uses tables or assets yet, so they are only tested without a GPU. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -126,6 +126,7 @@ Shared messages such as `ix.v1.VideoFormat` are in `proto/ix/v1/media.proto`, wi
 ```c
 /* Plain data that Rust and C++ share. This header has no functions and no handles. */
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum ix_location
@@ -179,6 +180,14 @@ typedef struct ix_table
     uint32_t const* changed; /* indexes, can have duplicates. Null if all rows can have changed */
     uint32_t changed_count;
 } ix_table;
+
+typedef struct ix_asset
+{
+    void const* info; /* the C struct of the description, or null */
+    void const* data; /* null if the slot is empty */
+    size_t size;
+    uint64_t version; /* changes with each asset in the slot */
+} ix_asset;
 
 typedef struct ix_completion
 {
@@ -333,17 +342,9 @@ typedef struct ix_asset_slot
 {
     char const* name;
     uint32_t location;
-    size_t info_size;
-    size_t object_size; /* 0 if the asset is raw data */
+    size_t info_size;   /* 0 if the assets have no description */
+    size_t object_size; /* 0 if the assets are raw data */
 } ix_asset_slot;
-
-typedef struct ix_asset
-{
-    void const* info;
-    void const* data; /* null if the slot is empty */
-    size_t size;
-    uint64_t version; /* changes with each asset in the slot */
-} ix_asset;
 
 typedef struct ix_process_info
 {
@@ -459,6 +460,19 @@ channels.forEachChanged([&](std::uint32_t index, ix_mixer_channel const& channel
 ```
 
 `channels.rows` has all rows. `forEachChanged` calls the function for all rows if all of them can have changed.
+
+A processor with assets declares their slots, and `process` has the argument `ix::Assets` after the tables:
+
+```cpp
+static constexpr ix::AssetSlot assets[] = {
+    ix::assetSlot<ix_grade_lut>("lut", IX_LOCATION_HOST), ix::objectSlot<ix_grade_zones>("zones")};
+
+auto const lut = assets.get<ix_grade_lut>(0);         // lut.info and lut.data
+auto const* zones = assets.object<ix_grade_zones>(1); // null if the slot is empty
+if (assets.version(0) != copiedVersion) { ... }
+```
+
+`assetSlot` is for raw data with a description, and `objectSlot` for the C struct of a message. Slots that Rust declares with `asset_object` are not passed to C++.
 
 The concept `ix::Processor` checks the members of the class at compile time. `video<ix::Gpu>` checks in debug builds that the slot is declared with this location. The class can be tested without Rust and without the C functions.
 

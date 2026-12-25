@@ -47,7 +47,8 @@ service Control {
   // does not have, on a separate connection. There can be several calls at the same time. The status is
   // NOT_FOUND if the control plane does not have the data. If a call fails, the function reports
   // STATE_FAILED and calls again, first after 100 ms and then with longer delays up to 5 seconds. A
-  // failed asset does not delay the others.
+  // failed asset does not delay the others. A call also fails if the function gets no data for 10
+  // seconds.
   //
   // The control plane completes a transfer that has started, also if the asset is no longer in the
   // desired state. It does not have to keep other data that is not in the desired state.
@@ -239,15 +240,17 @@ message TableStatus {
 }
 
 // The data of one slot. It is not part of the state, see Fetch. A state with a wrong asset is not
-// applied: a slot that is used twice or a hash with a wrong length gives OUTCOME_REJECTED. An unknown
-// slot, a wrong type of `info` or a size above the maximum of the slot gives OUTCOME_REJECTED for a
-// running instance, and OUTCOME_FAILED if the state creates a new one.
+// applied: a slot that is used twice, a hash with a wrong length or the size 0 gives OUTCOME_REJECTED.
+// An unknown slot, a wrong `info`, a size that does not match it or a size above the maximum of the
+// slot gives OUTCOME_REJECTED for a running instance, and OUTCOME_FAILED if the state creates a new one.
 //
-// The function declares which slots are required. A new instance has no output until they are active.
+// The function declares which slots are required. A new instance has no output until they are active. The
+// output of a running instance stops if a state has no asset for a required slot.
 message Asset {
   // The function has a fixed list of slots.
   string slot = 1;
-  // The SHA-256 of the data, 32 bytes. It identifies the data.
+  // The SHA-256 of the data, 32 bytes. It identifies the data. If only `info` is different from the
+  // previous state, the function also fetches the data again.
   bytes sha256 = 2;
   // The size of the data in bytes. It is not 0.
   uint64 size = 3;
@@ -267,7 +270,9 @@ message Chunk {
   bytes data = 1;
 }
 
-// Is sent when the state changes, and for each asset when the function connects.
+// Is sent when the state changes, and for each asset when the function connects. Only the assets in the
+// newest desired state are reported. An older one that was still being loaded can become active without
+// a status.
 message AssetStatus {
   enum State {
     STATE_UNSPECIFIED = 0;

@@ -6,11 +6,12 @@ use std::{
 };
 
 use ix_control::v1::{
-    Asset, Connection, DesiredState, InputStatus, Instance, OutputFlow, Result as Applied, Row, ScheduledParams,
-    TableStatus, TableUpdate, function_message::Message, input_status::State, result::Outcome, table_status,
+    Asset, AssetStatus, Connection, DesiredState, InputStatus, Instance, OutputFlow, Result as Applied, Row,
+    ScheduledParams, TableStatus, TableUpdate, asset_status, function_message::Message, input_status::State,
+    result::Outcome, table_status,
 };
 use ix_core::{
-    Loop, MediaFunction, Setup, Table,
+    Asset as AssetSlot, Loop, MediaFunction, Need, Raw, Setup, Table,
     processor::{Info, Processor},
     video::{Accepts, Location},
 };
@@ -20,9 +21,11 @@ use ix_proto::{
     v1::{Colorspace, Range, VideoFormat},
 };
 use ix_testing::{Domain, Invert, format, proto, read, write};
-use mock_control_plane::{ControlPlane, Session, Watch, state_from_json};
+use mock_control_plane::{ControlPlane, Fetch, Session, Watch, state_from_json};
 use prost::Message as _;
+use sha2::{Digest, Sha256};
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+use tonic::Status;
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1b01";
 const OTHER: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1b02";
@@ -177,7 +180,7 @@ async fn keeps_its_instance_if_a_state_is_rejected() {
     expect_input(&mut session, INPUT, State::Connected).await;
 
     type Change = fn(&mut Instance);
-    let changes: [(&str, Change); 11] = [
+    let changes: [(&str, Change); 14] = [
         ("schedule[1].params.offset: 256 is above", |i| i.schedule.push(params(1, 256))),
         ("schedule: the schedule is empty", |i| i.schedule.clear()),
         ("schedule: the times", |i| i.schedule.push(params(0, 1))),
@@ -196,8 +199,13 @@ async fn keeps_its_instance_if_a_state_is_rejected() {
         ("connections[1].input: input is used twice", |i| i.connections.push(i.connections[0].clone())),
         ("name: is missing", |i| i.name.clear()),
         ("assets[0].slot: the function has no asset slot x", |i| {
-            i.assets.push(Asset { slot: "x".into(), ..Asset::default() });
+            i.assets.push(Asset { slot: "x".into(), ..text("x") });
         }),
+        ("assets[1].slot: text is used twice", |i| i.assets = vec![text("a"), text("b")]),
+        ("assets[0].sha256: has 3 bytes instead of 32", |i| {
+            i.assets.push(Asset { sha256: vec![1, 2, 3], ..text("a") });
+        }),
+        ("assets[0].size: is 0", |i| i.assets.push(text(""))),
     ];
     for (revision, (error, change)) in (2..).zip(changes) {
         let mut desired = instance();
@@ -385,7 +393,8 @@ impl MediaFunction for Failing {
                 inputs: vec![input],
                 outputs: vec![output],
                 tables: vec![],
-                prepare: |_, _: &_, _: &_| (),
+                assets: vec![],
+                prepare: |_, _: &_, _: &_, _: &_| (),
                 process: Failing,
             },
         )
@@ -494,7 +503,8 @@ impl MediaFunction for Offsets {
                 inputs: vec![input],
                 outputs: vec![output],
                 tables: vec![offsets.id()],
-                prepare: |_, _: &_, _: &_| (),
+                assets: vec![],
+                prepare: |_, _: &_, _: &_, _: &_| (),
                 process: Offsets(offsets),
             },
         )
@@ -821,4 +831,299 @@ async fn a_blocked_flow_does_not_keep_an_old_instance_or_the_process() {
     let pipe = blocked.reached().await;
     function.stop().await;
     blocked.release(pipe);
+}
+
+/// Adds the first byte of the asset `pattern` and the length of the asset `text` to the input.
+struct AddAssets {
+    pattern: AssetSlot<Raw<proto::native::ix_testing_pattern>>,
+    text: AssetSlot<String>,
+}
+
+impl Processor<proto::native::ix_testing_params, ()> for AddAssets {
+    fn process(&mut self, info: Info<proto::native::ix_testing_params, ()>) -> ix_core::Result<()> {
+        let pattern = info.assets.get(self.pattern).expect("the pattern is required");
+        assert_eq!(pattern.data().len() as u32, pattern.info.width * pattern.info.height);
+        let sum = pattern.data()[0] + info.assets.get(self.text).map_or(0, |text| text.len() as u8);
+        for offset in 0..info.inputs[0].layout.size() {
+            unsafe {
+                *info.outputs[0].planes[0].add(offset) = (*info.inputs[0].planes[0].add(offset)).wrapping_add(sum)
+            };
+        }
+        Ok(())
+    }
+}
+
+struct WithAssets;
+
+impl MediaFunction for WithAssets {
+    const NAME: &str = "testing-assets";
+    const VERSION: &str = "0";
+    type Config = proto::Config;
+    type Params = proto::Params;
+
+    fn setup(
+        config: &proto::native::ix_testing_config,
+        setup: &mut Setup<proto::native::ix_testing_params>,
+    ) -> ix_core::Result<()> {
+        let input = setup.video_input("input", Location::Host, Accepts::Only(config.format))?;
+        let output = setup.video_output("output", Location::Host, &config.format)?;
+        let pattern = setup.asset::<proto::Pattern>("pattern", Location::Host, 1 << 22, Need::Required, |info| {
+            u64::from(info.width) * u64::from(info.height)
+        })?;
+        let text = setup.asset_object("text", 100, Need::Optional, |data| {
+            String::from_utf8(data.into()).map_err(|error| InvalidField::new("text", error.to_string()))
+        })?;
+        setup.follow(
+            input,
+            Loop {
+                inputs: vec![input],
+                outputs: vec![output],
+                tables: vec![],
+                assets: vec![pattern.id(), text.id()],
+                prepare: |_, _: &_, _: &_, _: &_| (),
+                process: AddAssets { pattern, text },
+            },
+        )
+    }
+}
+
+fn asset(slot: &str, data: &[u8]) -> Asset {
+    Asset { slot: slot.into(), sha256: Sha256::digest(data).to_vec(), size: data.len() as u64, info: None }
+}
+
+fn text(data: &str) -> Asset {
+    asset("text", data.as_bytes())
+}
+
+/// An asset with one row.
+fn pattern(data: &[u8]) -> Asset {
+    let info = proto::Pattern { width: Some(data.len() as u32), height: Some(1) };
+    Asset { info: Some(to_any(&info)), ..asset("pattern", data) }
+}
+
+fn with_assets(assets: &[&Asset]) -> Instance {
+    Instance { assets: assets.iter().copied().cloned().collect(), ..instance() }
+}
+
+/// Sends a state and checks that it is applied. Returns the assets that the function reports before the result.
+async fn apply_assets(session: &mut Session, revision: u64, instance: Instance) -> Vec<(Vec<u8>, asset_status::State)> {
+    session.send(DesiredState { revision, instance: Some(instance) }).await.unwrap();
+    let mut assets = Vec::new();
+    loop {
+        match receive(session).await {
+            Message::Asset(status) => assets.push((status.sha256.clone(), status.state())),
+            Message::Result(result) => {
+                assert_eq!((result.revision, result.outcome()), (revision, Outcome::Applied), "{result:?}");
+                return assets;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Waits for the next call and checks which asset it gets.
+async fn accept_fetch(control_plane: &ControlPlane, asset: &Asset) -> Fetch {
+    let fetch = timeout(Duration::from_secs(5), control_plane.accept_fetch()).await.expect("the function calls");
+    assert_eq!((&*fetch.request.identity, &fetch.request.sha256), ("test-0", &asset.sha256));
+    fetch
+}
+
+/// Waits for the next status of an asset.
+async fn expect_asset(session: &mut Session, asset: &Asset, state: asset_status::State) -> AssetStatus {
+    loop {
+        if let Message::Asset(status) = receive(session).await {
+            assert_eq!(
+                (&status.slot, &status.sha256, status.state()),
+                (&asset.slot, &asset.sha256, state),
+                "{status:?}"
+            );
+            return status;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn loads_assets() {
+    use asset_status::State::{Active, Loading};
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<WithAssets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+
+    // Several chunks.
+    let data: Vec<u8> = (0..3 << 20).map(|index| (index % 251) as u8 + 5).collect();
+    let info = proto::Pattern { width: Some(2048), height: Some(1536) };
+    let large = Asset { info: Some(to_any(&info)), ..asset("pattern", &data) };
+    let assets = apply_assets(&mut session, 1, with_assets(&[&large])).await;
+    assert_eq!(assets, [(large.sha256.clone(), Loading)]);
+    expect_input(&mut session, INPUT, State::Connected).await;
+    write(&mut input, 1000, 1);
+    let mut output = domain.open_flow(OUTPUT);
+    // There is no output without the required asset.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(output.newest().unwrap(), None);
+    accept_fetch(&control_plane, &large).await.send_all(&data).await.unwrap();
+    expect_asset(&mut session, &large, Active).await;
+    assert_eq!(read(&mut output, 1000), Some(6));
+
+    // Another state does not load the asset again, and the loop runs during a transfer.
+    let assets = apply_assets(&mut session, 2, with_assets(&[&text("abc"), &large])).await;
+    assert_eq!(assets, [(text("abc").sha256.clone(), Loading)]);
+    let fetch = accept_fetch(&control_plane, &text("abc")).await;
+    write(&mut input, 1001, 1);
+    assert_eq!(read(&mut output, 1001), Some(6));
+    fetch.send_all(b"abc").await.unwrap();
+    expect_asset(&mut session, &text("abc"), Active).await;
+    write(&mut input, 1002, 1);
+    assert_eq!(read(&mut output, 1002), Some(9));
+
+    // The same data with another description is another asset.
+    let info = proto::Pattern { width: Some(1536), height: Some(2048) };
+    let turned = Asset { info: Some(to_any(&info)), ..large.clone() };
+    let assets = apply_assets(&mut session, 3, with_assets(&[&turned])).await;
+    assert_eq!(assets, [(turned.sha256.clone(), Loading)]);
+    accept_fetch(&control_plane, &turned).await.send_all(&data).await.unwrap();
+    expect_asset(&mut session, &turned, Active).await;
+    // The slot of the text is empty now.
+    write(&mut input, 1003, 1);
+    assert_eq!(read(&mut output, 1003), Some(6));
+
+    // A new connection gets the states, and the assets stay loaded.
+    drop(session);
+    let mut session = accept(&control_plane).await;
+    expect_asset(&mut session, &turned, Active).await;
+    expect_applied(&mut session, 4, with_assets(&[&turned])).await;
+
+    // A new instance loads them again.
+    let renamed = Instance { name: "renamed".into(), ..with_assets(&[&turned]) };
+    drop(output);
+    let assets = apply_assets(&mut session, 5, renamed).await;
+    assert_eq!(assets, [(turned.sha256.clone(), Loading)]);
+    accept_fetch(&control_plane, &turned).await.send_all(&data).await.unwrap();
+    expect_asset(&mut session, &turned, Active).await;
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tries_again_after_a_failed_transfer() {
+    use asset_status::State::{Active, Failed, Loading, Rejected};
+    let domain = Domain::new();
+    let _input = domain.create_flow(INPUT);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<WithAssets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    let first = text("abc");
+    let assets = apply_assets(&mut session, 1, with_assets(&[&first])).await;
+    assert_eq!(assets, [(first.sha256.clone(), Loading)]);
+
+    accept_fetch(&control_plane, &first).await.fail(Status::not_found("test")).await.unwrap();
+    let status = expect_asset(&mut session, &first, Failed).await;
+    assert!(status.error.contains("test"), "{}", status.error);
+    for (data, error) in [
+        (&b"ab"[..], "the data has 2 bytes instead of 3"),
+        (b"abcd", "the data has more than 3 bytes"),
+        (b"xyz", "the data has another SHA-256"),
+    ] {
+        accept_fetch(&control_plane, &first).await.send_all(data).await.unwrap();
+        assert_eq!(expect_asset(&mut session, &first, Failed).await.error, error);
+    }
+
+    // Another asset is loaded while the first one waits for its next attempt.
+    let wrong = pattern(&[1]);
+    let both = with_assets(&[&first, &wrong]);
+    let assets = apply_assets(&mut session, 2, both).await;
+    assert_eq!(assets, [(wrong.sha256.clone(), Loading)]);
+    accept_fetch(&control_plane, &wrong).await.send_all(&[1]).await.unwrap();
+    expect_asset(&mut session, &wrong, Active).await;
+    let start = Instant::now();
+    accept_fetch(&control_plane, &first).await.send_all(b"abc").await.unwrap();
+    assert!(start.elapsed() > Duration::from_millis(500), "the delay increases");
+    expect_asset(&mut session, &first, Active).await;
+
+    // Data that the function cannot use is not loaded again, and the slot keeps its asset.
+    let invalid = asset("text", &[0xff]);
+    let assets = apply_assets(&mut session, 3, with_assets(&[&invalid, &wrong])).await;
+    assert_eq!(assets, [(invalid.sha256.clone(), Loading)]);
+    accept_fetch(&control_plane, &invalid).await.send_all(&[0xff]).await.unwrap();
+    let status = expect_asset(&mut session, &invalid, Rejected).await;
+    assert!(status.error.starts_with("text: "), "{}", status.error);
+    assert!(timeout(Duration::from_millis(300), control_plane.accept_fetch()).await.is_err());
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn completes_a_transfer_if_the_asset_is_replaced() {
+    use asset_status::State::{Active, Loading};
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<WithAssets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    let [one, two, three] = [pattern(&[1, 0]), pattern(&[2, 0]), pattern(&[3, 0])];
+    let assets = apply_assets(&mut session, 1, with_assets(&[&one])).await;
+    assert_eq!(assets, [(one.sha256.clone(), Loading)]);
+    let fetch = accept_fetch(&control_plane, &one).await;
+    fetch.send(&[1]).await.unwrap();
+    let assets = apply_assets(&mut session, 2, with_assets(&[&two])).await;
+    assert_eq!(assets, [(two.sha256.clone(), Loading)]);
+    expect_applied(&mut session, 3, with_assets(&[&three])).await;
+    write(&mut input, 1000, 0);
+    fetch.send_all(&[0]).await.unwrap();
+    // The first asset is used until the newest one is loaded, and the second one is not loaded.
+    let mut output = domain.open_flow(OUTPUT);
+    let fetch = accept_fetch(&control_plane, &three).await;
+    assert_eq!(read(&mut output, 1000), Some(1));
+
+    // The input can be connected later than this, so there is only one status for this asset.
+    fetch.send_all(&[3, 0]).await.unwrap();
+    expect_asset(&mut session, &three, Active).await;
+    write(&mut input, 1001, 0);
+    assert_eq!(read(&mut output, 1001), Some(3));
+
+    // The slot has the asset of the new state already, so the transfer is cancelled.
+    let assets = apply_assets(&mut session, 4, with_assets(&[&one])).await;
+    assert_eq!(assets, [(one.sha256.clone(), Loading)]);
+    let fetch = accept_fetch(&control_plane, &one).await;
+    let assets = apply_assets(&mut session, 5, with_assets(&[&three])).await;
+    assert_eq!(assets, [(three.sha256.clone(), Active)]);
+    timeout(Duration::from_secs(5), fetch.closed()).await.unwrap();
+
+    // A transfer is also cancelled if the slot is not in the state anymore, or the instance ends.
+    for (revision, next) in [(6, Some(with_assets(&[]))), (8, None)] {
+        let assets = apply_assets(&mut session, revision, with_assets(&[&two])).await;
+        assert_eq!(assets, [(two.sha256.clone(), Loading)]);
+        let fetch = accept_fetch(&control_plane, &two).await;
+        expect_applied(&mut session, revision + 1, next).await;
+        timeout(Duration::from_secs(5), fetch.closed()).await.unwrap();
+    }
+
+    // The process does not wait for a transfer.
+    expect_applied(&mut session, 10, with_assets(&[&two])).await;
+    let _fetch = accept_fetch(&control_plane, &two).await;
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_assets_before_the_transfer() {
+    let domain = Domain::new();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<WithAssets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    let cases = [
+        (Asset { slot: "x".into(), ..text("a") }, "assets[0].slot: the function has no asset slot x"),
+        (text(&"a".repeat(101)), "assets[0].size: 101 is above the maximum 100 of the slot"),
+        (asset("pattern", &[1]), "assets[0].info: is missing"),
+        (Asset { size: 3, ..pattern(&[1]) }, "assets[0].size: 3 bytes do not match the description, which needs 1"),
+        (pattern(&[0; 2049]), "assets[0].info.width: 2049 is above the maximum 2048"),
+    ];
+    // The slots are only known when there is an instance.
+    let result = apply(&mut session, 1, with_assets(&[&cases[0].0])).await;
+    assert_eq!((result.outcome(), &*result.instance, &*result.error), (Outcome::Failed, "", cases[0].1));
+    expect_applied(&mut session, 2, instance()).await;
+    for (revision, (asset, error)) in (3..).zip(cases) {
+        let result = apply(&mut session, revision, with_assets(&[&asset])).await;
+        assert_eq!((result.outcome(), &*result.instance, &*result.error), (Outcome::Rejected, "invert", error));
+    }
+    function.stop().await;
 }

@@ -16,10 +16,14 @@ use tokio::{
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, Streaming, transport::Server};
 
+/// The largest size of a chunk in `control.proto`.
+const MAX_CHUNK: usize = 1 << 20;
+
 pub struct ControlPlane {
     address: SocketAddr,
     sessions: Mutex<mpsc::Receiver<Session>>,
     watches: Mutex<mpsc::Receiver<Watch>>,
+    fetches: Mutex<mpsc::Receiver<Fetch>>,
     server: JoinHandle<()>,
 }
 
@@ -36,9 +40,16 @@ pub struct Watch {
     updates: mpsc::Sender<Result<TableUpdate, Status>>,
 }
 
+/// The call for the data of an asset. Dropping it ends the call.
+pub struct Fetch {
+    pub request: FetchRequest,
+    chunks: mpsc::Sender<Result<Chunk, Status>>,
+}
+
 struct Service {
     sessions: mpsc::Sender<Session>,
     watches: mpsc::Sender<Watch>,
+    fetches: mpsc::Sender<Fetch>,
 }
 
 #[tonic::async_trait]
@@ -69,8 +80,11 @@ impl Control for Service {
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 
-    async fn fetch(&self, _: Request<FetchRequest>) -> Result<Response<Self::FetchStream>, Status> {
-        Err(Status::unimplemented("assets are not implemented"))
+    async fn fetch(&self, request: Request<FetchRequest>) -> Result<Response<Self::FetchStream>, Status> {
+        let (chunks, receiver) = mpsc::channel(1);
+        let fetch = Fetch { request: request.into_inner(), chunks };
+        self.fetches.send(fetch).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
+        Ok(Response::new(ReceiverStream::new(receiver)))
     }
 }
 
@@ -81,14 +95,21 @@ impl ControlPlane {
         let address = listener.local_addr()?;
         let (session_sender, sessions) = mpsc::channel(16);
         let (watch_sender, watches) = mpsc::channel(16);
-        let service = Service { sessions: session_sender, watches: watch_sender };
+        let (fetch_sender, fetches) = mpsc::channel(16);
+        let service = Service { sessions: session_sender, watches: watch_sender, fetches: fetch_sender };
         let server = Server::builder().add_service(ControlServer::new(service));
         let server = tokio::spawn(async move {
             if let Err(error) = server.serve_with_incoming(TcpListenerStream::new(listener)).await {
                 tracing::error!("the server has failed: {error}");
             }
         });
-        Ok(Self { address, sessions: Mutex::new(sessions), watches: Mutex::new(watches), server })
+        Ok(Self {
+            address,
+            sessions: Mutex::new(sessions),
+            watches: Mutex::new(watches),
+            fetches: Mutex::new(fetches),
+            server,
+        })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -103,6 +124,11 @@ impl ControlPlane {
     /// Waits for the next call for table updates.
     pub async fn accept_watch(&self) -> Watch {
         self.watches.lock().await.recv().await.expect("the server runs as long as this object exists")
+    }
+
+    /// Waits for the next call for the data of an asset.
+    pub async fn accept_fetch(&self) -> Fetch {
+        self.fetches.lock().await.recv().await.expect("the server runs as long as this object exists")
     }
 }
 
@@ -120,6 +146,34 @@ impl Watch {
     /// Waits until the function has ended the call.
     pub async fn closed(&self) {
         self.updates.closed().await;
+    }
+}
+
+impl Fetch {
+    /// Sends a part of the data.
+    pub async fn send(&self, data: &[u8]) -> Result<(), Status> {
+        self.reply(Ok(Chunk { data: data.into() })).await
+    }
+
+    /// Sends the complete data and ends the call.
+    pub async fn send_all(self, data: &[u8]) -> Result<(), Status> {
+        for chunk in data.chunks(MAX_CHUNK) {
+            self.send(chunk).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn fail(self, status: Status) -> Result<(), Status> {
+        self.reply(Err(status)).await
+    }
+
+    async fn reply(&self, chunk: Result<Chunk, Status>) -> Result<(), Status> {
+        self.chunks.send(chunk).await.map_err(|_| Status::unavailable("the function has ended the call"))
+    }
+
+    /// Waits until the function has ended the call.
+    pub async fn closed(&self) {
+        self.chunks.closed().await;
     }
 }
 

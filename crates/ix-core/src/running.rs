@@ -11,7 +11,8 @@ use std::{
 use ix_proto::InvalidField;
 
 use crate::{
-    Error, Result, TableUpdate,
+    AssetLoader, Error, LoadedAsset, Result, TableUpdate,
+    assets::AssetSender,
     exchange::Object,
     follow::Stats,
     input::{Connector, FlowRequest, OldFlows, OpenFlow},
@@ -30,6 +31,9 @@ pub enum Event {
     Closed { input: String, flow_id: String },
     /// The input has no flow after `Running::disconnect`. `Running::old_flows` has the last one.
     Disconnected { input: String },
+    /// The loop uses the last asset that was passed to the slot, or the slot is empty after
+    /// `Running::unload`. The version is the one that these functions have returned.
+    Asset { slot: String, version: u64 },
     /// A loop has ended because of an error, and `Running::stop` returns it.
     Failed { message: String },
 }
@@ -43,6 +47,7 @@ struct RunningLoop<Params> {
     /// The last schedule that was sent to the loop.
     current: Schedule<Params>,
     tables: TableSender,
+    assets: Vec<AssetSender>,
 }
 
 /// An instance whose loops run. Dropping it stops the loops.
@@ -86,6 +91,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
                 schedule: part.schedule,
                 current: schedule.clone(),
                 tables: part.tables,
+                assets: part.assets,
             });
         }
         Ok(running)
@@ -170,6 +176,47 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     /// Releases table copies that the loops have replaced.
     pub fn collect_tables(&mut self) {
         self.loops.iter_mut().for_each(|running| running.tables.collect());
+    }
+
+    /// Checks the description of an asset and returns an object that loads its data on another thread.
+    /// The paths in an error start in the message `Asset`.
+    pub fn load(
+        &self,
+        slot: &str,
+        sha256: [u8; 32],
+        size: u64,
+        info: Option<&prost_types::Any>,
+    ) -> std::result::Result<AssetLoader, InvalidField> {
+        let sender = self.loops.iter().flat_map(|running| &running.assets).find(|asset| asset.definition.name == slot);
+        let sender =
+            sender.ok_or_else(|| InvalidField::new("slot", format!("the function has no asset slot {slot}")))?;
+        sender.definition.loader(sha256, size, info)
+    }
+
+    /// Passes an asset to the loop, and returns the version that `Event::Asset` has when the loop uses it.
+    /// The asset must come from a loader for the same slot.
+    pub fn pass_asset(&mut self, slot: &str, asset: LoadedAsset) -> Result<u64> {
+        self.send_asset(slot, Some(asset))
+    }
+
+    /// Removes the asset from the slot. If the slot is required, its loop has no ticks until it gets
+    /// another one.
+    pub fn unload(&mut self, slot: &str) -> Result<u64> {
+        self.send_asset(slot, None)
+    }
+
+    fn send_asset(&mut self, slot: &str, asset: Option<LoadedAsset>) -> Result<u64> {
+        for running in &mut self.loops {
+            if let Some(sender) = running.assets.iter_mut().find(|sender| sender.definition.name == slot) {
+                return Ok(sender.send(asset, &running.counter));
+            }
+        }
+        Err(Error::Setup(format!("there is no asset slot {slot}")))
+    }
+
+    /// Frees the assets that the loops have replaced. This can take a long time.
+    pub fn collect_assets(&self) {
+        self.loops.iter().flat_map(|running| &running.assets).for_each(AssetSender::collect);
     }
 
     /// Ends each loop after its current tick. Returns the statistics of the loops in the order

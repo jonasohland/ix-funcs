@@ -166,7 +166,8 @@ impl MediaFunction for Invert {
                 inputs: vec![input],
                 outputs: vec![output],
                 tables: vec![],
-                prepare: |_, _: &_, _: &_| (),
+                assets: vec![],
+                prepare: |_, _: &_, _: &_, _: &_| (),
                 process: Process,
             },
         )

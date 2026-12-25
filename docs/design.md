@@ -174,17 +174,17 @@ The control plane stores the last applied state. If a state is rejected or has f
 
 Limits of single fields are checked during the conversion to C structs. `MediaFunction::check` checks rules that depend on several fields of the config, before the current instance is stopped. `MediaFunction::check_params` does the same for each parameter set in the schedule, and also gets the config.
 
-The names of the inputs, outputs and asset slots are only known when an instance exists. This also applies to the types and maximum sizes of the assets. If they are wrong in a state that creates a new instance, the result is therefore "failed".
+The names of the inputs, outputs and asset slots are only known when an instance exists. This also applies to the descriptions and sizes of the assets. If they are wrong in a state that creates a new instance, the result is therefore "failed".
 
 Opening a flow is not part of the result, because the flow may not exist yet. The function reports the state of each input when it changes: opening, connected, or not accepted because of the format. It tries to open a flow every 100 ms until it succeeds. This does not delay other changes. An input keeps its current flow until the new one is open.
 
-A new instance has no output until its data is complete: the first snapshot of its tables is applied, and all assets that the function declares as required are active. Wrong output, such as a mixer with default gains or a picture without its color conversion, is worse than no output. An optional asset, such as a logo, does not delay the start. A later error does not stop the output, because the old data stays active.
+A new instance has no output until its data is complete: the first snapshot of its tables is applied, and all assets that the function declares as required are active. Wrong output, such as a mixer with default gains or a picture without its color conversion, is worse than no output. An optional asset, such as a logo, does not delay the start. If a later state has no asset for a required slot, the output stops until it has one again. A later error does not stop the output, because the old data stays active.
 
 A config change interrupts the output. To avoid this, the control plane starts a second process with other output flows, waits until it is ready, and then connects the readers to the new flows.
 
 ### Data from the control plane
 
-There are three paths for data that changes at runtime. Assets are agreed, but not implemented yet. Until then, a function rejects each state with an asset.
+There are three paths for data that changes at runtime.
 
 | Path | Content | Update | Takes effect |
 |---|---|---|---|
@@ -225,9 +225,9 @@ The loading of an asset is not part of the result of a revision. The function re
 - A failed transfer or a wrong hash is "failed". The function tries again, first after 100 ms and then with longer delays up to 5 seconds.
 - Data that the function cannot use is "rejected". The function does not try again, because the result would be the same.
 
-The function can load one asset at a time at first, but a failed asset must not delay the others. If the desired state gets another asset for the slot during a transfer, the function finishes the transfer and activates the asset, and then fetches the newest one. Otherwise, frequent changes could prevent any asset from becoming active. The control plane therefore completes a transfer that has started. It does not keep other replaced data. If the function requests it, the call fails, and the function continues with the newest state. If the slot is no longer in the desired state, the function cancels the transfer.
+The function loads one asset at a time. If one has failed, the others are loaded before its next attempt. A transfer fails if no data is received for 10 seconds, so one that has stopped delays the others for this time. If the desired state gets another asset for the slot during a transfer, the function finishes the transfer and activates the asset, and then fetches the newest one. Otherwise, frequent changes could prevent any asset from becoming active. The control plane therefore completes a transfer that has started. It does not keep other replaced data. If the function requests it, the call fails, and the function continues with the newest state. If the slot is no longer in the desired state, or if the desired state has the asset again that the slot still has, the function cancels the transfer.
 
-`Fetch` has its own connection to the control plane, so that a large transfer does not delay parameters and table rows.
+Each `Fetch` has its own connection to the control plane, so that a large transfer does not delay parameters and table rows.
 
 The function defines the format of the data. Large arrays, such as LUTs and images, are raw data in the memory layout that the processor uses. The control plane converts image and LUT files to it. Structured data, such as a cue sheet, is an encoded message. Several files, such as fonts or an HTML graphic, are one asset with the message `Bundle`. Texts in a graphic that change are parameters or a separate asset, so that the bundle is not sent again.
 
@@ -251,7 +251,7 @@ The first version can work without TLS in tests. TLS is added before a control p
 
 ### Tests
 
-`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function and writes the answers to the log. It sends an empty snapshot for tables, so all rows have their defaults. The states are JSON, so it can also be used on a development machine.
+`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function and writes the answers to the log. It sends an empty snapshot for tables, so all rows have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
 
 `ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 

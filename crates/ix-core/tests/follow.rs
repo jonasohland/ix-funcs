@@ -7,7 +7,7 @@ use std::{
 };
 
 use ix_core::{
-    Availability, Context, Error, Event, Loop, Result, Running, Schedule, Setup, Validity,
+    Asset, Availability, Context, Error, Event, Loop, Need, Raw, Result, Running, Schedule, Setup, Validity,
     follow::Stats,
     mxl::Instance,
     processor::{Info, Processor, Slot, Slots},
@@ -17,6 +17,7 @@ use ix_core::{
 };
 use ix_proto::{InvalidField, ToNative, v1::Rational};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a01";
 const OUTPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a02";
@@ -92,7 +93,8 @@ impl Function {
             inputs: vec![input],
             outputs: vec![output],
             tables: vec![],
-            prepare: |_, _: &u8, _: &_| (),
+            assets: vec![],
+            prepare: |_, _: &u8, _: &_, _: &_| (),
             process: InvertOnCpu,
         };
         setup.follow(input, declaration).unwrap();
@@ -344,6 +346,11 @@ struct Row {
     value: Option<u32>,
 }
 
+impl prost::Name for Row {
+    const NAME: &'static str = "Row";
+    const PACKAGE: &'static str = "test";
+}
+
 impl ToNative for Row {
     type Native = u32;
 
@@ -358,7 +365,7 @@ fn setup_rejects_wrong_declarations() {
     impl Processor<u8, ()> for Declared {
         fn slots(&self) -> Option<Slots> {
             let slot = |name: &str| vec![Slot { name: name.into(), location: Location::Host }];
-            Some(Slots { inputs: slot("fill"), outputs: slot("output"), tables: vec![] })
+            Some(Slots { inputs: slot("fill"), outputs: slot("output"), tables: vec![], assets: vec![] })
         }
 
         fn process(&mut self, _: Info<u8, ()>) -> Result<()> {
@@ -370,7 +377,7 @@ fn setup_rejects_wrong_declarations() {
         other => panic!("{other:?}"),
     };
     let accepts = || Accepts::Only(format());
-    let prepare = |_, _: &u8, _: &_| ();
+    let prepare = |_, _: &u8, _: &_, _: &_| ();
     let domain = Domain::new("setup");
 
     let mut setup1 = setup(&domain);
@@ -379,7 +386,8 @@ fn setup_rejects_wrong_declarations() {
     assert!(message(setup1.video_input("gpu", Location::Gpu, accepts()).err()).contains("no GPU"));
     assert!(message(setup1.video_output("other", Location::Host, &format()).err()).contains("no flow ID"));
     let output = setup1.video_output("output", Location::Host, &format()).unwrap();
-    let declaration = Loop { inputs: vec![input], outputs: vec![output], tables: vec![], prepare, process: Declared };
+    let declaration =
+        Loop { inputs: vec![input], outputs: vec![output], tables: vec![], assets: vec![], prepare, process: Declared };
     assert!(message(setup1.follow(input, declaration).err()).contains("the processor has"));
 
     let mut setup2 = setup(&domain);
@@ -393,11 +401,37 @@ fn setup_rejects_wrong_declarations() {
     assert!(message(tables.table::<Row>("rows", 1).err()).contains("two tables"));
     assert!(message(tables.start(Schedule::constant(0), |_| ()).err()).contains("the table rows belongs to no loop"));
 
+    let mut assets = setup(&domain);
+    let object = |assets: &mut Setup<u8>| assets.asset_object("text", 1, Need::Optional, |_| Ok(()));
+    let text = object(&mut assets).unwrap();
+    assert!(message(object(&mut assets).err()).contains("two asset slots"));
+    let input = assets.video_input("input", Location::Host, accepts()).unwrap();
+    let output = assets.video_output("output", Location::Host, &format()).unwrap();
+    let declaration = Loop {
+        inputs: vec![input],
+        outputs: vec![output],
+        tables: vec![],
+        assets: vec![text.id(), text.id()],
+        prepare,
+        process: InvertOnCpu,
+    };
+    assert!(message(assets.follow(input, declaration).err()).contains("the asset slot text is used twice"));
+    let mut assets = setup(&domain);
+    object(&mut assets).unwrap();
+    let error = message(assets.start(Schedule::constant(0), |_| ()).err());
+    assert!(error.contains("the asset slot text belongs to no loop"));
+
     let mut setup3 = setup(&domain);
     let input = setup3.video_input("input", Location::Host, accepts()).unwrap();
     let output = setup3.video_output("output", Location::Host, &format()).unwrap();
-    let declaration =
-        || Loop { inputs: vec![input], outputs: vec![output], tables: vec![], prepare, process: InvertOnCpu };
+    let declaration = || Loop {
+        inputs: vec![input],
+        outputs: vec![output],
+        tables: vec![],
+        assets: vec![],
+        prepare,
+        process: InvertOnCpu,
+    };
     setup3.follow(input, declaration()).unwrap();
     assert!(message(setup3.follow(input, declaration()).err()).contains("two loops"));
 }
@@ -422,7 +456,8 @@ fn an_error_of_a_processor_ends_the_loop() {
         inputs: vec![input],
         outputs: vec![output],
         tables: vec![],
-        prepare: |_, _: &u8, _: &_| (),
+        assets: vec![],
+        prepare: |_, _: &u8, _: &_, _: &_| (),
         process: Fails,
     };
     setup.follow(input, declaration).unwrap();
@@ -436,4 +471,81 @@ fn an_error_of_a_processor_ends_the_loop() {
     );
     assert_eq!(events.recv_timeout(timeout).unwrap(), Event::Failed { message: "test".into() });
     assert!(running.stop().is_err());
+}
+
+/// Adds the first byte of the asset to the bytes of the input.
+struct AddAsset(Asset<Raw<u32>>);
+
+impl Processor<u8, ()> for AddAsset {
+    fn process(&mut self, info: Info<u8, ()>) -> Result<()> {
+        let value = info.assets.get(self.0).expect("the slot is required").data()[0];
+        for offset in 0..info.inputs[0].layout.size() {
+            unsafe {
+                *info.outputs[0].planes[0].add(offset) = (*info.inputs[0].planes[0].add(offset)).wrapping_add(value)
+            };
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_loop_waits_for_its_required_assets() {
+    let domain = Domain::new("assets");
+    let instance = Instance::open(&domain.0).unwrap();
+    let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
+    write(&mut writer, 1000, 1);
+    let mut setup = setup(&domain);
+    let input = setup.video_input("input", Location::Host, Accepts::Only(format())).unwrap();
+    let output = setup.video_output("output", Location::Host, &format()).unwrap();
+    let offset = setup.asset::<Row>("offset", Location::Host, 8, Need::Required, |size| (*size).into()).unwrap();
+    let declaration = Loop {
+        inputs: vec![input],
+        outputs: vec![output],
+        tables: vec![],
+        assets: vec![offset.id()],
+        prepare: |_, _: &u8, _: &_, _: &_| (),
+        process: AddAsset(offset),
+    };
+    setup.follow(input, declaration).unwrap();
+    let (sender, events) = channel();
+    let mut running = setup.start(Schedule::constant(0), move |event| sender.send(event).unwrap()).unwrap();
+    let event = || events.recv_timeout(Duration::from_secs(2)).unwrap();
+    running.connect("input", INPUT).unwrap();
+    assert_eq!(event(), Event::Connected { input: "input".into(), flow_id: INPUT.into() });
+    let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(reader.check(1000).unwrap(), Availability::Pending);
+
+    let load = |running: &Running<u8>, data: &[u8]| {
+        let info = prost_types::Any::from_msg(&Row { value: Some(data.len() as u32) }).unwrap();
+        let mut loader = running.load("offset", Sha256::digest(data).into(), data.len() as u64, Some(&info)).unwrap();
+        loader.write(data).unwrap();
+        loader.finish().unwrap()
+    };
+    let changed = |version| Event::Asset { slot: "offset".into(), version };
+    assert_eq!(running.load("x", [0; 32], 1, None).err().unwrap().path, "slot");
+    let asset = load(&running, &[10, 0]);
+    assert_eq!(running.pass_asset("offset", asset).unwrap(), 1);
+    assert_eq!(event(), changed(1));
+    assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
+    assert_eq!(first_byte(&mut reader, 1000), 11);
+
+    let asset = load(&running, &[20]);
+    running.pass_asset("offset", asset).unwrap();
+    assert_eq!(event(), changed(2));
+    running.collect_assets();
+    write(&mut writer, 1001, 1);
+    assert_eq!(wait_for(&mut reader, 1001), Availability::Ready);
+    assert_eq!(first_byte(&mut reader, 1001), 21);
+
+    running.unload("offset").unwrap();
+    assert_eq!(event(), changed(3));
+    write(&mut writer, 1002, 1);
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(reader.check(1002).unwrap(), Availability::Pending);
+    let asset = load(&running, &[30]);
+    running.pass_asset("offset", asset).unwrap();
+    assert_eq!(wait_for(&mut reader, 1002), Availability::Ready);
+    assert_eq!(first_byte(&mut reader, 1002), 31);
+    assert_eq!(running.stop().unwrap().remove(0).grains, 3);
 }

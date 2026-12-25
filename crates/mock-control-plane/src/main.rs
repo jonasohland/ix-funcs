@@ -1,29 +1,45 @@
 //! Sends one state to each function and writes the answers to the log.
 //!
-//!     mock-control-plane <address> <identity>=<state>...
+//!     mock-control-plane <address> [--assets=<directory>] <identity>=<state>...
 //!
 //! All rows of tables have their defaults.
+//!
+//! The files in the directory are the data of the assets. A state has the SHA-256 of a file in Base64.
 //!
 //! A state is JSON text, or `@` and the path of a file with it. SIGTERM ends the program.
 
 use std::{
     collections::HashMap,
     error::Error,
+    path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use ix_control::v1::{DesiredState, TableUpdate};
-use mock_control_plane::{ControlPlane, Session, Watch, state_from_json};
+use mock_control_plane::{ControlPlane, Fetch, Session, Watch, state_from_json};
+use sha2::{Digest, Sha256};
 use tokio::signal::unix::{SignalKind, signal};
+use tonic::Status;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let _logging = ix_logging::init();
     let mut arguments = std::env::args().skip(1);
-    let address = arguments.next().ok_or("usage: mock-control-plane <address> <identity>=<state>...")?;
+    let address =
+        arguments.next().ok_or("usage: mock-control-plane <address> [--assets=<directory>] <identity>=<state>...")?;
     let mut states = HashMap::new();
+    let mut assets = HashMap::new();
     for argument in arguments {
+        if let Some(directory) = argument.strip_prefix("--assets=") {
+            for entry in std::fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.is_file() {
+                    assets.insert(Sha256::digest(std::fs::read(&path)?).to_vec(), path);
+                }
+            }
+            continue;
+        }
         let (identity, state) = argument.split_once('=').ok_or("an argument has no =")?;
         let json = match state.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path)?,
@@ -33,6 +49,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         states.insert(identity.to_owned(), state);
     }
     let states = Arc::new(states);
+    let assets = Arc::new(assets);
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -48,6 +65,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             watch = control_plane.accept_watch() => {
                 tokio::spawn(send_defaults(watch));
             }
+            fetch = control_plane.accept_fetch() => {
+                tokio::spawn(send_asset(fetch, assets.clone()));
+            }
         }
     }
 }
@@ -59,6 +79,18 @@ async fn send_defaults(watch: Watch) {
     let snapshot = TableUpdate { version: now.as_nanos() as u64, snapshot: true, ..TableUpdate::default() };
     if watch.send(snapshot).await.is_ok() {
         watch.closed().await;
+    }
+}
+
+async fn send_asset(fetch: Fetch, assets: Arc<HashMap<Vec<u8>, PathBuf>>) {
+    let identity = fetch.request.identity.clone();
+    let result = match assets.get(&fetch.request.sha256).map(std::fs::read) {
+        Some(Ok(data)) => fetch.send_all(&data).await,
+        Some(Err(error)) => fetch.fail(Status::internal(error.to_string())).await,
+        None => fetch.fail(Status::not_found("there is no file with this SHA-256")).await,
+    };
+    if let Err(status) = result {
+        tracing::warn!("{identity}: {status}");
     }
 }
 
