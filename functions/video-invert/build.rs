@@ -9,11 +9,11 @@ fn main() {
         panic!("{error}");
     }
 
-    println!("cargo:rerun-if-env-changed=IX_NATIVE_DIR");
-    if let Ok(native) = env::var("IX_NATIVE_DIR") {
-        println!("cargo:rustc-link-search=native={native}/lib");
-        println!("cargo:rustc-link-lib=static=ix_video_invert_capi");
-        println!("cargo:rustc-link-lib=static=ix_video_invert");
-        println!("cargo:rustc-link-lib=static=ix_av");
+    // From the build script of ix-processor.
+    let libraries = PathBuf::from(env::var("DEP_IX_NATIVE_LIB").unwrap());
+    println!("cargo:rustc-link-search=native={}", libraries.display());
+    for name in ["ix_video_invert_capi", "ix_video_invert", "ix_av"] {
+        println!("cargo:rerun-if-changed={}", libraries.join(format!("lib{name}.a")).display());
+        println!("cargo:rustc-link-lib=static={name}");
     }
 }

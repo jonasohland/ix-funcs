@@ -1,0 +1,107 @@
+syntax = "proto3";
+
+package ix.control.v1;
+
+import "google/protobuf/any.proto";
+
+// The control plane is the server. Each media function connects to it.
+service Control {
+  // The first message from the function is a Registration. The control plane then sends the desired
+  // state, and sends it again after each change. If the stream ends, the function continues with the
+  // last state and connects again.
+  rpc Attach(stream FunctionMessage) returns (stream DesiredState);
+}
+
+message FunctionMessage {
+  oneof message {
+    Registration registration = 1;
+    Result result = 2;
+    InputStatus input = 3;
+  }
+}
+
+message Registration {
+  // The name that the process got when it was deployed. It stays the same after a restart.
+  string identity = 1;
+  // The name of the media function, for example "video-invert".
+  string function = 2;
+  string version = 3;
+  // Is new for each start of the process, but not for each connection.
+  string process_id = 4;
+}
+
+// The complete state. It replaces the previous one.
+message DesiredState {
+  // Is returned in the result. The function does not compare revisions.
+  uint64 revision = 1;
+  // The process has no instance if this is missing.
+  Instance instance = 2;
+}
+
+message Instance {
+  string name = 1;
+  // Must have each output of the function.
+  repeated OutputFlow outputs = 2;
+  // A message of the type `Config` of the function.
+  google.protobuf.Any config = 3;
+  // An input that is not in the list has no flow.
+  repeated Connection connections = 4;
+  // Needs at least one entry. The times must be in ascending order.
+  repeated ScheduledParams schedule = 5;
+}
+
+message OutputFlow {
+  string output = 1;
+  string flow_id = 2;
+}
+
+message Connection {
+  string input = 1;
+  string flow_id = 2;
+}
+
+message ScheduledParams {
+  // TAI time in nanoseconds. The first entry is also used before its time.
+  uint64 time = 1;
+  // A message of the type `Params` of the function.
+  google.protobuf.Any params = 2;
+}
+
+// Is sent for each state that the function has processed. If several states are waiting, the
+// function only processes the newest one.
+message Result {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // The state is active. The inputs can still be waiting for their flows, see InputStatus.
+    OUTCOME_APPLIED = 1;
+    // The state is invalid. Nothing has changed.
+    OUTCOME_REJECTED = 2;
+    // The state is valid, but the instance could not be created. The process has no instance now.
+    OUTCOME_FAILED = 3;
+  }
+
+  uint64 revision = 1;
+  Outcome outcome = 2;
+  // Has the path of the wrong field, for example "schedule[1].params.tiles[2].area.width: ...".
+  string error = 3;
+  // The name of the instance that runs now, or empty.
+  string instance = 4;
+}
+
+// Is sent when the state changes, and for each connection when the function connects.
+message InputStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The flow does not exist yet or cannot be opened. The function tries again until it succeeds.
+    STATE_OPENING = 1;
+    STATE_CONNECTED = 2;
+    // The input does not accept the format of the flow. The function tries again, because the
+    // flow can be replaced.
+    STATE_NOT_ACCEPTED = 3;
+  }
+
+  string input = 1;
+  string flow_id = 2;
+  State state = 3;
+  string error = 4;
+}

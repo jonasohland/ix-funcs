@@ -3,6 +3,7 @@ name = "ix-processor"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+links = "ix_native"
 
 [dependencies]
 thiserror.workspace = true

@@ -13,6 +13,7 @@ use crate::{
 /// An open flow that an input has accepted.
 pub(crate) struct Connection {
     pub source: FlowSource,
+    pub flow_id: String,
     layout: VideoLayout,
     /// The mapping for uploads, if the input is on the GPU.
     grains: Option<RegisteredGrains>,
@@ -91,7 +92,7 @@ impl Connector {
             Some(gpu) => Some(RegisteredGrains::new(gpu, source.directory(), source.grain_count(), layout.size())?),
             None => None,
         };
-        self.send(Some(Connection { source, layout, grains }), counter);
+        self.send(Some(Connection { source, flow_id: flow_id.into(), layout, grains }), counter);
         Ok(())
     }
 

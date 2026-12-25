@@ -6,12 +6,10 @@ publish.workspace = true
 
 [dependencies]
 ix-core = { workspace = true, features = ["gpu"] }
-ix-logging.workspace = true
+ix-management.workspace = true
 ix-processor.workspace = true
 ix-proto.workspace = true
 prost.workspace = true
-signal-hook.workspace = true
-tracing.workspace = true
 
 [build-dependencies]
 ix-codegen = { workspace = true, features = ["build"] }

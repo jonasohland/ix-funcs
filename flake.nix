@@ -67,10 +67,13 @@
             tests = [
               "ix-codegen-tests"
               "ix-core"
+              "ix-management"
               "ix-processor"
             ];
           };
           video-invert-image = image pkgs self.packages.${system}.video-invert;
+          mock-control-plane = rustPackage { name = "mock-control-plane"; };
+          mock-control-plane-image = image pkgs self.packages.${system}.mock-control-plane;
           test-pattern = rustPackage { name = "test-pattern"; };
           test-pattern-image = image pkgs self.packages.${system}.test-pattern;
         }
@@ -88,6 +91,7 @@
           ];
           MXL_PREBUILT_DIR = self.packages.${pkgs.stdenv.hostPlatform.system}.mxl-sdk;
           IX_MXL_LIBRARY = "${self.packages.${pkgs.stdenv.hostPlatform.system}.mxl-sdk}/lib/libmxl.so";
+          IX_CUDA_LIB_DIR = "${pkgs.lib.getLib pkgs.cudaPackages.cuda_cudart}/lib";
         };
       });
 

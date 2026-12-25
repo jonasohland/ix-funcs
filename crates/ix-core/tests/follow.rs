@@ -98,7 +98,7 @@ impl Function {
     fn connected(domain: &Domain) -> Self {
         let function = Self::start(domain);
         function.running.connect("input", INPUT).unwrap();
-        assert_eq!(function.event(), Event::Connected { input: "input".into() });
+        assert_eq!(function.event(), Event::Connected { input: "input".into(), flow_id: INPUT.into() });
         function
     }
 
@@ -231,7 +231,7 @@ fn continues_after_the_input_was_closed() {
 
     // Removes the flow.
     drop(writer);
-    assert_eq!(function.event(), Event::Closed { input: "input".into() });
+    assert_eq!(function.event(), Event::Closed { input: "input".into(), flow_id: INPUT.into() });
     let mut writer = FlowSink::create(instance, &definition(INPUT)).unwrap();
     write(&mut writer, 1005, 2);
     function.running.connect("input", INPUT).unwrap();
@@ -286,6 +286,20 @@ fn an_input_keeps_its_flow_if_a_new_one_is_not_accepted() {
 }
 
 #[test]
+fn continues_an_output_flow_without_color_attributes() {
+    let domain = Domain::new("color");
+    let instance = Instance::open(&domain.0).unwrap();
+    // Like after a crash of the writer, the flow is not removed.
+    std::mem::forget(FlowSink::create(instance.clone(), &definition(OUTPUT)).unwrap());
+    Function::start(&domain).stop();
+
+    let mut other = definition(OTHER);
+    std::mem::forget(FlowSink::create(instance.clone(), &other).unwrap());
+    other["transfer_characteristic"] = json!("HLG");
+    assert!(matches!(FlowSink::create(instance, &other), Err(Error::Unsupported(_))));
+}
+
+#[test]
 fn changes_and_removes_a_connection() {
     let domain = Domain::new("connect");
     let instance = Instance::open(&domain.0).unwrap();
@@ -301,8 +315,9 @@ fn changes_and_removes_a_connection() {
     assert_eq!(wait_for(&mut reader, 1001), Availability::Ready);
     assert_eq!(first_byte(&mut reader, 1001), !2);
 
+    assert_eq!(function.event(), Event::Connected { input: "input".into(), flow_id: OTHER.into() });
     function.running.disconnect("input").unwrap();
-    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(function.event(), Event::Disconnected { input: "input".into() });
     write(&mut other, 1002, 2);
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(reader.check(1002).unwrap(), Availability::Pending);
@@ -374,7 +389,10 @@ fn an_error_of_a_processor_ends_the_loop() {
     let running = setup.start(Schedule::constant(0), move |event| sender.send(event).unwrap()).unwrap();
     running.connect("input", INPUT).unwrap();
     let timeout = Duration::from_secs(2);
-    assert_eq!(events.recv_timeout(timeout).unwrap(), Event::Connected { input: "input".into() });
+    assert_eq!(
+        events.recv_timeout(timeout).unwrap(),
+        Event::Connected { input: "input".into(), flow_id: INPUT.into() }
+    );
     assert_eq!(events.recv_timeout(timeout).unwrap(), Event::Failed { message: "test".into() });
     assert!(running.stop().is_err());
 }

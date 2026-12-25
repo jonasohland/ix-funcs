@@ -49,7 +49,7 @@ impl Build {
         write_headers(&files, &own, &headers)?;
 
         let mut config = prost_build::Config::new();
-        config.out_dir(directory);
+        config.out_dir(directory).enable_type_names();
         for (package, path) in &self.externs {
             config.extern_path(format!(".{package}"), path);
         }

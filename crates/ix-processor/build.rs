@@ -1,7 +1,11 @@
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 fn main() {
-    let native = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../native");
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..").canonicalize().unwrap();
+    let native = root.join("native");
     let header = native.join("capi/include/ix/capi.h");
     println!("cargo:rerun-if-changed={}", header.display());
     println!("cargo:rerun-if-changed={}", native.join("include/ix/types.h").display());
@@ -18,17 +22,35 @@ fn main() {
         .write_to_file(PathBuf::from(env::var("OUT_DIR").unwrap()).join("capi.rs"))
         .unwrap();
 
+    link(&root);
+}
+
+/// Missing libraries are only an error when a program is built, so that `cargo check` works without them.
+fn link(root: &Path) {
     println!("cargo:rerun-if-env-changed=IX_NATIVE_DIR");
     println!("cargo:rerun-if-env-changed=IX_CUDA_LIB_DIR");
-    if let Ok(native) = env::var("IX_NATIVE_DIR") {
-        println!("cargo:rustc-link-search=native={native}/lib");
-        println!("cargo:rustc-link-lib=static=ix_capi");
-        println!("cargo:rustc-link-lib=static=ix_gpu");
-        println!("cargo:rustc-link-lib=static=ix_log");
+    let profile = env::var("PROFILE").unwrap();
+    let libraries = match env::var("IX_NATIVE_DIR") {
+        Ok(directory) => PathBuf::from(directory).join("lib"),
+        Err(_) => root.join("build").join(&profile).join("lib"),
+    };
+    // The build scripts of the functions get this as DEP_IX_NATIVE_LIB.
+    println!("cargo:lib={}", libraries.display());
+    println!("cargo:rustc-link-search=native={}", libraries.display());
+    for name in ["ix_capi", "ix_gpu", "ix_log"] {
+        println!("cargo:rerun-if-changed={}", libraries.join(format!("lib{name}.a")).display());
+        println!("cargo:rustc-link-lib=static={name}");
     }
-    if let Ok(cuda) = env::var("IX_CUDA_LIB_DIR") {
-        println!("cargo:rustc-link-search=native={cuda}");
-        println!("cargo:rustc-link-lib=static=cudart_static");
-        println!("cargo:rustc-link-lib=stdc++");
+    if !libraries.join("libix_capi.a").exists() {
+        println!(
+            "cargo:warning=The C++ libraries are not in {}. Build them with: cmake --workflow --preset {profile}",
+            libraries.display()
+        );
     }
+    match env::var("IX_CUDA_LIB_DIR") {
+        Ok(cuda) => println!("cargo:rustc-link-search=native={cuda}"),
+        Err(_) => println!("cargo:warning=IX_CUDA_LIB_DIR is not set. The Nix shell sets it."),
+    }
+    println!("cargo:rustc-link-lib=static=cudart_static");
+    println!("cargo:rustc-link-lib=stdc++");
 }

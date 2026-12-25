@@ -1,0 +1,23 @@
+[package]
+name = "ix-management"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ix-control.workspace = true
+ix-core.workspace = true
+ix-logging.workspace = true
+ix-proto.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ix-testing.workspace = true
+mock-control-plane.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

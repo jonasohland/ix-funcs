@@ -10,6 +10,32 @@ enum Pixel {
   PIXEL_V210A = 2;
 }
 
+// The names are the values of `colorspace` in the NMOS flow definition.
+enum Colorspace {
+  COLORSPACE_UNSPECIFIED = 0;
+  COLORSPACE_BT601 = 1;
+  COLORSPACE_BT709 = 2;
+  COLORSPACE_BT2020 = 3;
+  COLORSPACE_BT2100 = 4;
+}
+
+// `transfer_characteristic` in the flow definition.
+enum Transfer {
+  TRANSFER_UNSPECIFIED = 0;
+  TRANSFER_SDR = 1;
+  TRANSFER_HLG = 2;
+  TRANSFER_PQ = 3;
+}
+
+// `component_range` in the flow definition.
+enum Range {
+  RANGE_UNSPECIFIED = 0;
+  RANGE_NARROW = 1;
+  RANGE_FULL = 2;
+  // Not allowed with COLORSPACE_BT2100.
+  RANGE_FULLPROTECT = 3;
+}
+
 message Rational {
   option (ix.native) = true;
 
@@ -24,4 +50,7 @@ message VideoFormat {
   optional uint32 width = 2 [(ix.min) = 1, (ix.max) = 16384];
   optional uint32 height = 3 [(ix.min) = 1, (ix.max) = 16384];
   Rational rate = 4;
+  optional Colorspace colorspace = 5 [(ix.default) = "COLORSPACE_BT709"];
+  optional Transfer transfer = 6 [(ix.default) = "TRANSFER_SDR"];
+  optional Range range = 7 [(ix.default) = "RANGE_NARROW"];
 }

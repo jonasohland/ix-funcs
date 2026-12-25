@@ -38,6 +38,7 @@ fn layout() -> Layout {
             width: Some(1920),
             height: Some(1080),
             rate: Some(Rational { numerator: Some(50), denominator: None }),
+            ..VideoFormat::default()
         }),
         tag: Some(vec![1, 2, 3]),
     }
@@ -65,6 +66,7 @@ fn converts_a_nested_message() {
 
     assert_eq!(native.format.pixel, ix_proto::v1::native::IX_PIXEL_V210);
     assert_eq!((native.format.width, native.format.rate.numerator, native.format.rate.denominator), (1920, 50, 1));
+    assert_eq!(native.format.range, ix_proto::v1::native::IX_RANGE_NARROW);
     assert_eq!((native.tag_count, native.tag), (3, [1, 2, 3, 0]));
 
     assert_eq!(native.tiles_count, 2);

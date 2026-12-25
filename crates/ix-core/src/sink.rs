@@ -6,7 +6,19 @@ use crate::{
     Error, Grain, Result, Validity,
     mxl::{Instance, c_string},
     source::FlowSource,
+    video::same_field,
 };
+
+/// Must be equal if the flow already exists.
+const FORMAT_FIELDS: [&str; 7] = [
+    "media_type",
+    "frame_width",
+    "frame_height",
+    "grain_rate",
+    "colorspace",
+    "transfer_characteristic",
+    "component_range",
+];
 
 /// Writes the grains of an MXL flow.
 pub struct FlowSink {
@@ -51,8 +63,9 @@ impl FlowSink {
             open: Box::new(unsafe { zeroed() }),
         };
         if !created {
-            for field in ["media_type", "frame_width", "frame_height", "grain_rate"] {
-                if sink.instance.flow_definition(flow_id)?[field] != definition[field] {
+            let existing = sink.instance.flow_definition(flow_id)?;
+            for field in FORMAT_FIELDS {
+                if !same_field(field, &existing, definition) {
                     return Err(Error::Unsupported(format!("the existing flow {flow_id} has another {field}")));
                 }
             }

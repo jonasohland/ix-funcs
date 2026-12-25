@@ -2,7 +2,8 @@
 # Runs two chained instances of video-invert on each GPU node.
 #
 # test-pattern writes a pattern. The flow after the first instance must have the inverted
-# pattern, and the flow after the second one the original pattern.
+# pattern, and the flow after the second one the original pattern. mock-control-plane sends the
+# config, the connections and the parameters to both instances.
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$(realpath ../../..)
@@ -42,15 +43,18 @@ stream=$(build video-invert-image)
 pattern_stream=$(build test-pattern-image)
 image=$(name video-invert-image)
 pattern_image=$(name test-pattern-image)
+control_plane_stream=$(build mock-control-plane-image)
+control_plane_image=$(name mock-control-plane-image)
 
 import "$image" "$stream"
 import "$pattern_image" "$pattern_stream"
+import "$control_plane_image" "$control_plane_stream"
 
 kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "$namespace" delete pod -l app.kubernetes.io/name=video-invert-test --ignore-not-found
 
 for node in "${nodes[@]}"; do
-  sed "s|@NODE@|$node|; s|@IMAGE@|$image|; s|@PATTERN_IMAGE@|$pattern_image|" pod.yaml |
+  sed "s|@NODE@|$node|; s|@IMAGE@|$image|; s|@PATTERN_IMAGE@|$pattern_image|; s|@CONTROL_PLANE_IMAGE@|$control_plane_image|" pod.yaml |
     kubectl -n "$namespace" apply -f -
 done
 
@@ -68,9 +72,9 @@ for node in "${nodes[@]}"; do
     [.status.initContainerStatuses[], .status.containerStatuses[]]
     | map("\(.name)=\(.state.terminated.exitCode)/\(.restartCount)") | sort | join(" ")')
   echo "exit codes/restarts: $codes"
-  if [[ $codes == "early-writer=0/0 first=0/0 inverted-once=0/0 inverted-twice=0/0 second=0/0 writer=0/0" ]] &&
+  if [[ $codes == "control-plane=0/0 early-writer=0/0 first=0/0 inverted-once=0/0 inverted-twice=0/0 second=0/0 writer=0/0" ]] &&
     log=$(kubectl -n "$namespace" logs "$pod" -c first) &&
-    [[ $log == *"the input is closed"*"the input is open"* ]] &&
+    [[ $log == *"of the input input is closed"*"the input input is connected"* ]] &&
     grep -q "DEBUG ix_native::gpu: created a stream" <<<"$log"; then
     echo "== $pod: PASS"
   else

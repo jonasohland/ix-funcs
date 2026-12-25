@@ -1,6 +1,7 @@
 //! A loop that runs for each grain of one input.
 
 use std::{
+    fmt,
     marker::PhantomData,
     sync::{
         Arc,
@@ -64,6 +65,18 @@ impl Stats {
             Some((*sorted.get(sorted.len() / 2)?, *sorted.last()?))
         };
         Some([summary(&self.processing)?, summary(&self.latency)?])
+    }
+}
+
+impl fmt::Display for Stats {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self { grains, lost, overwritten, dropped, .. } = self;
+        write!(f, "{grains} grains, {lost} lost, {overwritten} overwritten, {dropped} dropped")?;
+        if let Some([processing, latency]) = self.timings() {
+            write!(f, ", processing: median {:.0} us, max {:.0} us", processing.0, processing.1)?;
+            write!(f, ", input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1)?;
+        }
+        Ok(())
     }
 }
 
@@ -159,9 +172,12 @@ where
 
             if self.input.update() {
                 self.next = None;
-                if self.input.connection().is_some() {
-                    events(Event::Connected { input: self.input.name.clone() });
-                }
+                let flow_id = self.input.connection().map(|connection| connection.flow_id.clone());
+                let input = self.input.name.clone();
+                events(match flow_id {
+                    Some(flow_id) => Event::Connected { input, flow_id },
+                    None => Event::Disconnected { input },
+                });
             }
             let Some(connection) = self.input.connection() else {
                 return Ok(Progress::Wait(WaitFor::default()));
@@ -190,9 +206,10 @@ where
                 }
                 Availability::Lost => self.lose(index)?,
                 Availability::Closed => {
+                    let flow_id = connection.flow_id.clone();
                     self.input.close();
                     self.next = None;
-                    events(Event::Closed { input: self.input.name.clone() });
+                    events(Event::Closed { input: self.input.name.clone(), flow_id });
                 }
             }
         }

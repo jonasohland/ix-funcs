@@ -13,5 +13,6 @@ ix-proto.workspace = true
 libc.workspace = true
 mxl.workspace = true
 mxl-sys.workspace = true
+prost.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

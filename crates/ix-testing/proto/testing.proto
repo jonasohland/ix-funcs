@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package ix.testing.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  ix.v1.VideoFormat format = 1;
+}
+
+message Params {
+  option (ix.native) = true;
+
+  // Is added to each byte.
+  optional uint32 offset = 1 [(ix.default) = "0", (ix.max) = 255];
+}

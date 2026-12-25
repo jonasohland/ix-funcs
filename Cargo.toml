@@ -11,21 +11,30 @@ publish = false
 bindgen = "0.72"
 heck = "0.5"
 ix-codegen = { path = "crates/ix-codegen" }
+ix-control = { path = "crates/ix-control" }
 ix-core = { path = "crates/ix-core" }
 ix-logging = { path = "crates/ix-logging" }
+ix-management = { path = "crates/ix-management" }
 ix-proto = { path = "crates/ix-proto" }
 ix-processor = { path = "crates/ix-processor" }
+ix-testing = { path = "crates/ix-testing" }
 libc = "0.2"
+mock-control-plane = { path = "crates/mock-control-plane" }
 # The same commit as the mxl input in flake.lock.
 mxl = { git = "https://github.com/jonasohland/mxl", rev = "2f6b7d566d5bb7f8a00c75387846448f9613fffd" }
 mxl-sys = { git = "https://github.com/jonasohland/mxl", rev = "2f6b7d566d5bb7f8a00c75387846448f9613fffd" }
 prost = "0.14"
 prost-build = "0.14"
 prost-reflect = "0.16"
+prost-types = "0.14"
 protox = "0.9"
 serde_json = "1"
-signal-hook = "0.3"
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-core = "0.1"

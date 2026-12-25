@@ -2,6 +2,7 @@
 
 mod exchange;
 pub mod follow;
+mod function;
 #[cfg_attr(not(feature = "gpu"), path = "no_gpu.rs")]
 pub mod gpu;
 mod input;
@@ -17,6 +18,7 @@ pub mod source;
 pub mod video;
 pub mod wait;
 
+pub use function::{MediaFunction, NativeParams};
 pub use running::{Event, Running};
 pub use schedule::Schedule;
 pub use setup::{Context, Loop, Setup};

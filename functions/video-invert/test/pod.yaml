@@ -25,19 +25,61 @@ spec:
         sizeLimit: 512Mi
   # Kubernetes sends SIGTERM to these containers when the others have ended.
   initContainers:
-    - name: first
-      image: @IMAGE@
+    - name: control-plane
+      image: @CONTROL_PLANE_IMAGE@
       # The image is imported into containerd on the node. There is no registry.
       imagePullPolicy: Never
       restartPolicy: Always
-      args: [/domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f50, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51]
-      env:
-        - { name: RUST_LOG, value: "info,ix_native::gpu=debug" }
+      args:
+        - 127.0.0.1:50051
+        - |-
+          first={
+            "revision": 1,
+            "instance": {
+              "name": "invert-first",
+              "outputs": [{"output": "output", "flowId": "9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51"}],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_invert.v1.Config",
+                "format": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                }
+              },
+              "connections": [{"input": "input", "flowId": "9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f50"}],
+              "schedule": [{"params": {"@type": "type.googleapis.com/ix.video_invert.v1.Params"}}]
+            }
+          }
+        - |-
+          second={
+            "revision": 1,
+            "instance": {
+              "name": "invert-second",
+              "outputs": [{"output": "output", "flowId": "9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f52"}],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_invert.v1.Config",
+                "format": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                }
+              },
+              "connections": [{"input": "input", "flowId": "9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51"}],
+              "schedule": [{"params": {"@type": "type.googleapis.com/ix.video_invert.v1.Params"}}]
+            }
+          }
       securityContext: &security
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
         capabilities:
           drop: [ALL]
+    - name: first
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: first }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+        - { name: RUST_LOG, value: "info,ix_native::gpu=debug" }
+      securityContext: *security
       resources: &resources
         limits:
           nvidia.com/gpu: 1
@@ -47,7 +89,11 @@ spec:
       image: @IMAGE@
       imagePullPolicy: Never
       restartPolicy: Always
-      args: [/domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f51, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c1f52]
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: second }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
       securityContext: *security
       resources: *resources
       volumeMounts: *domain

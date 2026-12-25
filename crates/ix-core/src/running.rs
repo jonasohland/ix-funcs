@@ -16,9 +16,11 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The loop uses the last connection of this input. `Running::collect` releases the one before.
-    Connected { input: String },
+    Connected { input: String, flow_id: String },
     /// The flow has been removed or replaced. `Running::connect` opens it again.
-    Closed { input: String },
+    Closed { input: String, flow_id: String },
+    /// The input has no flow after `Running::disconnect`. `Running::collect` releases the last one.
+    Disconnected { input: String },
     /// A loop has ended because of an error, and `Running::stop` returns it.
     Failed { message: String },
 }
@@ -66,6 +68,10 @@ impl<Params: Clone + Send + 'static> Running<Params> {
             running.loops.push(RunningLoop { thread: Some(thread), counter: part.counter, schedule: part.schedule });
         }
         Ok(running)
+    }
+
+    pub fn inputs(&self) -> impl Iterator<Item = &str> {
+        self.connectors.iter().map(|(connector, _)| connector.name.as_str())
     }
 
     fn connector(&self, input: &str) -> Result<(&Connector, &ThreadCounter)> {

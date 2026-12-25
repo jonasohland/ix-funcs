@@ -26,7 +26,7 @@ impl InvalidField {
         Self::new(name, "is missing")
     }
 
-    fn within(mut self, parent: &str) -> Self {
+    pub fn within(mut self, parent: &str) -> Self {
         self.path = format!("{parent}.{}", self.path);
         self
     }

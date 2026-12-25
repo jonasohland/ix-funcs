@@ -22,11 +22,13 @@ The management layer and the core are the same for all media functions. A functi
 
 ```rust
 impl MediaFunction for VideoInvert {
-    const NAME: &str = "video-invert";
-    type Config = Config;
-    type Params = Params;
+    const NAME: &str = env!("CARGO_PKG_NAME");
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    type Config = proto::Config;
+    type Params = proto::Params;
 
-    fn setup(config: &Config, setup: &mut Setup<Params>) -> Result<()> { ... }
+    fn check(config: &ix_video_invert_config) -> Result<(), InvalidField> { ... }
+    fn setup(config: &ix_video_invert_config, setup: &mut Setup<ix_video_invert_params>) -> Result<()> { ... }
 }
 
 fn main() -> ExitCode {
@@ -34,7 +36,7 @@ fn main() -> ExitCode {
 }
 ```
 
-`Setup` and the loops are in `ix-core`, and `run` is in `ix-management`. `run` starts the log, connects to the control plane, creates the instance and ends the process on SIGTERM.
+The trait, `Setup` and the loops are in `ix-core`, and `run` is in `ix-management`. `run` starts the log, connects to the control plane, creates the instance and ends the process on SIGTERM.
  A function that mostly uses the network, such as an HLS streamer, can be written completely in Rust. Decoders and encoders can be C or C++ libraries that a source or sink in Rust calls.
 
 Media stays in shared memory or on the GPU. Rust passes pointers to the processor, so a tick needs only a few calls between the languages.
@@ -106,10 +108,6 @@ MXL writes its own log messages to stdout, and `MXL_LOG_LEVEL` sets their level.
 The control plane is the gRPC server. A media function connects to it and has no open port, so nothing else in the cluster can connect to a function.
 
 ```proto
-service Control {
-  rpc Attach(stream FunctionMessage) returns (stream DesiredState);
-}
-
 message DesiredState {
   uint64 revision = 1;
   Instance instance = 2;  // if it is missing, the function is empty
@@ -124,13 +122,24 @@ message Instance {
 }
 ```
 
+The complete definition is in `proto/ix/control/v1/control.proto`. It is the contract with the control plane, which is not part of this repository. The deadline offset is added when `timeline` loops exist.
+
 There is one service for all media functions. Config and parameters are in a `google.protobuf.Any`, because their types are different for each function. The function checks the type when it gets the message. The control plane has the `.proto` files of all functions and creates the messages with their real types.
 
 ### Start
 
-A process gets only these values as arguments or environment variables: the address of the control plane, its certificates, the MXL domain and the GPU. There is no config file. All other configuration comes from the control plane, so it has a single path in Kubernetes, in tests and on a development machine.
+A process gets only these environment variables:
 
-The process starts empty. It connects and sends a registration with the name of the function, its version and an ID that is new for each start. The control plane then sends the desired state.
+| Variable | Content |
+|---|---|
+| `IX_CONTROL_PLANE` | Address of the control plane, for example `http://control-plane:50051` |
+| `IX_IDENTITY` | Name of this process for the control plane. It stays the same after a restart |
+| `IX_MXL_DOMAIN` | Directory of the MXL domain |
+| `IX_GPU` | Index of the GPU. Not set if the function has none |
+
+The certificates are added with TLS. There is no config file. All other configuration comes from the control plane, so it has a single path in Kubernetes, in tests and on a development machine.
+
+The process starts empty. It connects and sends a registration with its identity, the name of the function, its version and an ID that is new for each start. The control plane then sends the desired state.
 
 ### Desired state
 
@@ -148,11 +157,23 @@ There are no separate calls to create, connect or change something. A function t
 
 The schedule has complete parameter sets with their TAI times, see `core.md`. Quick changes, such as a moving fader, are also sent as complete states. If several states are waiting, the function applies only the newest one.
 
-The function answers each revision that it processes with a result: applied, or rejected with an error. A revision is checked completely before anything changes. If it is rejected, the function keeps its current state. The error has the path of the wrong field, for example `tiles[2].area.width`. Opening a flow or creating an instance can still fail after the check. The function then reports the error and what is running.
+The function answers each revision that it processes with a result:
+
+| Result | Meaning |
+|---|---|
+| Applied | The state is active |
+| Rejected | The state is invalid, and nothing has changed. The error has the path of the wrong field, for example `schedule[1].params.tiles[2].area.width` |
+| Failed | The state is valid, but the instance could not be created. The process is empty |
+
+Limits of single fields are checked during the conversion to C structs. `MediaFunction::check` checks rules that depend on several fields of the config, before the current instance is stopped.
+
+The names of the inputs and outputs are only known when an instance exists. If they are wrong in a state that creates a new instance, the result is therefore "failed".
+
+Opening a flow is not part of the result, because the flow may not exist yet. The function reports the state of each input when it changes: opening, connected, or not accepted because of the format. It tries to open a flow every 100 ms until it succeeds. An input keeps its current flow until the new one is open.
 
 ### Messages from the function
 
-The function sends the registration, the results, events and status on the same stream. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
+The function sends the registration, the results and the states of the inputs on the same stream. After a new connection, it sends the states of all inputs again. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
 
 ### Lost connection
 
@@ -164,7 +185,11 @@ The connection uses mutual TLS. Each function has its own client certificate, an
 
 The first version can work without TLS in tests. TLS is added before a control plane outside of the tests is used.
 
-Tests use a small control plane that sends states and checks the answers.
+### Tests
+
+`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function and writes the answers to the log. The states are JSON, so it can also be used on a development machine.
+
+`ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 
 ### Output flows
 
@@ -179,16 +204,19 @@ Only one instance writes to a flow ID. Kubernetes deployments use the `Recreate`
 All Rust code is in one Cargo workspace, and all C++ code in one CMake project. Each media function has its own directory.
 
 ```
-Cargo.toml  CMakeLists.txt  flake.nix
+Cargo.toml  CMakeLists.txt  CMakePresets.json  flake.nix
 proto/ix/             control service, shared messages, options for the generator
 crates/
   ix-core/            loops, inputs, outputs, sources, sinks, MXL
   ix-management/      connection to the control plane, desired state, metrics
   ix-processor/       Rust side of the C API
   ix-logging/         log output of a media function
+  ix-control/         gRPC code of the control service
   ix-codegen/         generator, as a library and a command
   ix-codegen-tests/   generated code for the tests of the generator
   ix-proto/           shared messages and the conversion to C structs
+  ix-testing/         helpers for tests
+  mock-control-plane/ control plane for tests, as a library and a command
   test-pattern/       writes and checks a flow in tests
 native/
   include/ix/         C++ headers, and types.h with the data shared with Rust
@@ -216,7 +244,16 @@ The parts are built in this order:
 3. The `build.rs` of each function uses the same generator, which also runs `prost` and `bindgen`, and links the C++ libraries.
 4. Nix creates one image per function.
 
-`build.rs` finds the C++ libraries through an environment variable and does not start CMake. A change in Rust code then does not compile the CUDA code again. A script runs both builds for development.
+Cargo does not start CMake. In the Nix shell, the C++ code is built first, and again after each change to C++ code or `.proto` files:
+
+| C++ code | Rust code | Directory of the C++ build |
+|---|---|---|
+| `cmake --workflow --preset debug` | `cargo build` | `build/debug` |
+| `cmake --workflow --preset release` | `cargo build --release` | `build/release` |
+
+The `build.rs` of `ix-processor` selects the directory from the Cargo profile and passes it on to the functions. If the libraries are missing, `cargo build` fails, but `cargo check` and `cargo clippy` only print a warning. Crates that do not use the `gpu` feature can be built and tested alone with `-p`. If a library is older than the C++ code, Cargo does not notice it.
+
+`IX_NATIVE_DIR` replaces the directory. The Nix build uses it, because it builds the C++ code as a separate package. The shell has the `ix-codegen` command from the Nix package, so the shell must be started again after a change to the generator.
 
 - `ix-core` has a `gpu` feature. The image of a function that does not use it has no CUDA libraries.
 - Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.

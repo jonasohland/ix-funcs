@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use crate::{
-    Grain, Result, Validity,
+    Error, Grain, Result, Validity,
     gpu::{Memory, RegisteredGrains, Stream},
     mxl::Instance,
     sink::FlowSink,
-    video::{Frame, Location, VideoFormat, VideoLayout, to_definition},
+    video::{Frame, Location, VideoFormat, VideoLayout, check_format, to_definition},
 };
 
 struct GpuOutput {
@@ -36,6 +36,7 @@ impl VideoOutput {
         format: &VideoFormat,
         gpu: Option<i32>,
     ) -> Result<Self> {
+        check_format(format, "format").map_err(|error| Error::Format(error.to_string()))?;
         let layout = VideoLayout::new(format)?;
         let sink = FlowSink::create(instance, &to_definition(format, flow_id, instance_name, name))?;
         let gpu = match gpu {

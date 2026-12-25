@@ -57,8 +57,9 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 
 | Function | Action |
 |---|---|
+| `inputs()` | Returns the names of the inputs |
 | `connect(input, flow_id)` | Opens a flow, checks its format and passes it to the loop. It blocks |
-| `disconnect(input)` | Removes the flow from the input |
+| `disconnect(input)` | Removes the flow from the input. The loop reports when it does not use the flow anymore |
 | `collect()` | Releases flows that the loops do not use anymore |
 | `set_schedule(schedule)` | Replaces the parameters of all loops |
 | `stop()` | Ends the loops after their current tick |
@@ -217,6 +218,16 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 | `select` | `At`: the grain at the output time. `Latest`: the newest grain | `At` |
 | `before`, `after` | Number of additional grains around the position | 0 |
 
+`VideoFormat` has the pixel format, the size, the grain rate, and three properties for the color. Their names and values in a flow definition come from the NMOS parameter registers:
+
+| Field | Attribute in the flow | Values | Default |
+|---|---|---|---|
+| `colorspace` | `colorspace` | BT601, BT709, BT2020, BT2100 | BT709 |
+| `transfer` | `transfer_characteristic` | SDR, HLG, PQ | SDR |
+| `range` | `component_range` | NARROW, FULL, FULLPROTECT | NARROW |
+
+FULLPROTECT is not allowed with BT2100. A flow without one of the attributes has the default, also when an output continues an existing flow. An input with `Only` does not accept a flow with another color. An input with `UpTo` accepts all of them, but the processor does not get the color of a frame yet.
+
 Memory is allocated for the maximum of `accepts`. The accepted formats can come from the configuration of the instance.
 
 The kind fixes the source. A video input reads an MXL flow. A clip input reads a clip source and has an additional function for transport parameters, which `prepare` calls.
@@ -287,7 +298,7 @@ The memory is always valid. If the sink cannot take a grain, the output provides
 
 Each loop with GPU slots has one CUDA stream. The processor and the copies of the inputs and outputs add their work to it.
 
-The format is fixed when the instance is created. The output creates the flow definition from it. The color space is always BT.709 for now, because the video format does not contain it.
+The format is fixed when the instance is created. The output creates the flow definition from it. MXL does not read the color attributes in it, but other functions do.
 
 ### Sink
 
