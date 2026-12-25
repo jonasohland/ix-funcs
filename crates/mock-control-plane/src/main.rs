@@ -11,6 +11,7 @@
 use std::{
     collections::HashMap,
     error::Error,
+    net::SocketAddr,
     path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -22,38 +23,64 @@ use sha2::{Digest, Sha256};
 use tokio::signal::unix::{SignalKind, signal};
 use tonic::Status;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
-    let _logging = ix_logging::init();
-    let mut arguments = std::env::args().skip(1);
-    let address =
-        arguments.next().ok_or("usage: mock-control-plane <address> [--assets=<directory>] <identity>=<state>...")?;
-    let mut states = HashMap::new();
-    let mut assets = HashMap::new();
-    for argument in arguments {
-        if let Some(directory) = argument.strip_prefix("--assets=") {
-            for entry in std::fs::read_dir(directory)? {
-                let path = entry?.path();
-                if path.is_file() {
-                    assets.insert(Sha256::digest(std::fs::read(&path)?).to_vec(), path);
-                }
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+struct Arguments {
+    address: SocketAddr,
+    /// The key is the identity.
+    states: HashMap<String, DesiredState>,
+    /// The key is the SHA-256.
+    assets: HashMap<Vec<u8>, PathBuf>,
+}
+
+impl Arguments {
+    fn read(mut arguments: impl Iterator<Item = String>) -> Result<Self> {
+        let address = arguments
+            .next()
+            .ok_or("usage: mock-control-plane <address> [--assets=<directory>] <identity>=<state>...")?
+            .parse()?;
+        let mut states = HashMap::new();
+        let mut assets = HashMap::new();
+        for argument in arguments {
+            if let Some(directory) = argument.strip_prefix("--assets=") {
+                assets.extend(read_assets(directory)?);
+            } else {
+                let (identity, state) = argument.split_once('=').ok_or("an argument has no =")?;
+                let state = read_state(state).map_err(|error| format!("the state of {identity}: {error}"))?;
+                states.insert(identity.to_owned(), state);
             }
-            continue;
         }
-        let (identity, state) = argument.split_once('=').ok_or("an argument has no =")?;
-        let json = match state.strip_prefix('@') {
-            Some(path) => std::fs::read_to_string(path)?,
-            None => state.into(),
-        };
-        let state = state_from_json(&json).map_err(|error| format!("the state of {identity}: {error}"))?;
-        states.insert(identity.to_owned(), state);
+        Ok(Self { address, states, assets })
     }
-    let states = Arc::new(states);
-    let assets = Arc::new(assets);
+}
+
+fn read_assets(directory: &str) -> Result<HashMap<Vec<u8>, PathBuf>> {
+    let mut assets = HashMap::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_file() {
+            assets.insert(Sha256::digest(std::fs::read(&path)?).to_vec(), path);
+        }
+    }
+    Ok(assets)
+}
+
+fn read_state(argument: &str) -> Result<DesiredState> {
+    match argument.strip_prefix('@') {
+        Some(path) => state_from_json(&std::fs::read_to_string(path)?),
+        None => state_from_json(argument),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let _logging = ix_logging::init();
+    let Arguments { address, states, assets } = Arguments::read(std::env::args().skip(1))?;
+    let (states, assets) = (Arc::new(states), Arc::new(assets));
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let control_plane = ControlPlane::start(address.parse()?).await?;
+    let control_plane = ControlPlane::start(address).await?;
     tracing::info!("listening on {}", control_plane.address());
     loop {
         tokio::select! {

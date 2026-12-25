@@ -583,6 +583,7 @@ version = "0.1.0"
 dependencies = [
  "ix-processor",
  "ix-proto",
+ "ix-testing",
  "libc",
  "mxl",
  "mxl-sys",

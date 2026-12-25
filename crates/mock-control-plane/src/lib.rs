@@ -1,23 +1,28 @@
 //! A control plane for tests. It sends the states that a test gives it and has no logic of its own.
 
+mod calls;
+mod json;
+
 use std::{io, net::SocketAddr};
 
 use ix_control::v1::{
-    Chunk, DesiredState, FetchRequest, FunctionMessage, Registration, TableUpdate, WatchRequest,
+    Chunk, DesiredState, FetchRequest, FunctionMessage, TableUpdate, WatchRequest,
     control_server::{Control, ControlServer},
     function_message::Message,
 };
-use prost_reflect::{DescriptorPool, DynamicMessage};
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        mpsc::{self, error::SendError},
+    },
     task::JoinHandle,
 };
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, Streaming, transport::Server};
 
-/// The largest size of a chunk in `control.proto`.
-const MAX_CHUNK: usize = 1 << 20;
+pub use calls::{Fetch, Session, Watch};
+pub use json::state_from_json;
 
 pub struct ControlPlane {
     address: SocketAddr,
@@ -27,29 +32,14 @@ pub struct ControlPlane {
     server: JoinHandle<()>,
 }
 
-/// The connection of one function. Dropping it ends the connection.
-pub struct Session {
-    pub registration: Registration,
-    states: mpsc::Sender<Result<DesiredState, Status>>,
-    messages: Streaming<FunctionMessage>,
-}
-
-/// The call for the table updates of one instance. Dropping it ends the call.
-pub struct Watch {
-    pub request: WatchRequest,
-    updates: mpsc::Sender<Result<TableUpdate, Status>>,
-}
-
-/// The call for the data of an asset. Dropping it ends the call.
-pub struct Fetch {
-    pub request: FetchRequest,
-    chunks: mpsc::Sender<Result<Chunk, Status>>,
-}
-
 struct Service {
     sessions: mpsc::Sender<Session>,
     watches: mpsc::Sender<Watch>,
     fetches: mpsc::Sender<Fetch>,
+}
+
+fn stopped<T>(_: SendError<T>) -> Status {
+    Status::unavailable("the control plane has stopped")
 }
 
 #[tonic::async_trait]
@@ -69,21 +59,21 @@ impl Control for Service {
         };
         let (states, receiver) = mpsc::channel(16);
         let session = Session { registration, states, messages };
-        self.sessions.send(session).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
+        self.sessions.send(session).await.map_err(stopped)?;
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 
     async fn watch(&self, request: Request<WatchRequest>) -> Result<Response<Self::WatchStream>, Status> {
         let (updates, receiver) = mpsc::channel(16);
         let watch = Watch { request: request.into_inner(), updates };
-        self.watches.send(watch).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
+        self.watches.send(watch).await.map_err(stopped)?;
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 
     async fn fetch(&self, request: Request<FetchRequest>) -> Result<Response<Self::FetchStream>, Status> {
         let (chunks, receiver) = mpsc::channel(1);
         let fetch = Fetch { request: request.into_inner(), chunks };
-        self.fetches.send(fetch).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
+        self.fetches.send(fetch).await.map_err(stopped)?;
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 }
@@ -118,89 +108,26 @@ impl ControlPlane {
 
     /// Waits for the next function.
     pub async fn accept(&self) -> Session {
-        self.sessions.lock().await.recv().await.expect("the server runs as long as this object exists")
+        next(&self.sessions).await
     }
 
     /// Waits for the next call for table updates.
     pub async fn accept_watch(&self) -> Watch {
-        self.watches.lock().await.recv().await.expect("the server runs as long as this object exists")
+        next(&self.watches).await
     }
 
     /// Waits for the next call for the data of an asset.
     pub async fn accept_fetch(&self) -> Fetch {
-        self.fetches.lock().await.recv().await.expect("the server runs as long as this object exists")
+        next(&self.fetches).await
     }
+}
+
+async fn next<T>(calls: &Mutex<mpsc::Receiver<T>>) -> T {
+    calls.lock().await.recv().await.expect("the server runs as long as this object exists")
 }
 
 impl Drop for ControlPlane {
     fn drop(&mut self) {
         self.server.abort();
     }
-}
-
-impl Watch {
-    pub async fn send(&self, update: TableUpdate) -> Result<(), Status> {
-        self.updates.send(Ok(update)).await.map_err(|_| Status::unavailable("the function has ended the call"))
-    }
-
-    /// Waits until the function has ended the call.
-    pub async fn closed(&self) {
-        self.updates.closed().await;
-    }
-}
-
-impl Fetch {
-    /// Sends a part of the data.
-    pub async fn send(&self, data: &[u8]) -> Result<(), Status> {
-        self.reply(Ok(Chunk { data: data.into() })).await
-    }
-
-    /// Sends the complete data and ends the call.
-    pub async fn send_all(self, data: &[u8]) -> Result<(), Status> {
-        for chunk in data.chunks(MAX_CHUNK) {
-            self.send(chunk).await?;
-        }
-        Ok(())
-    }
-
-    pub async fn fail(self, status: Status) -> Result<(), Status> {
-        self.reply(Err(status)).await
-    }
-
-    async fn reply(&self, chunk: Result<Chunk, Status>) -> Result<(), Status> {
-        self.chunks.send(chunk).await.map_err(|_| Status::unavailable("the function has ended the call"))
-    }
-
-    /// Waits until the function has ended the call.
-    pub async fn closed(&self) {
-        self.chunks.closed().await;
-    }
-}
-
-impl Session {
-    pub async fn send(&self, state: DesiredState) -> Result<(), Status> {
-        self.states.send(Ok(state)).await.map_err(|_| Status::unavailable("the function has disconnected"))
-    }
-
-    /// Waits for the next message. Is empty if the function has disconnected.
-    pub async fn receive(&mut self) -> Option<Message> {
-        match self.messages.message().await {
-            Ok(message) => message?.message,
-            Err(status) => {
-                tracing::debug!("the stream has ended: {status}");
-                None
-            }
-        }
-    }
-}
-
-/// Reads a state from the JSON format of protobuf. The config and the parameters have their type
-/// in the field `@type`, for example `type.googleapis.com/ix.video_invert.v1.Config`.
-pub fn state_from_json(json: &str) -> Result<DesiredState, Box<dyn std::error::Error + Send + Sync>> {
-    let pool = DescriptorPool::decode(include_bytes!(concat!(env!("OUT_DIR"), "/descriptors.bin")).as_slice())?;
-    let descriptor = pool.get_message_by_name("ix.control.v1.DesiredState").expect("the definitions have the state");
-    let mut deserializer = serde_json::Deserializer::from_str(json);
-    let message = DynamicMessage::deserialize(descriptor, &mut deserializer)?;
-    deserializer.end()?;
-    Ok(message.transcode_to()?)
 }

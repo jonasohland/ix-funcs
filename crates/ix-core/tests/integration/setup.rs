@@ -5,6 +5,7 @@ use ix_core::{
     video::{Accepts, Location},
 };
 use ix_proto::v1::Rational;
+use ix_testing::{Domain, proto::Offset};
 
 use crate::common::*;
 
@@ -45,7 +46,7 @@ fn object(setup: &mut Setup<u8>) -> Result<Asset<()>> {
 
 #[test]
 fn rejects_wrong_inputs_and_outputs() {
-    let domain = Domain::new("setup-slots");
+    let domain = Domain::new();
     let mut inputs = setup(&domain);
     inputs.video_input("input", Location::Host, accepts()).unwrap();
     assert!(message(inputs.video_input("input", Location::Host, accepts())).contains("two inputs"));
@@ -57,7 +58,7 @@ fn rejects_wrong_inputs_and_outputs() {
 
 #[test]
 fn rejects_an_input_of_two_loops() {
-    let domain = Domain::new("setup-loops");
+    let domain = Domain::new();
     let mut setup = setup(&domain);
     let slots = slots(&mut setup);
     try_follow(&mut setup, slots, vec![], InvertOnCpu).unwrap();
@@ -77,7 +78,7 @@ fn rejects_a_processor_with_other_slots() {
             Ok(())
         }
     }
-    let domain = Domain::new("setup-processor");
+    let domain = Domain::new();
     let mut setup = setup(&domain);
     let slots = slots(&mut setup);
     assert!(message(try_follow(&mut setup, slots, vec![], Declared)).contains("the processor has"));
@@ -85,17 +86,17 @@ fn rejects_a_processor_with_other_slots() {
 
 #[test]
 fn rejects_wrong_tables() {
-    let domain = Domain::new("setup-tables");
+    let domain = Domain::new();
     let mut setup = setup(&domain);
     assert!(message(setup.table::<Rational>("rates", 1)).contains("no default"));
-    setup.table::<Row>("rows", 1).unwrap();
-    assert!(message(setup.table::<Row>("rows", 1)).contains("two tables"));
+    setup.table::<Offset>("rows", 1).unwrap();
+    assert!(message(setup.table::<Offset>("rows", 1)).contains("two tables"));
     assert!(message(start(setup)).contains("the table rows belongs to no loop"));
 }
 
 #[test]
 fn rejects_wrong_assets() {
-    let domain = Domain::new("setup-assets");
+    let domain = Domain::new();
     let mut unused = setup(&domain);
     object(&mut unused).unwrap();
     assert!(message(object(&mut unused)).contains("two asset slots"));
