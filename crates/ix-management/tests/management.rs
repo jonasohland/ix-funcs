@@ -6,6 +6,11 @@ use ix_control::v1::{
     Connection, DesiredState, InputStatus, Instance, OutputFlow, Result as Applied, ScheduledParams,
     function_message::Message, input_status::State, result::Outcome,
 };
+use ix_core::{
+    Loop, MediaFunction, Setup,
+    processor::{Info, Processor},
+    video::{Accepts, Location},
+};
 use ix_management::{Error, Settings, serve};
 use ix_proto::v1::{Colorspace, Range, VideoFormat};
 use ix_testing::{Domain, Invert, format, proto, read, write};
@@ -24,6 +29,10 @@ struct Function {
 
 impl Function {
     fn start(domain: &Domain, control_plane: &ControlPlane) -> Self {
+        Self::start_as::<Invert>(domain, control_plane)
+    }
+
+    fn start_as<F: MediaFunction>(domain: &Domain, control_plane: &ControlPlane) -> Self {
         let settings = Settings {
             control_plane: format!("http://{}", control_plane.address()),
             identity: "test-0".into(),
@@ -31,7 +40,7 @@ impl Function {
             gpu: None,
         };
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(serve::<Invert>(settings, async { stopped.await.unwrap_or_default() }));
+        let task = tokio::spawn(serve::<F>(settings, async { stopped.await.unwrap_or_default() }));
         Self { stop, task }
     }
 
@@ -287,6 +296,68 @@ async fn continues_without_the_control_plane() {
     write(&mut input, 1002, 3);
     assert_eq!(read(&mut output, 1002), Some(!3));
     function.stop().await;
+}
+
+/// Fails in the first tick.
+struct Failing;
+
+impl Processor<proto::native::ix_testing_params, ()> for Failing {
+    fn process(&mut self, _: Info<proto::native::ix_testing_params, ()>) -> ix_core::Result<()> {
+        Err(ix_core::Error::Unsupported("test".into()))
+    }
+}
+
+impl MediaFunction for Failing {
+    const NAME: &str = "testing-failing";
+    const VERSION: &str = "0";
+    type Config = proto::Config;
+    type Params = proto::Params;
+
+    fn setup(
+        config: &proto::native::ix_testing_config,
+        setup: &mut Setup<proto::native::ix_testing_params>,
+    ) -> ix_core::Result<()> {
+        let input = setup.video_input("input", Location::Host, Accepts::Only(config.format))?;
+        let output = setup.video_output("output", Location::Host, &config.format)?;
+        setup.follow(
+            input,
+            Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &_| (), process: Failing },
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_a_failed_loop_before_it_ends() {
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Failing>(&domain, &control_plane);
+    let mut session = accept(&mut control_plane).await;
+    expect_applied(&mut session, 1, instance()).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+    write(&mut input, 1000, 1);
+
+    let Message::Failure(failure) = receive(&mut session).await else { panic!("the message is not a failure") };
+    assert!(failure.error.contains("test"), "{}", failure.error);
+    assert!(timeout(Duration::from_secs(5), session.receive()).await.unwrap().is_none());
+    // The function also ends if the control plane does not end the connection.
+    let result = timeout(Duration::from_secs(5), function.task).await.unwrap().unwrap();
+    assert!(matches!(result, Err(Error::Loop(_))), "{result:?}");
+}
+
+#[tokio::test]
+async fn rejects_an_invalid_address() {
+    let domain = Domain::new();
+    for address in ["control-plane:50051", "https://control-plane:50051", "ftp://control-plane", "http://", "a b"] {
+        let settings = Settings {
+            control_plane: address.into(),
+            identity: "test-0".into(),
+            domain: domain.path().into(),
+            gpu: None,
+        };
+        let result = timeout(Duration::from_secs(5), serve::<Invert>(settings, std::future::pending())).await;
+        assert!(matches!(result, Ok(Err(Error::Settings(_)))), "{address}: {result:?}");
+    }
 }
 
 #[test]

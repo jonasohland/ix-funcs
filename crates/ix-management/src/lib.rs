@@ -4,8 +4,9 @@ mod client;
 mod instance;
 mod settings;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, time::Duration};
 
+use ix_control::v1::{Failure, FunctionMessage, function_message::Message};
 use ix_core::{Event, MediaFunction, mxl::Instance as Mxl};
 use tokio::sync::mpsc;
 
@@ -13,6 +14,9 @@ use client::Incoming;
 use instance::Manager;
 
 pub use settings::Settings;
+
+/// The time to send the last message before the process ends.
+const LAST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -69,11 +73,12 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 
 /// Runs a media function until `stop` completes or a loop fails.
 pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Output = ()>) -> Result<(), Error> {
+    let endpoint = client::endpoint(&settings.control_plane)?;
     let mxl = Mxl::open(&settings.domain)?;
     let (event_sender, mut events) = mpsc::channel(64);
     let mut manager = Manager::<F>::new(mxl, settings.gpu, event_sender);
     let (incoming_sender, mut incoming) = mpsc::channel(16);
-    let client = tokio::spawn(client::run(settings, F::NAME, F::VERSION, incoming_sender));
+    let client = tokio::spawn(client::run(endpoint, settings, F::NAME, F::VERSION, incoming_sender));
     let mut outgoing = None;
     tokio::pin!(stop);
 
@@ -99,6 +104,7 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                             state = None;
                         }
                         Incoming::State(new) => state = Some(new),
+                        Incoming::Detached => outgoing = None,
                     }
                     next = incoming.try_recv().ok();
                 }
@@ -119,9 +125,26 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
             }
         }
     };
+    if let (Err(error), Some(sender)) = (&result, outgoing) {
+        let failure = report_failure(error.to_string(), sender, &mut incoming);
+        if tokio::time::timeout(LAST_MESSAGE_TIMEOUT, failure).await.is_err() {
+            tracing::warn!("the control plane has not ended the connection after the last message");
+        }
+    }
     client.abort();
     blocking(manager, Manager::stop).await;
     result
+}
+
+/// Returns when the control plane has ended the connection, because it has then read the message.
+async fn report_failure(error: String, sender: mpsc::Sender<FunctionMessage>, incoming: &mut mpsc::Receiver<Incoming>) {
+    let message = FunctionMessage { message: Some(Message::Failure(Failure { error })) };
+    if sender.send(message).await.is_err() {
+        return;
+    }
+    // This ends the stream to the control plane.
+    drop(sender);
+    while !matches!(incoming.recv().await, None | Some(Incoming::Detached)) {}
 }
 
 /// Opening flows and creating instances takes too long for the thread of the runtime.

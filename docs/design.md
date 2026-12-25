@@ -132,7 +132,7 @@ A process gets only these environment variables:
 
 | Variable | Content |
 |---|---|
-| `IX_CONTROL_PLANE` | Address of the control plane, for example `http://control-plane:50051` |
+| `IX_CONTROL_PLANE` | Address of the control plane, for example `http://control-plane:50051`. The process ends with an error if it is invalid |
 | `IX_IDENTITY` | Name of this process for the control plane. It stays the same after a restart |
 | `IX_MXL_DOMAIN` | Directory of the MXL domain |
 | `IX_GPU` | Index of the GPU. Not set if the function has none |
@@ -173,7 +173,7 @@ Opening a flow is not part of the result, because the flow may not exist yet. Th
 
 ### Messages from the function
 
-The function sends the registration, the results and the states of the inputs on the same stream. After a new connection, it sends the states of all inputs again. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
+The function sends the registration, the results and the states of the inputs on the same stream. After a new connection, it sends the states of all inputs again. If a loop fails, the function sends the error as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
 
 ### Lost connection
 

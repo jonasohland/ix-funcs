@@ -17,7 +17,15 @@ message FunctionMessage {
     Registration registration = 1;
     Result result = 2;
     InputStatus input = 3;
+    Failure failure = 4;
   }
+}
+
+// The last message before the process ends, because a loop of its instance has failed. The function
+// then ends its side of the stream, and the control plane ends the other side. The function waits up
+// to one second for this. The message is missing if there is no connection at this time.
+message Failure {
+  string error = 1;
 }
 
 message Registration {
