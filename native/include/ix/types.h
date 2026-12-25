@@ -47,6 +47,15 @@ typedef struct ix_tick
     uint64_t time; /* TAI, nanoseconds */
 } ix_tick;
 
+/* The rows of a table are an array of the C struct of its message. */
+typedef struct ix_table
+{
+    void const* rows;
+    uint32_t row_count;
+    uint32_t const* changed; /* indexes, can have duplicates. Null if all rows can have changed */
+    uint32_t changed_count;
+} ix_table;
+
 typedef struct ix_completion
 {
     uint32_t finished; /* incremented for each signal */

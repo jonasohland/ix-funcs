@@ -17,3 +17,10 @@ message Params {
   // Is added to each byte.
   optional uint32 offset = 1 [(ix.default) = "0", (ix.max) = 255];
 }
+
+// A row of the table `offsets`.
+message Offset {
+  option (ix.native) = true;
+
+  optional uint32 value = 1 [(ix.default) = "0", (ix.max) = 255];
+}

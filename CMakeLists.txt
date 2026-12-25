@@ -17,5 +17,6 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:${prefix_map}> $<$<COMPILE_LANGUAG
 find_package(CUDAToolkit REQUIRED)
 include(cmake/IxProto.cmake)
 
+enable_testing()
 add_subdirectory(native)
 add_subdirectory(functions/video-invert/processor)

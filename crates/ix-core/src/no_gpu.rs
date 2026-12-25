@@ -52,6 +52,10 @@ impl RegisteredGrains {
         unsupported()
     }
 
+    pub fn release(self) {
+        match self.0 {}
+    }
+
     pub fn payload(&self, _: &Grain) -> *mut u8 {
         match self.0 {}
     }

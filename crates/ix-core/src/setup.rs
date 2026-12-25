@@ -2,8 +2,11 @@
 
 use std::sync::Arc;
 
+use ix_proto::ToNative;
+use prost::Message;
+
 use crate::{
-    Error, Result, Tick,
+    Error, Result, Tables, Tick,
     follow::{FollowLoop, Run},
     gpu::Stream,
     input::{Connector, VideoInput, video_input},
@@ -12,6 +15,7 @@ use crate::{
     processor::{Processor, Slot, Slots},
     running::{Event, Running},
     schedule::{Schedule, ScheduleLink},
+    tables::{Definition, Table, TableId, TableSender, tables},
     video::{Accepts, Location, VideoFormat},
     wait::ThreadCounter,
 };
@@ -38,6 +42,7 @@ pub struct Context {
 pub struct Loop<Prepare, Process> {
     pub inputs: Vec<InputId>,
     pub outputs: Vec<OutputId>,
+    pub tables: Vec<TableId>,
     /// Calculates the values for the processor in each tick. Does not block or allocate memory.
     pub prepare: Prepare,
     pub process: Process,
@@ -47,6 +52,7 @@ pub(crate) struct LoopParts<Params> {
     pub runner: Box<dyn Run<Params>>,
     pub counter: ThreadCounter,
     pub schedule: Arc<ScheduleLink<Params>>,
+    pub tables: TableSender,
 }
 
 pub struct Setup<Params> {
@@ -57,6 +63,8 @@ pub struct Setup<Params> {
     output_names: Vec<String>,
     /// With the index of the loop.
     connectors: Vec<(Connector, Option<usize>)>,
+    /// With whether a loop uses the table.
+    tables: Vec<(Arc<Definition>, bool)>,
     loops: Vec<LoopParts<Params>>,
 }
 
@@ -72,6 +80,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             outputs: Vec::new(),
             output_names: Vec::new(),
             connectors: Vec::new(),
+            tables: Vec::new(),
             loops: Vec::new(),
         }
     }
@@ -114,6 +123,19 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Ok(OutputId(self.outputs.len() - 1))
     }
 
+    /// `Row` is the message of a row. Each of its fields needs a default, which the row has until the
+    /// control plane sends it. Several loops can use the same table.
+    pub fn table<Row>(&mut self, name: &str, row_count: u32) -> Result<Table<Row::Native>>
+    where
+        Row: Message + Default + ToNative<Native: 'static>,
+    {
+        if self.tables.iter().any(|(definition, _)| definition.name == name) {
+            return error(format!("there are two tables {name}"));
+        }
+        self.tables.push((Arc::new(Definition::new::<Row>(name, row_count)?), false));
+        Ok(Table::new(TableId(self.tables.len() - 1)))
+    }
+
     /// Declares a loop that runs for each grain of the input `followed`.
     pub fn follow<Values, Prepare, Process>(
         &mut self,
@@ -122,7 +144,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     ) -> Result<()>
     where
         Values: 'static,
-        Prepare: FnMut(Tick, &Params) -> Values + Send + 'static,
+        Prepare: FnMut(Tick, &Params, &Tables) -> Values + Send + 'static,
         Process: Processor<Params, Values> + 'static,
     {
         let [input] = declaration.inputs[..] else {
@@ -145,9 +167,20 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             }
         }
 
+        let mut definitions = Vec::with_capacity(declaration.tables.len());
+        for (position, &id) in declaration.tables.iter().enumerate() {
+            let (definition, used) = &mut self.tables[id.0];
+            if declaration.tables[..position].contains(&id) {
+                return error(format!("the loop has the table {} twice", definition.name));
+            }
+            *used = true;
+            definitions.push((id, definition.clone()));
+        }
+
         let slots = Slots {
             inputs: vec![Slot { name: input.name.clone(), location: input.location }],
             outputs: outputs.iter().map(|o| Slot { name: o.name.clone(), location: o.location }).collect(),
+            tables: definitions.iter().map(|(_, definition)| definition.slot()).collect(),
         };
         if let Some(declared) = declaration.process.slots()
             && declared != slots
@@ -159,6 +192,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         let uses_gpu = slots.inputs.iter().chain(&slots.outputs).any(|slot| slot.location == Location::Gpu);
         let stream = if uses_gpu { Some(Stream::new(self.gpu()?, counter.shared())?) } else { None };
         let schedule = Arc::<ScheduleLink<Params>>::default();
+        let (table_sender, tables) = tables(definitions);
         let runner = FollowLoop::new(
             stream,
             declaration.prepare,
@@ -166,10 +200,11 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             input,
             outputs,
             schedule.clone(),
+            tables,
             self.context.mxl.clone(),
         );
         self.connectors[followed.0].1 = Some(self.loops.len());
-        self.loops.push(LoopParts { runner: Box::new(runner), counter, schedule });
+        self.loops.push(LoopParts { runner: Box::new(runner), counter, schedule, tables: table_sender });
         Ok(())
     }
 
@@ -185,6 +220,9 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         if let Some(output) = self.outputs.iter().flatten().next() {
             return error(format!("the output {} belongs to no loop", output.name));
         }
+        if let Some((table, _)) = self.tables.iter().find(|(_, used)| !used) {
+            return error(format!("the table {} belongs to no loop", table.name));
+        }
         if let Some((name, _)) = self.context.outputs.iter().find(|(name, _)| !self.output_names.contains(name)) {
             return error(format!("the function has no output {name}"));
         }
@@ -193,6 +231,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             .into_iter()
             .map(|(connector, position)| (connector, position.expect("each input belongs to a loop")))
             .collect();
-        Running::start(self.context.mxl, connectors, self.loops, schedule, Arc::new(events))
+        let tables = self.tables.into_iter().map(|(definition, _)| definition).collect();
+        Running::start(self.context.mxl, connectors, tables, self.loops, schedule, Arc::new(events))
     }
 }

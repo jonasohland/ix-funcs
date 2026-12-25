@@ -5,11 +5,53 @@ package ix.control.v1;
 import "google/protobuf/any.proto";
 
 // The control plane is the server. Each media function connects to it.
+//
+// The control plane sends nothing on Attach and Watch until it has loaded its complete and newest
+// state, for example after a restart. A function cannot detect an empty or outdated state, and would
+// stop its output or reset its tables.
+//
+// Messages, fields and enum values can be added later. The control plane ignores those that it does
+// not know.
+//
+// The paths have no common order. A change that needs several of them has these steps:
+//   1. The new asset is ACTIVE, or the new rows are APPLIED.
+//   2. The parameters or rows that refer to them are sent.
+//   3. Old assets are removed when no active or scheduled parameter set refers to them.
+//
+// The function can skip states, and the control plane can combine table updates. Parameters and rows
+// therefore describe a state and not a command, for example a step with its start time and not
+// "next". A counter can trigger something several times.
 service Control {
   // The first message from the function is a Registration. The control plane then sends the desired
   // state, and sends it again after each change. If the stream ends, the function continues with the
   // last state and connects again.
+  //
+  // If a process connects again with the same `process_id`, the new stream replaces the old one. If
+  // another process has the same identity, the control plane sends the old process a state without an
+  // instance before it ends its stream, because two processes must not write the same flows.
   rpc Attach(stream FunctionMessage) returns (stream DesiredState);
+
+  // Sends the rows of all tables of an instance, and then each change. The function calls it when it
+  // has created an instance with tables. A function without tables does not call it.
+  //
+  // The first update is a snapshot. Later updates can also be snapshots. If the function reads slowly,
+  // the control plane can combine updates with the same time and send only the newest value of each row.
+  // A new instance has no output until its first snapshot is applied.
+  //
+  // If the call ends or fails, the function calls again, first after 100 ms and then with longer delays
+  // up to 5 seconds. The control plane ends the call with the status FAILED_PRECONDITION if its desired
+  // state has no instance with this name. The function ends the call if the instance is replaced.
+  rpc Watch(WatchRequest) returns (stream TableUpdate);
+
+  // Returns the data of an asset. The function calls it for each asset in the desired state that it
+  // does not have, on a separate connection. There can be several calls at the same time. The status is
+  // NOT_FOUND if the control plane does not have the data. If a call fails, the function reports
+  // STATE_FAILED and calls again, first after 100 ms and then with longer delays up to 5 seconds. A
+  // failed asset does not delay the others.
+  //
+  // The control plane completes a transfer that has started, also if the asset is no longer in the
+  // desired state. It does not have to keep other data that is not in the desired state.
+  rpc Fetch(FetchRequest) returns (stream Chunk);
 }
 
 message FunctionMessage {
@@ -18,6 +60,8 @@ message FunctionMessage {
     Result result = 2;
     InputStatus input = 3;
     Failure failure = 4;
+    TableStatus tables = 5;
+    AssetStatus asset = 6;
   }
 }
 
@@ -42,6 +86,8 @@ message Registration {
 }
 
 // The complete state. It replaces the previous one.
+//
+// It is at most 1 MiB. A message above 4 MiB ends the stream without a result.
 message DesiredState {
   // Is returned in the result. The function does not compare revisions.
   uint64 revision = 1;
@@ -61,6 +107,8 @@ message Instance {
   // previous schedule until the first time in the new one, because its grains can be older than the
   // current time.
   repeated ScheduledParams schedule = 5;
+  // An asset slot that is not in the list is empty.
+  repeated Asset assets = 6;
 }
 
 message OutputFlow {
@@ -82,6 +130,13 @@ message ScheduledParams {
 
 // Is sent for each state that the function has processed. If several states are waiting, the
 // function only processes the newest one.
+//
+// The control plane stores the last state that was applied for each identity. If a state is rejected or
+// has failed, it must not stay the desired state, because the function would have no instance after its
+// next restart. The control plane then sends the last applied state again, with a new revision.
+//
+// An instance is ready when its state is applied, the first table snapshot is applied, all required
+// assets are active and all inputs are connected.
 message Result {
   enum Outcome {
     OUTCOME_UNSPECIFIED = 0;
@@ -117,4 +172,129 @@ message InputStatus {
   string flow_id = 2;
   State state = 3;
   string error = 4;
+}
+
+message WatchRequest {
+  // The same as in the registration.
+  string identity = 1;
+  // The name of the instance.
+  string instance = 2;
+  // The last desired state that was applied. The numbers of rows can depend on its config. If the
+  // control plane does not know this revision, for example after a restart, it uses the config in its
+  // current desired state. The function calls again if this state creates a new instance.
+  uint64 revision = 3;
+}
+
+// All rows of an update take effect in the same tick of a loop. An update can consist of several
+// messages, so that no message is larger than 1 MiB.
+message TableUpdate {
+  // Identifies the update in the status. It is not 0 and is the same in all messages of an update.
+  // Each update has a higher version than all updates before it for the same identity. This includes
+  // snapshots that have no changes, new calls, and updates after a restart of the control plane. The
+  // time in nanoseconds can be used for this. The function does not check the order.
+  uint64 version = 1;
+  // Replaces all tables. Rows that are not in the update get their defaults. It is the same in all
+  // messages of an update. The time of a snapshot is always 0.
+  bool snapshot = 2;
+  // The next message belongs to the same update.
+  bool more = 3;
+  // If a row is in the update several times, the last one is used.
+  repeated Row rows = 4;
+  // TAI time in nanoseconds from which the rows are used, or 0 for the next tick. It is the same in all
+  // messages of an update. Other values than 0 are not implemented yet, and the update is rejected.
+  uint64 time = 5;
+}
+
+message Row {
+  string table = 1;
+  uint32 index = 2;
+  // The complete row as an encoded message. Its type is fixed for each table of a function. If it is
+  // empty, all fields have their defaults.
+  bytes value = 3;
+}
+
+// Applied updates are reported at most 10 times per second, with the version of the newest one. A
+// rejected update is reported at once, after the newest one that was applied before it. The versions
+// in the messages of one connection are therefore in ascending order. Messages can be lost if the
+// control plane does not read them.
+message TableStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The rows were passed to the loops, which use them in one of their next ticks. A loop without an
+    // input has no ticks.
+    STATE_APPLIED = 1;
+    // A row is invalid, and no row of the update was applied.
+    // If the update was not a snapshot, later updates are still applied. The control plane must send
+    // all rows of the rejected update again, with valid values. It should check the limits in the
+    // `.proto` files itself, because one invalid row blocks all changes in the update.
+    // If it was a snapshot, the tables are outdated. The function ignores all updates without a
+    // status until the next snapshot. The control plane sends a corrected one at once, in the same call.
+    STATE_REJECTED = 2;
+  }
+
+  uint64 version = 1;
+  State state = 2;
+  // Has the path of the wrong field, for example "channels[17].gain: ...".
+  string error = 3;
+}
+
+// The data of one slot. It is not part of the state, see Fetch. A state with a wrong asset is not
+// applied: a slot that is used twice or a hash with a wrong length gives OUTCOME_REJECTED. An unknown
+// slot, a wrong type of `info` or a size above the maximum of the slot gives OUTCOME_REJECTED for a
+// running instance, and OUTCOME_FAILED if the state creates a new one.
+//
+// The function declares which slots are required. A new instance has no output until they are active.
+message Asset {
+  // The function has a fixed list of slots.
+  string slot = 1;
+  // The SHA-256 of the data, 32 bytes. It identifies the data.
+  bytes sha256 = 2;
+  // The size of the data in bytes. It is not 0.
+  uint64 size = 3;
+  // Describes the data, for example the size of a LUT. Its type is fixed for each slot. It is missing
+  // if the slot has no such type.
+  google.protobuf.Any info = 4;
+}
+
+message FetchRequest {
+  // The same as in the registration.
+  string identity = 1;
+  bytes sha256 = 2;
+}
+
+message Chunk {
+  // At most 1 MiB. The chunks are in the order of the data.
+  bytes data = 1;
+}
+
+// Is sent when the state changes, and for each asset when the function connects.
+message AssetStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The function waits for the data or loads it. The slot keeps its previous asset until the new
+    // one is active.
+    STATE_LOADING = 1;
+    STATE_ACTIVE = 2;
+    // The transfer has failed, for example with NOT_FOUND, or the data does not match its size or
+    // hash. The function tries again.
+    STATE_FAILED = 3;
+    // The function cannot use the data. It does not try again, and the slot keeps its previous asset.
+    STATE_REJECTED = 4;
+  }
+
+  string slot = 1;
+  bytes sha256 = 2;
+  State state = 3;
+  string error = 4;
+}
+
+// The data of an asset that consists of several files, for example fonts or an HTML graphic.
+message Bundle {
+  repeated File files = 1;
+}
+
+message File {
+  // A relative path with "/" as the separator, without "." or "..". Each path is unique.
+  string path = 1;
+  bytes data = 2;
 }

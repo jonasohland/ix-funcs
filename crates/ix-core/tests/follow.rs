@@ -15,6 +15,7 @@ use ix_core::{
     source::FlowSource,
     video::{self, Accepts, Location, VideoFormat},
 };
+use ix_proto::{InvalidField, ToNative, v1::Rational};
 use serde_json::{Value, json};
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a01";
@@ -87,8 +88,13 @@ impl Function {
         let mut setup = setup(domain);
         let input = setup.video_input("input", Location::Host, Accepts::Only(format())).unwrap();
         let output = setup.video_output("output", Location::Host, &format()).unwrap();
-        let declaration =
-            Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &u8| (), process: InvertOnCpu };
+        let declaration = Loop {
+            inputs: vec![input],
+            outputs: vec![output],
+            tables: vec![],
+            prepare: |_, _: &u8, _: &_| (),
+            process: InvertOnCpu,
+        };
         setup.follow(input, declaration).unwrap();
         let (sender, events) = channel();
         let running = setup.start(Schedule::constant(0), move |event| sender.send(event).unwrap()).unwrap();
@@ -332,13 +338,27 @@ fn changes_and_removes_a_connection() {
     assert_eq!(function.stop().grains, 2);
 }
 
+#[derive(Clone, PartialEq, prost::Message)]
+struct Row {
+    #[prost(uint32, optional, tag = "1")]
+    value: Option<u32>,
+}
+
+impl ToNative for Row {
+    type Native = u32;
+
+    fn to_native(&self) -> std::result::Result<u32, InvalidField> {
+        Ok(self.value.unwrap_or(0))
+    }
+}
+
 #[test]
 fn setup_rejects_wrong_declarations() {
     struct Declared;
     impl Processor<u8, ()> for Declared {
         fn slots(&self) -> Option<Slots> {
             let slot = |name: &str| vec![Slot { name: name.into(), location: Location::Host }];
-            Some(Slots { inputs: slot("fill"), outputs: slot("output") })
+            Some(Slots { inputs: slot("fill"), outputs: slot("output"), tables: vec![] })
         }
 
         fn process(&mut self, _: Info<u8, ()>) -> Result<()> {
@@ -350,7 +370,7 @@ fn setup_rejects_wrong_declarations() {
         other => panic!("{other:?}"),
     };
     let accepts = || Accepts::Only(format());
-    let prepare = |_, _: &u8| ();
+    let prepare = |_, _: &u8, _: &_| ();
     let domain = Domain::new("setup");
 
     let mut setup1 = setup(&domain);
@@ -359,7 +379,7 @@ fn setup_rejects_wrong_declarations() {
     assert!(message(setup1.video_input("gpu", Location::Gpu, accepts()).err()).contains("no GPU"));
     assert!(message(setup1.video_output("other", Location::Host, &format()).err()).contains("no flow ID"));
     let output = setup1.video_output("output", Location::Host, &format()).unwrap();
-    let declaration = Loop { inputs: vec![input], outputs: vec![output], prepare, process: Declared };
+    let declaration = Loop { inputs: vec![input], outputs: vec![output], tables: vec![], prepare, process: Declared };
     assert!(message(setup1.follow(input, declaration).err()).contains("the processor has"));
 
     let mut setup2 = setup(&domain);
@@ -367,10 +387,17 @@ fn setup_rejects_wrong_declarations() {
     assert!(message(setup2.start(Schedule::constant(0), |_| ()).err()).contains("belongs to no loop"));
     assert!(message(setup(&domain).start(Schedule::constant(0), |_| ()).err()).contains("has no output"));
 
+    let mut tables = setup(&domain);
+    assert!(message(tables.table::<Rational>("rates", 1).err()).contains("no default"));
+    tables.table::<Row>("rows", 1).unwrap();
+    assert!(message(tables.table::<Row>("rows", 1).err()).contains("two tables"));
+    assert!(message(tables.start(Schedule::constant(0), |_| ()).err()).contains("the table rows belongs to no loop"));
+
     let mut setup3 = setup(&domain);
     let input = setup3.video_input("input", Location::Host, accepts()).unwrap();
     let output = setup3.video_output("output", Location::Host, &format()).unwrap();
-    let declaration = || Loop { inputs: vec![input], outputs: vec![output], prepare, process: InvertOnCpu };
+    let declaration =
+        || Loop { inputs: vec![input], outputs: vec![output], tables: vec![], prepare, process: InvertOnCpu };
     setup3.follow(input, declaration()).unwrap();
     assert!(message(setup3.follow(input, declaration()).err()).contains("two loops"));
 }
@@ -391,7 +418,13 @@ fn an_error_of_a_processor_ends_the_loop() {
     let mut setup = setup(&domain);
     let input = setup.video_input("input", Location::Host, Accepts::Only(format())).unwrap();
     let output = setup.video_output("output", Location::Host, &format()).unwrap();
-    let declaration = Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &u8| (), process: Fails };
+    let declaration = Loop {
+        inputs: vec![input],
+        outputs: vec![output],
+        tables: vec![],
+        prepare: |_, _: &u8, _: &_| (),
+        process: Fails,
+    };
     setup.follow(input, declaration).unwrap();
     let (sender, events) = channel();
     let running = setup.start(Schedule::constant(0), move |event| sender.send(event).unwrap()).unwrap();

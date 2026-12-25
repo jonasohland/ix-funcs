@@ -1,13 +1,13 @@
 //! GPU memory and processors in C++.
 
-use std::{ffi::c_void, marker::PhantomData, path::Path};
+use std::{ffi::c_void, marker::PhantomData, path::Path, thread::sleep, time::Duration};
 
 use ix_processor::{Processor as Handle, Registration, ffi};
 
 use crate::{
     Error, Grain, Result,
     layout::{Mapping, map_grains},
-    processor::{Info, Processor, Slot, Slots},
+    processor::{Info, Processor, Slot, Slots, TableSlot},
     video::{Frame, Location},
 };
 
@@ -25,6 +25,10 @@ impl Memory {
     }
 }
 
+/// The time between two registrations of memory. CUDA calls of a running loop wait for a registration
+/// in the same process, and without a pause each call can wait for another one.
+const REGISTRATION_PAUSE: Duration = Duration::from_millis(1);
+
 /// A second mapping of the grains of a flow, which is registered with CUDA.
 pub(crate) struct RegisteredGrains(Vec<(Registration, Mapping)>);
 
@@ -34,10 +38,19 @@ impl RegisteredGrains {
             .into_iter()
             .map(|mapping| {
                 let registration = unsafe { Registration::new(gpu, mapping.address().cast(), mapping.size()) }?;
+                sleep(REGISTRATION_PAUSE);
                 Ok((registration, mapping))
             })
             .collect::<Result<_>>()
             .map(Self)
+    }
+
+    /// Drops the registrations with pauses, so that running loops are not delayed.
+    pub fn release(self) {
+        for grain in self.0 {
+            drop(grain);
+            sleep(REGISTRATION_PAUSE);
+        }
     }
 
     pub fn payload(&self, grain: &Grain) -> *mut u8 {
@@ -52,6 +65,7 @@ pub struct Native<Params, Values> {
     frames: Vec<ffi::ix_video_frame>,
     inputs: Vec<ffi::ix_input>,
     outputs: Vec<ffi::ix_output>,
+    tables: Vec<ffi::ix_table>,
     types: PhantomData<fn(Params, Values)>,
 }
 
@@ -67,19 +81,25 @@ impl<Params, Values> Native<Params, Values> {
         if handle.inputs().iter().chain(handle.outputs()).any(|slot| slot.media != ffi::IX_MEDIA_VIDEO) {
             return Err(Error::Unsupported("only video slots are implemented".into()));
         }
+        let tables = handle.tables().len();
         Ok(Self {
             handle,
             frames: Vec::with_capacity(inputs),
             inputs: Vec::with_capacity(inputs),
             outputs: Vec::with_capacity(outputs),
+            tables: Vec::with_capacity(tables),
             types: PhantomData,
         })
     }
 }
 
+fn name(name: *const std::ffi::c_char) -> String {
+    unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
+}
+
 fn slot(slot: &ffi::ix_slot) -> Slot {
     Slot {
-        name: unsafe { std::ffi::CStr::from_ptr(slot.name) }.to_string_lossy().into_owned(),
+        name: name(slot.name),
         location: if slot.location == ffi::IX_LOCATION_GPU { Location::Gpu } else { Location::Host },
     }
 }
@@ -94,6 +114,12 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
         Some(Slots {
             inputs: self.handle.inputs().iter().map(slot).collect(),
             outputs: self.handle.outputs().iter().map(slot).collect(),
+            tables: self
+                .handle
+                .tables()
+                .iter()
+                .map(|table| TableSlot { name: name(table.name), row_size: table.row_size })
+                .collect(),
         })
     }
 
@@ -121,12 +147,21 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
                 ffi::ix_video_output { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast()) };
             output
         }));
+        self.tables.clear();
+        self.tables.extend(info.tables.raw().map(|table| ffi::ix_table {
+            rows: table.rows,
+            row_count: table.row_count,
+            changed: table.changed.map_or(std::ptr::null(), |changed| changed.as_ptr()),
+            changed_count: table.changed.map_or(0, |changed| changed.len() as u32),
+        }));
         let native = ffi::ix_process_info {
             tick: ffi::ix_tick { index: info.tick.index, time: info.tick.time },
             params: std::ptr::from_ref(info.params).cast(),
             values: std::ptr::from_ref(info.values).cast(),
             inputs: self.inputs.as_ptr(),
             outputs: self.outputs.as_mut_ptr(),
+            tables: self.tables.as_ptr(),
+            tables_version: info.tables.version(),
             stream: stream.as_ptr(),
         };
         unsafe { self.handle.process(&native) }?;

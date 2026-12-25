@@ -162,7 +162,13 @@ impl MediaFunction for Invert {
         let output = setup.video_output("output", Location::Host, &config.format)?;
         setup.follow(
             input,
-            Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &_| (), process: Process },
+            Loop {
+                inputs: vec![input],
+                outputs: vec![output],
+                tables: vec![],
+                prepare: |_, _: &_, _: &_| (),
+                process: Process,
+            },
         )
     }
 }

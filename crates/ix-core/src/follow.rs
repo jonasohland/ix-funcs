@@ -11,7 +11,8 @@ use std::{
 };
 
 use crate::{
-    Availability, Result, Tick, Validity,
+    Availability, Result, Tables, Tick, Validity,
+    exchange::Object,
     gpu::Stream,
     input::VideoInput,
     mxl::Instance,
@@ -107,8 +108,9 @@ pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
     /// The memory of the outputs in the current tick.
     frames: Vec<Frame>,
     /// Is empty until the first tick.
-    params: Option<Box<Schedule<Params>>>,
+    params: Option<Box<Object<Schedule<Params>>>>,
     schedule: Arc<ScheduleLink<Params>>,
+    tables: Tables,
     /// Is empty until the source has a grain.
     next: Option<u64>,
     current: Option<Current>,
@@ -120,9 +122,10 @@ pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
 impl<Params, Prepare, Process, Values> FollowLoop<Params, Prepare, Process, Values>
 where
     Params: Send,
-    Prepare: FnMut(Tick, &Params) -> Values + Send,
+    Prepare: FnMut(Tick, &Params, &Tables) -> Values + Send,
     Process: Processor<Params, Values>,
 {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         stream: Option<Stream>,
         prepare: Prepare,
@@ -130,6 +133,7 @@ where
         input: VideoInput,
         outputs: Vec<VideoOutput>,
         schedule: Arc<ScheduleLink<Params>>,
+        tables: Tables,
         mxl: Arc<Instance>,
     ) -> Self {
         let stats = Stats {
@@ -146,6 +150,7 @@ where
             outputs,
             params: None,
             schedule,
+            tables,
             next: None,
             current: None,
             stats,
@@ -177,6 +182,9 @@ where
                     Some(flow_id) => Event::Connected { input, flow_id },
                     None => Event::Disconnected { input },
                 });
+            }
+            if !self.tables.ready() {
+                return Ok(Progress::Wait(WaitFor::default()));
             }
             let Some(connection) = self.input.connection() else {
                 return Ok(Progress::Wait(WaitFor::default()));
@@ -239,11 +247,13 @@ where
             self.schedule.incoming.give_back(old);
         }
         let params = self.params.as_ref().expect("a loop starts with a schedule").at(tick.time);
-        let values = (self.prepare)(tick, params);
+        self.tables.update();
+        let values = (self.prepare)(tick, params, &self.tables);
         self.process.process(Info {
             tick,
             params,
             values: &values,
+            tables: &self.tables,
             inputs: &[input],
             outputs: &self.frames,
             stream: self.stream.as_mut(),
@@ -288,7 +298,7 @@ where
 impl<Params, Prepare, Process, Values> Run<Params> for FollowLoop<Params, Prepare, Process, Values>
 where
     Params: Send,
-    Prepare: FnMut(Tick, &Params) -> Values + Send,
+    Prepare: FnMut(Tick, &Params, &Tables) -> Values + Send,
     Process: Processor<Params, Values>,
 {
     fn run_until(&mut self, counter: &ThreadCounter, stop: &AtomicBool, events: &Events) -> Result<Stats> {

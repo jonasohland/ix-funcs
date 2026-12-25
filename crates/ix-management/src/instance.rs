@@ -1,19 +1,26 @@
 //! Compares the desired state with the running instance and applies the difference.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use ix_control::v1::{
-    Connection, DesiredState, FunctionMessage, InputStatus, Instance, OutputFlow, Result as Applied,
-    function_message::Message as Outgoing, input_status::State, result::Outcome,
+    Connection, DesiredState, FunctionMessage, InputStatus, Instance, OutputFlow, Result as Applied, TableStatus,
+    TableUpdate, function_message::Message as Outgoing, input_status::State, result::Outcome, table_status,
 };
-use ix_core::{Context, Event, MediaFunction, NativeParams, Running, Schedule, Setup, mxl::Instance as Mxl};
+use ix_core::{
+    Context, Event, FlowRequest, MediaFunction, NativeParams, OldFlows, OpenFlow, Running, Schedule, Setup,
+    TableResult, TableRow, mxl::Instance as Mxl,
+};
 use ix_proto::{InvalidField, ToNative};
 use prost::Name;
 use prost_types::Any;
 use tokio::sync::mpsc;
 
 /// The time between two attempts to open a flow.
-pub const RETRY: Duration = Duration::from_millis(100);
+const RETRY: Duration = Duration::from_millis(100);
 
 /// A desired connection of an input.
 struct Link {
@@ -22,16 +29,55 @@ struct Link {
     error: String,
     /// The flow is open and belongs to the loop.
     open: bool,
+    /// The time of the next attempt to open the flow.
+    next_attempt: Instant,
+}
+
+/// Work with flows that takes too long for the manager, because it registers memory with CUDA.
+/// There is one job at a time, so that a closed flow is released before it is opened again.
+pub struct FlowJob {
+    old: Vec<OldFlows>,
+    unused: Vec<OpenFlow>,
+    /// The number of the instance, the input, the flow ID and the request.
+    request: Option<(u64, String, String, FlowRequest)>,
+}
+
+/// The result of a `FlowJob` with a request.
+pub struct Opened {
+    instance: u64,
+    input: String,
+    flow_id: String,
+    result: ix_core::Result<OpenFlow>,
+}
+
+impl FlowJob {
+    /// Blocks.
+    pub fn run(self) -> Option<Opened> {
+        self.old.iter().for_each(OldFlows::release);
+        self.unused.into_iter().for_each(OpenFlow::release);
+        let (instance, input, flow_id, request) = self.request?;
+        Some(Opened { instance, input, flow_id, result: request.open() })
+    }
 }
 
 struct Active<F: MediaFunction> {
     /// The last state that was applied.
     revision: u64,
+    /// Is different for each instance of the process.
+    number: u64,
     name: String,
     outputs: Vec<OutputFlow>,
     config: F::Config,
     running: Running<NativeParams<F>>,
     links: BTreeMap<String, Link>,
+}
+
+/// An instance that needs table updates.
+pub struct TableUser {
+    pub number: u64,
+    pub name: String,
+    /// The last state that was applied.
+    pub revision: u64,
 }
 
 /// A state that has been checked.
@@ -51,12 +97,30 @@ pub struct Manager<F: MediaFunction> {
     gpu: Option<i32>,
     events: mpsc::Sender<Event>,
     active: Option<Active<F>>,
+    /// The number of instances that were created.
+    count: u64,
     messages: Vec<FunctionMessage>,
+    /// The newest table update that was applied and not reported yet.
+    applied: Option<u64>,
+    /// The loops have replaced flows.
+    has_old_flows: bool,
+    /// Flows that were opened, but are not needed anymore.
+    unused: Vec<OpenFlow>,
 }
 
 impl<F: MediaFunction> Manager<F> {
     pub fn new(mxl: Arc<Mxl>, gpu: Option<i32>, events: mpsc::Sender<Event>) -> Self {
-        Self { mxl, gpu, events, active: None, messages: Vec::new() }
+        Self {
+            mxl,
+            gpu,
+            events,
+            active: None,
+            count: 0,
+            messages: Vec::new(),
+            applied: None,
+            has_old_flows: false,
+            unused: Vec::new(),
+        }
     }
 
     /// The messages for the control plane since the last call.
@@ -69,8 +133,111 @@ impl<F: MediaFunction> Manager<F> {
         self.active.as_ref().map_or(0, |active| active.revision)
     }
 
-    pub fn is_opening(&self) -> bool {
-        self.active.as_ref().is_some_and(|active| active.links.values().any(|link| !link.open))
+    pub fn table_user(&self) -> Option<TableUser> {
+        self.active.as_ref().filter(|active| active.running.has_tables()).map(|active| TableUser {
+            number: active.number,
+            name: active.name.clone(),
+            revision: active.revision,
+        })
+    }
+
+    pub fn update_tables(&mut self, update: &TableUpdate) {
+        let Some(active) = self.active.as_mut() else { return };
+        let rows: Vec<TableRow> =
+            update.rows.iter().map(|row| TableRow { table: &row.table, index: row.index, value: &row.value }).collect();
+        let new =
+            ix_core::TableUpdate { version: update.version, time: update.time, snapshot: update.snapshot, rows: &rows };
+        match active.running.update_tables(new) {
+            Ok(TableResult::Applied) => self.applied = Some(update.version),
+            Ok(TableResult::Ignored) => {}
+            Err(error) => {
+                // The versions in the messages are in ascending order.
+                self.report_tables();
+                tracing::warn!("table update {}: {error}", update.version);
+                let state = table_status::State::Rejected;
+                self.messages.push(table_status(update.version, state, error.to_string()));
+            }
+        }
+    }
+
+    pub fn has_old_tables(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| active.running.has_old_tables())
+    }
+
+    pub fn collect_tables(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.running.collect_tables();
+        }
+    }
+
+    pub fn has_table_status(&self) -> bool {
+        self.applied.is_some()
+    }
+
+    pub fn report_tables(&mut self) {
+        if let Some(version) = self.applied.take() {
+            self.messages.push(table_status(version, table_status::State::Applied, String::new()));
+        }
+    }
+
+    /// The time at which `next_job` has something to do. Is empty if there is nothing.
+    pub fn next_job_time(&self) -> Option<Instant> {
+        if self.has_old_flows || !self.unused.is_empty() {
+            return Some(Instant::now());
+        }
+        let links = self.active.iter().flat_map(|active| active.links.values());
+        links.filter(|link| !link.open).map(|link| link.next_attempt).min()
+    }
+
+    /// Must only be called if no job is running.
+    pub fn next_job(&mut self) -> FlowJob {
+        let mut job = FlowJob { old: Vec::new(), unused: std::mem::take(&mut self.unused), request: None };
+        let has_old_flows = std::mem::take(&mut self.has_old_flows);
+        let Some(active) = &mut self.active else { return job };
+        if has_old_flows {
+            job.old = active.running.old_flows();
+        }
+        // The flow that has waited for the longest time, so that a missing one does not delay others.
+        let now = Instant::now();
+        let waiting = active.links.iter_mut().filter(|(_, link)| !link.open && link.next_attempt <= now);
+        if let Some((input, link)) = waiting.min_by_key(|(_, link)| link.next_attempt) {
+            link.next_attempt = now + RETRY;
+            match active.running.request(input, &link.flow_id) {
+                Ok(request) => job.request = Some((active.number, input.clone(), link.flow_id.clone(), request)),
+                Err(error) => tracing::error!("cannot open a flow for the input {input}: {error}"),
+            }
+        }
+        job
+    }
+
+    /// Passes the flow to the loop if it is still needed.
+    pub fn handle_opened(&mut self, opened: Opened) {
+        let Opened { instance, input, flow_id, result } = opened;
+        let active = self.active.as_mut().filter(|active| active.number == instance);
+        let link = active.and_then(|active| {
+            let link = active.links.get_mut(&input).filter(|link| !link.open && link.flow_id == flow_id)?;
+            Some((&active.running, link))
+        });
+        let Some((running, link)) = link else {
+            self.unused.extend(result.ok());
+            return;
+        };
+        let (state, error) = match result.and_then(|flow| running.pass(&input, flow)) {
+            Ok(()) => {
+                // The loop reports when it uses the flow.
+                link.open = true;
+                return;
+            }
+            Err(error @ ix_core::Error::Format(_)) => (State::NotAccepted, error.to_string()),
+            Err(error) => (State::Opening, error.to_string()),
+        };
+        link.next_attempt = Instant::now() + RETRY;
+        if (link.state, &link.error) != (state, &error) {
+            tracing::info!("cannot open the flow {flow_id} for the input {input}: {error}");
+            link.state = state;
+            link.error = error;
+            self.messages.push(status(&input, link));
+        }
     }
 
     pub fn apply(&mut self, state: DesiredState) {
@@ -99,7 +266,6 @@ impl<F: MediaFunction> Manager<F> {
             instance: self.active.as_ref().map(|active| active.name.clone()).unwrap_or_default(),
         };
         self.messages.push(FunctionMessage { message: Some(Outgoing::Result(result)) });
-        self.open_inputs();
     }
 
     fn update(&mut self, desired: Desired<F>) -> Result<(), Failure> {
@@ -134,8 +300,10 @@ impl<F: MediaFunction> Manager<F> {
             // The inputs are only known now.
             check_inputs(&running, &connections).map_err(|error| Failure::Failed(error.to_string()))?;
             tracing::info!("created the instance {}", desired.name);
+            self.count += 1;
             self.active = Some(Active {
                 revision: desired.revision,
+                number: self.count,
                 name: desired.name,
                 outputs: desired.outputs,
                 config: desired.config,
@@ -155,7 +323,13 @@ impl<F: MediaFunction> Manager<F> {
             let link = match old.remove(&input) {
                 Some(link) if link.flow_id == flow_id => link,
                 _ => {
-                    let link = Link { flow_id, state: State::Opening, error: String::new(), open: false };
+                    let link = Link {
+                        flow_id,
+                        state: State::Opening,
+                        error: String::new(),
+                        open: false,
+                        next_attempt: Instant::now(),
+                    };
                     self.messages.push(status(&input, &link));
                     link
                 }
@@ -169,41 +343,18 @@ impl<F: MediaFunction> Manager<F> {
         }
     }
 
-    /// Tries once to open the flows that are not open yet.
-    pub fn open_inputs(&mut self) {
-        let Some(active) = &mut self.active else { return };
-        for (input, link) in active.links.iter_mut().filter(|(_, link)| !link.open) {
-            let (state, error) = match active.running.connect(input, &link.flow_id) {
-                Ok(()) => {
-                    // The loop reports when it uses the flow.
-                    link.open = true;
-                    continue;
-                }
-                Err(error @ ix_core::Error::Format(_)) => (State::NotAccepted, error.to_string()),
-                Err(error) => (State::Opening, error.to_string()),
-            };
-            if (link.state, &link.error) != (state, &error) {
-                tracing::info!("cannot open the flow {} for the input {input}: {error}", link.flow_id);
-                link.state = state;
-                link.error = error;
-                self.messages.push(status(input, link));
-            }
-        }
-    }
-
     pub fn handle(&mut self, event: Event) {
         let Some(active) = &mut self.active else { return };
         let (input, flow_id, state) = match &event {
             Event::Connected { input, flow_id } => (input, flow_id, State::Connected),
             Event::Closed { input, flow_id } => (input, flow_id, State::Opening),
             Event::Disconnected { .. } => {
-                active.running.collect();
+                self.has_old_flows = true;
                 return;
             }
             Event::Failed { .. } => return,
         };
-        // Releases the previous flow of the input.
-        active.running.collect();
+        self.has_old_flows = true;
         // An event can be older than the last change of the connection.
         let Some(link) = active.links.get_mut(input).filter(|link| link.open && link.flow_id == *flow_id) else {
             return;
@@ -213,6 +364,7 @@ impl<F: MediaFunction> Manager<F> {
             _ => tracing::info!("the flow {flow_id} of the input {input} is closed"),
         }
         link.open = state == State::Connected;
+        link.next_attempt = Instant::now();
         link.state = state;
         link.error.clear();
         self.messages.push(status(input, link));
@@ -221,6 +373,7 @@ impl<F: MediaFunction> Manager<F> {
     /// Reports the state of all inputs to a new connection.
     pub fn report_inputs(&mut self) {
         self.messages.clear();
+        self.applied = None;
         if let Some(active) = &self.active {
             self.messages.extend(active.links.iter().map(|(input, link)| status(input, link)));
         }
@@ -228,6 +381,7 @@ impl<F: MediaFunction> Manager<F> {
 
     pub fn stop(&mut self) {
         let Some(active) = self.active.take() else { return };
+        self.applied = None;
         let name = active.name;
         match active.running.stop() {
             Ok(loops) => {
@@ -257,6 +411,10 @@ fn status(input: &str, link: &Link) -> FunctionMessage {
     }
 }
 
+fn table_status(version: u64, state: table_status::State, error: String) -> FunctionMessage {
+    FunctionMessage { message: Some(Outgoing::Tables(TableStatus { version, state: state.into(), error })) }
+}
+
 fn check_inputs<Params: Clone + Send + 'static>(
     running: &Running<Params>,
     connections: &[Connection],
@@ -281,6 +439,10 @@ fn check<F: MediaFunction>(revision: u64, mut instance: Instance) -> Result<Desi
     check_unique("outputs", "flow_id", &flow_ids)?;
     let inputs: Vec<&str> = instance.connections.iter().map(|connection| connection.input.as_str()).collect();
     check_unique("connections", "input", &inputs)?;
+
+    if let Some(asset) = instance.assets.first() {
+        return Err(InvalidField::new("assets[0].slot", format!("the function has no asset slot {}", asset.slot)));
+    }
 
     // The order has no meaning, so another order must not create a new instance.
     instance.outputs.sort_by(|a, b| a.output.cmp(&b.output));
@@ -346,6 +508,7 @@ mod tests {
                     time: 0,
                     params: Some(Any::from_msg(&proto::Params::default()).unwrap()),
                 }],
+                assets: Vec::new(),
             };
             check::<Invert>(1, instance).map(|desired| desired.outputs).unwrap()
         };

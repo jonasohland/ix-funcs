@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio and data. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio, data and assets. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -23,6 +23,8 @@ Structs that Rust and C++ share are defined as protobuf messages. A generator re
 |---|---|---|
 | Config | Fixed when the instance is created | Yes |
 | Params | Set by the control plane | Yes |
+| Rows of tables | Set by the control plane, one struct for each row | Yes |
+| Descriptions of assets | Set by the control plane | Yes |
 | Values | Calculated by `prepare` for each tick | No |
 | Status | Written by the processor, for example audio levels | Yes |
 
@@ -169,6 +171,15 @@ typedef struct ix_tick
     uint64_t time; /* TAI, nanoseconds */
 } ix_tick;
 
+/* The rows of a table are an array of the C struct of its message. */
+typedef struct ix_table
+{
+    void const* rows;
+    uint32_t row_count;
+    uint32_t const* changed; /* indexes, can have duplicates. Null if all rows can have changed */
+    uint32_t changed_count;
+} ix_table;
+
 typedef struct ix_completion
 {
     uint32_t finished; /* incremented for each signal */
@@ -312,6 +323,28 @@ typedef struct ix_slot
     uint32_t location;
 } ix_slot;
 
+typedef struct ix_table_slot
+{
+    char const* name;
+    size_t row_size;
+} ix_table_slot;
+
+typedef struct ix_asset_slot
+{
+    char const* name;
+    uint32_t location;
+    size_t info_size;
+    size_t object_size; /* 0 if the asset is raw data */
+} ix_asset_slot;
+
+typedef struct ix_asset
+{
+    void const* info;
+    void const* data; /* null if the slot is empty */
+    size_t size;
+    uint64_t version; /* changes with each asset in the slot */
+} ix_asset;
+
 typedef struct ix_process_info
 {
     ix_tick tick;
@@ -319,6 +352,9 @@ typedef struct ix_process_info
     void const* values;
     ix_input const* inputs;
     ix_output* outputs;
+    ix_table const* tables;
+    uint64_t tables_version; /* of the last update */
+    ix_asset const* assets;
     ix_stream* stream; /* null if the processor has no GPU slot */
 } ix_process_info;
 
@@ -329,6 +365,10 @@ typedef struct ix_processor_type
     size_t input_count;
     ix_slot const* outputs;
     size_t output_count;
+    ix_table_slot const* tables;
+    size_t table_count;
+    ix_asset_slot const* assets;
+    size_t asset_count;
     size_t config_size;
     size_t params_size;
     size_t values_size;
@@ -380,7 +420,9 @@ Each processor exports one symbol, for example `ix_processor_type const* ix_vide
 
 `create` runs on another thread than `process`. Calls for one processor never overlap. The code that adapts a C++ class to this API sets the CUDA device of the thread before each call.
 
-At startup, the core compares `config_size`, `params_size`, `values_size` and `status_size` with its own structs, and the slots with the declaration of the loop. The inputs and outputs in `ix_process_info` have the order of the slots.
+At startup, the core compares `config_size`, `params_size`, `values_size` and `status_size` with its own structs, and the slots with the declaration of the loop. The inputs, outputs, tables and assets in `ix_process_info` have the order of the slots. The sizes of the rows, descriptions and objects are compared in the same way.
+
+The rows of tables are always in host memory. If a GPU step needs them, the processor copies the changed rows to its own memory. If a processor needs an asset in another form, such as a texture, it allocates the memory for it in `create`, and adds the copy to the stream when `version` has changed.
 
 A processor in C++ is a class. It uses only C++ types and the generated structs:
 
@@ -407,6 +449,17 @@ void VideoInvert::process(ix::Tick const&, Params const& params, Values const&, 
 }
 ```
 
+A processor with tables also declares them. `process` then has the argument `ix::Tables` after the values:
+
+```cpp
+static constexpr ix::TableSlot tables[] = {ix::tableSlot<ix_mixer_channel>("channels")};
+
+auto const channels = tables.get<ix_mixer_channel>(0);
+channels.forEachChanged([&](std::uint32_t index, ix_mixer_channel const& channel) { ... });
+```
+
+`channels.rows` has all rows. `forEachChanged` calls the function for all rows if all of them can have changed.
+
 The concept `ix::Processor` checks the members of the class at compile time. `video<ix::Gpu>` checks in debug builds that the slot is declared with this location. The class can be tested without Rust and without the C functions.
 
 The file in `capi` creates the C functions from the class:
@@ -431,6 +484,8 @@ The functions call `ix::Stream` and the memory functions in `ix/gpu.hpp`.
 ## Memory and lifetime
 
 - `params`, `values` and all structs in `ix_process_info` are valid until `process` returns. A GPU step that needs them later passes them by value to the kernel or copies them.
+- This also applies to the rows of tables, and to the descriptions of assets.
+- The data of an asset is valid until the completion of the tick. The loop switches to another asset only between two ticks.
 - The media memory of the inputs and outputs is valid until the completion of the tick. The core keeps the grains and buffers in one object per tick, which it releases only after the completion. The compiler cannot check this, so it is implemented in one place.
 - `ix_completion` and the counter in `wake` stay valid until the stream is destroyed.
 - Input memory is `const`. The mapping used by the GPU is writable, so nothing else prevents a processor from writing to it.

@@ -36,6 +36,22 @@
             "configurePreset": "release"
         }
     ],
+    "testPresets": [
+        {
+            "name": "debug",
+            "configurePreset": "debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "release",
+            "configurePreset": "release",
+            "output": {
+                "outputOnFailure": true
+            }
+        }
+    ],
     "workflowPresets": [
         {
             "name": "debug",
@@ -46,6 +62,10 @@
                 },
                 {
                     "type": "build",
+                    "name": "debug"
+                },
+                {
+                    "type": "test",
                     "name": "debug"
                 }
             ]
@@ -59,6 +79,10 @@
                 },
                 {
                     "type": "build",
+                    "name": "release"
+                },
+                {
+                    "type": "test",
                     "name": "release"
                 }
             ]

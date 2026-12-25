@@ -24,4 +24,8 @@ add_library(ix_test STATIC test/log.cpp)
 target_link_libraries(ix_test PRIVATE ix_log)
 target_compile_definitions(ix_test PRIVATE IX_LOG_TARGET="ix_native::test")
 
+add_executable(ix_test_tables_capi test/tables.cpp)
+target_link_libraries(ix_test_tables_capi PRIVATE ix_capi)
+add_test(NAME tables COMMAND ix_test_tables_capi)
+
 install(TARGETS ix_log ix_gpu ix_av ix_capi ix_test ARCHIVE DESTINATION lib)

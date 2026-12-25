@@ -4,19 +4,35 @@ mod client;
 mod instance;
 mod settings;
 
-use std::{process::ExitCode, time::Duration};
+use std::{
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
-use ix_control::v1::{Failure, FunctionMessage, function_message::Message};
+use ix_control::v1::{Failure, FunctionMessage, TableUpdate, WatchRequest, function_message::Message};
 use ix_core::{Event, MediaFunction, mxl::Instance as Mxl};
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{Interval, MissedTickBehavior},
+};
 
-use client::Incoming;
-use instance::Manager;
+use client::{Incoming, Watch};
+use instance::{Manager, Opened};
 
 pub use settings::Settings;
 
 /// The time to send the last message before the process ends.
 const LAST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The number of table updates that are applied before other events are handled.
+const MAX_UPDATES: usize = 16;
+/// The shortest time between two reports of applied table updates.
+const TABLE_STATUS_PERIOD: Duration = Duration::from_millis(100);
+/// The time to finish the opening of a flow before the process ends.
+const FLOW_JOB_TIMEOUT: Duration = Duration::from_secs(1);
+/// The time between two attempts to release old copies of tables.
+const COLLECT_PERIOD: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -35,11 +51,11 @@ pub enum Error {
 pub fn run<F: MediaFunction>() -> ExitCode {
     let _logging = ix_logging::init();
     let result = Settings::from_env().and_then(|settings| {
-        // One thread for the manager and one for DNS lookups, which can block for a long time. The
-        // threads end when they are not used.
+        // One thread for the manager, one for opening flows, and one for DNS lookups. The last two can
+        // block for a long time. The threads end when they are not used.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .max_blocking_threads(2)
+            .max_blocking_threads(3)
             .build()
             .map_err(Error::Runtime)?;
         let result = runtime.block_on(async {
@@ -78,8 +94,16 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
     let (event_sender, mut events) = mpsc::channel(64);
     let mut manager = Manager::<F>::new(mxl, settings.gpu, event_sender);
     let (incoming_sender, mut incoming) = mpsc::channel(16);
-    let client = tokio::spawn(client::run(endpoint, settings, F::NAME, F::VERSION, incoming_sender));
+    let identity = settings.identity.clone();
+    let connection = tokio::spawn(client::run(endpoint, settings, F::NAME, F::VERSION, incoming_sender));
     let mut outgoing = None;
+    let mut client = None;
+    // The number of the instance, and its table updates.
+    let mut watch: Option<(u64, Watch)> = None;
+    // These timers continue during other events, so that frequent events do not delay them.
+    let mut table_status = interval(TABLE_STATUS_PERIOD);
+    let mut collect = interval(COLLECT_PERIOD);
+    let mut flow_job: Option<JoinHandle<Option<Opened>>> = None;
     tokio::pin!(stop);
 
     let result = loop {
@@ -97,14 +121,19 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                 let mut next = Some(message);
                 while let Some(message) = next {
                     match message {
-                        Incoming::Attached(sender) => {
+                        Incoming::Attached(sender, new) => {
                             outgoing = Some(sender);
+                            client = Some(new);
+                            watch = None;
                             manager.report_inputs();
                             // A state from the connection before this one is outdated.
                             state = None;
                         }
                         Incoming::State(new) => state = Some(new),
-                        Incoming::Detached => outgoing = None,
+                        Incoming::Detached => {
+                            outgoing = None;
+                            client = None;
+                        }
                     }
                     next = incoming.try_recv().ok();
                 }
@@ -112,9 +141,36 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                     manager = blocking(manager, move |manager| manager.apply(state)).await;
                 }
             }
-            () = tokio::time::sleep(instance::RETRY), if manager.is_opening() => {
-                manager = blocking(manager, Manager::open_inputs).await;
+            result = finished(&mut flow_job) => {
+                flow_job = None;
+                if let Some(opened) = result {
+                    manager.handle_opened(opened);
+                }
             }
+            () = reached(manager.next_job_time()), if flow_job.is_none() => {
+                let job = manager.next_job();
+                flow_job = Some(tokio::task::spawn_blocking(move || job.run()));
+            }
+            _ = table_status.tick(), if manager.has_table_status() => manager.report_tables(),
+            _ = collect.tick(), if manager.has_old_tables() => manager.collect_tables(),
+            Some(updates) = next_updates(&mut watch) => {
+                manager =
+                    blocking(manager, move |manager| updates.iter().for_each(|update| manager.update_tables(update)))
+                        .await;
+            }
+        }
+        // A new instance needs a new call, because it can have other tables.
+        match (&client, manager.table_user()) {
+            (Some(client), Some(user)) => {
+                if let Some((_, watch)) = watch.as_ref().filter(|(number, _)| *number == user.number) {
+                    watch.set_revision(user.revision);
+                } else {
+                    let request =
+                        WatchRequest { identity: identity.clone(), instance: user.name, revision: user.revision };
+                    watch = Some((user.number, Watch::start(client.clone(), request)));
+                }
+            }
+            _ => watch = None,
         }
         for message in manager.take_messages() {
             // Without a connection, messages are not needed. The next one starts with a new report.
@@ -132,9 +188,43 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
             tracing::warn!("the control plane has not ended the connection after the last message");
         }
     }
-    client.abort();
+    drop(watch);
+    connection.abort();
     blocking(manager, Manager::stop).await;
+    // The process must not end while CUDA registers memory, but a flow must not stop it from ending.
+    if flow_job.is_some() && tokio::time::timeout(FLOW_JOB_TIMEOUT, finished(&mut flow_job)).await.is_err() {
+        tracing::warn!("the process ends while a flow is being opened");
+    }
     result
+}
+
+fn interval(period: Duration) -> Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    interval
+}
+
+async fn finished(job: &mut Option<JoinHandle<Option<Opened>>>) -> Option<Opened> {
+    let Some(job) = job else { return std::future::pending().await };
+    match job.await {
+        Ok(opened) => opened,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+async fn reached(time: Option<Instant>) {
+    match time {
+        Some(time) => tokio::time::sleep_until(time.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Waits for at least one update.
+async fn next_updates(watch: &mut Option<(u64, Watch)>) -> Option<Vec<TableUpdate>> {
+    let Some((_, watch)) = watch else { return std::future::pending().await };
+    let mut updates = vec![watch.updates.recv().await?];
+    updates.extend(std::iter::from_fn(|| watch.updates.try_recv().ok()).take(MAX_UPDATES - 1));
+    Some(updates)
 }
 
 /// Returns when the control plane has ended the connection, because it has then read the message.
@@ -152,7 +242,7 @@ async fn report_failure(
     while !matches!(incoming.recv().await, None | Some(Incoming::Detached)) {}
 }
 
-/// Opening flows and creating instances takes too long for the thread of the runtime.
+/// Creating instances takes too long for the thread of the runtime.
 async fn blocking<F: MediaFunction>(
     mut manager: Manager<F>,
     work: impl FnOnce(&mut Manager<F>) + Send + 'static,

@@ -50,7 +50,7 @@ The topology is static. Processing steps, output formats and buffers are fixed w
 
 These things change at runtime:
 
-- Parameters.
+- Parameters, the rows of tables, and assets. See "Data from the control plane".
 - The flow connected to an input, if the input accepts the format of the new flow. Each input declares its accepted formats and a maximum size, and its buffers are allocated for that maximum. A mixer accepts one format, a multiviewer accepts many.
 
 Processing steps are C++ libraries in `native/av` that several processors can use. A step gets input buffers, output buffers and parameters. It does not know about MXL, gRPC or what triggers it, so it can be tested offline.
@@ -120,6 +120,7 @@ message Instance {
   google.protobuf.Any config = 3;
   repeated Connection connections = 4;
   repeated ScheduledParams schedule = 5;
+  repeated Asset assets = 6;
 }
 ```
 
@@ -144,7 +145,7 @@ The process starts empty. It connects and sends a registration with its identity
 
 ### Desired state
 
-The control plane always sends the complete desired state and never a partial change. The function compares it with what is running and applies the difference:
+The control plane always sends the complete `DesiredState` and never a partial change of it. The rows of tables are not part of it, see "Tables". The function compares it with what is running and applies the difference:
 
 | Difference | Action |
 |---|---|
@@ -153,10 +154,13 @@ The control plane always sends the complete desired state and never a partial ch
 | Name, outputs or config | Stop the instance and create a new one in the same process |
 | Connections | Open the new flows and switch the inputs |
 | Schedule | Pass the new schedule to the loops |
+| Assets | Fetch the new data and switch the slots |
 
 There are no separate calls to create, connect or change something. A function that connects again gets the same message as a new one, and a message that is sent twice has no effect.
 
 The schedule has complete parameter sets with their TAI times, see `core.md`. Quick changes, such as a moving fader, are also sent as complete states. If several states are waiting, the function applies only the newest one.
+
+A state has at most 1 MiB, because the function cannot receive a message above 4 MiB.
 
 The function answers each revision that it processes with a result:
 
@@ -166,19 +170,78 @@ The function answers each revision that it processes with a result:
 | Rejected | The state is invalid, and nothing has changed. The error has the path of the wrong field, for example `schedule[1].params.tiles[2].area.width` |
 | Failed | The state is valid, but the instance could not be created. The process is empty |
 
+The control plane stores the last applied state. If a state is rejected or has failed, it goes back to the last applied one. Otherwise, the function would get the wrong state again after a restart and have no instance.
+
 Limits of single fields are checked during the conversion to C structs. `MediaFunction::check` checks rules that depend on several fields of the config, before the current instance is stopped. `MediaFunction::check_params` does the same for each parameter set in the schedule, and also gets the config.
 
-The names of the inputs and outputs are only known when an instance exists. If they are wrong in a state that creates a new instance, the result is therefore "failed".
+The names of the inputs, outputs and asset slots are only known when an instance exists. This also applies to the types and maximum sizes of the assets. If they are wrong in a state that creates a new instance, the result is therefore "failed".
 
-Opening a flow is not part of the result, because the flow may not exist yet. The function reports the state of each input when it changes: opening, connected, or not accepted because of the format. It tries to open a flow every 100 ms until it succeeds. An input keeps its current flow until the new one is open.
+Opening a flow is not part of the result, because the flow may not exist yet. The function reports the state of each input when it changes: opening, connected, or not accepted because of the format. It tries to open a flow every 100 ms until it succeeds. This does not delay other changes. An input keeps its current flow until the new one is open.
+
+A new instance has no output until its data is complete: the first snapshot of its tables is applied, and all assets that the function declares as required are active. Wrong output, such as a mixer with default gains or a picture without its color conversion, is worse than no output. An optional asset, such as a logo, does not delay the start. A later error does not stop the output, because the old data stays active.
+
+A config change interrupts the output. To avoid this, the control plane starts a second process with other output flows, waits until it is ready, and then connects the readers to the new flows.
+
+### Data from the control plane
+
+There are three paths for data that changes at runtime. Assets are agreed, but not implemented yet. Until then, a function rejects each state with an asset.
+
+| Path | Content | Update | Takes effect |
+|---|---|---|---|
+| Parameters | Small, for example the layout of a multiviewer | Complete sets in the desired state | At a TAI time |
+| Tables | Many small values, for example the channels of an audio mixer or the crosspoints of an intercom | Changed rows | In the next tick. A TAI time is reserved |
+| Assets | Large blocks, for example LUTs, images, fonts, HTML graphics, cue sheets and long strings | Complete block | When it is loaded |
+
+The paths have no common order. The control plane first loads new assets or rows, then changes what refers to them, and removes old assets last. Parameters and rows describe a state and not a command, because the function can skip states. The rules are in `control.proto`.
+
+Images that change continuously are MXL flows. A string that determines formats, inputs or outputs is part of the config, because tables and assets are not available in `setup`.
+
+### Tables
+
+A table is an array of rows with a fixed maximum size. A row is a small message with a C struct. The function declares its tables, and the control plane sends their rows with the call `Watch`:
+
+1. The function calls `Watch` when it has created an instance with tables, and again after each interruption. The call has the last applied revision.
+2. The control plane sends a snapshot of all tables. Rows that are not in it have their defaults.
+3. It then sends an update for each change, with the changed rows only.
+
+A row is always complete and has absolute values, so a row that is sent twice has no effect. If the function reads slowly, the control plane can combine several updates and send only the newest value of each row. gRPC keeps the order of the updates and does not lose any within a stream. The snapshot restores the complete state after an interruption, so there is no other synchronization.
+
+A long fade is not sent as many updates. The row has the target and the duration, and the processor calculates the ramp. After a snapshot, a processor must compare the target, so that it does not start the ramp again.
+
+All rows of an update take effect in the same tick of a loop. To recall a stored mixer state, the control plane sends one update with many rows.
+
+The function checks the complete update first. If a row is invalid, it applies no row of this update and reports the path of the wrong field. The control plane must then send all rows of the update again, with valid values. After an invalid snapshot, the function ignores all updates until the next snapshot. Otherwise, it would apply changes to outdated rows and report them as applied. The function reports the newest applied version at most 10 times per second. A version is applied when its rows were passed to the loops, also if a loop has no input and therefore no ticks.
+
+The next tick is a different media time in each function, because their inputs have different delays. `TableUpdate` therefore has a field for a TAI time, which is needed for audio that follows a video cut. Only 0, the next tick, is implemented. The function rejects other values, so that it does not apply rows too early.
+
+`Watch` uses the connection of `Attach`, because its messages are small.
+
+### Assets
+
+The desired state has the SHA-256, the size and a small typed description of the data for each slot. The function compares the hashes with what it has, and gets the missing data with the call `Fetch`. A state with new parameters therefore does not cause a transfer. The function fetches again after a restart of the process, or if a new instance is created.
+
+The loading of an asset is not part of the result of a revision. The function reports the state of each asset when it changes: loading, active, failed or rejected. A slot keeps its previous asset until the new one is active.
+
+- A failed transfer or a wrong hash is "failed". The function tries again, first after 100 ms and then with longer delays up to 5 seconds.
+- Data that the function cannot use is "rejected". The function does not try again, because the result would be the same.
+
+The function can load one asset at a time at first, but a failed asset must not delay the others. If the desired state gets another asset for the slot during a transfer, the function finishes the transfer and activates the asset, and then fetches the newest one. Otherwise, frequent changes could prevent any asset from becoming active. The control plane therefore completes a transfer that has started. It does not keep other replaced data. If the function requests it, the call fails, and the function continues with the newest state. If the slot is no longer in the desired state, the function cancels the transfer.
+
+`Fetch` has its own connection to the control plane, so that a large transfer does not delay parameters and table rows.
+
+The function defines the format of the data. Large arrays, such as LUTs and images, are raw data in the memory layout that the processor uses. The control plane converts image and LUT files to it. Structured data, such as a cue sheet, is an encoded message. Several files, such as fonts or an HTML graphic, are one asset with the message `Bundle`. Texts in a graphic that change are parameters or a separate asset, so that the bundle is not sent again.
+
+A change at an exact time needs two slots and a parameter that selects one of them. The control plane schedules the parameter when both assets are active.
 
 ### Messages from the function
 
-The function sends the registration, the results and the states of the inputs on the same stream. After a new connection, it sends the states of all inputs again. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
+The function sends the registration, the results, and the states of the inputs, tables and assets on the stream of `Attach`. After a new connection, it sends the states of all inputs and assets again. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
 
 ### Lost connection
 
-If the control plane cannot be reached, a running instance continues with its last state, including the scheduled changes. The function tries to connect again. A process that has restarted in this time stays empty until the control plane is back, because a media function does not store its state.
+After a restart, the control plane sends nothing until it has loaded its complete state, because an empty state stops the function.
+
+If the control plane cannot be reached, a running instance continues with its last state, including the scheduled changes, the rows of its tables and its assets. The function tries to connect again. A process that has restarted in this time stays empty until the control plane is back, because a media function does not store its state.
 
 ### Access
 
@@ -188,7 +251,7 @@ The first version can work without TLS in tests. TLS is added before a control p
 
 ### Tests
 
-`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function and writes the answers to the log. The states are JSON, so it can also be used on a development machine.
+`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function and writes the answers to the log. It sends an empty snapshot for tables, so all rows have their defaults. The states are JSON, so it can also be used on a development machine.
 
 `ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 
@@ -252,7 +315,7 @@ Cargo does not start CMake. In the Nix shell, the C++ code is built first, and a
 | `cmake --workflow --preset debug` | `cargo build` | `build/debug` |
 | `cmake --workflow --preset release` | `cargo build --release` | `build/release` |
 
-The `build.rs` of `ix-processor` selects the directory from the Cargo profile and passes it on to the functions. If the libraries are missing, `cargo build` fails, but `cargo check` and `cargo clippy` only print a warning. Crates that do not use the `gpu` feature can be built and tested alone with `-p`. If a library is older than the C++ code, Cargo does not notice it.
+The workflow presets of CMake also run the C++ tests, which need no GPU. The `build.rs` of `ix-processor` selects the directory from the Cargo profile and passes it on to the functions. If the libraries are missing, `cargo build` fails, but `cargo check` and `cargo clippy` only print a warning. Crates that do not use the `gpu` feature can be built and tested alone with `-p`. If a library is older than the C++ code, Cargo does not notice it.
 
 `IX_NATIVE_DIR` replaces the directory. The Nix build uses it, because it builds the C++ code as a separate package. The shell has the `ix-codegen` command from the Nix package, so the shell must be started again after a change to the generator.
 
@@ -283,5 +346,9 @@ Median times for one 1080p v210 grain, including a small test kernel. A frame la
 ## Open points
 
 - Where images are stored.
+- The rules for table updates with a TAI time, for example if a row with a scheduled change is changed by hand.
+- A manifest for each function in a separate file, with its inputs, outputs, tables, asset slots, types and limits. Until then, the control plane can only take them from the code. With it, the function can check names before it stops the current instance.
+- Reports of scheduled parameter sets that were used, stalled inputs, and audio levels.
+- If large bundles, such as HTML graphics with video, need a cache on disk.
 - If metrics use the control stream or are sent to a metrics server.
 - The subdirectories of `native/av`.

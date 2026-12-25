@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert` uses it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, tables, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert` uses it.
 
-These parts do not exist yet: `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected input, a closed input and a failed loop.
+These parts do not exist yet: assets, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected input, a closed input and a failed loop.
 
 ## Model
 
@@ -38,7 +38,8 @@ pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
     setup.timeline(format.rate, Loop {
         inputs: vec![a, b],
         outputs: vec![program],
-        prepare: move |tick: Tick, params: &Params, inputs: &mut Inputs| {
+        tables: vec![],
+        prepare: move |tick: Tick, params: &Params, tables: &Tables, inputs: &mut Inputs| {
             let amount = amount_of_b(tick, params);
             if amount == 1.0 { inputs.skip(a); }
             if amount == 0.0 { inputs.skip(b); }
@@ -59,9 +60,14 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 |---|---|
 | `inputs()` | Returns the names of the inputs |
 | `connect(input, flow_id)` | Opens a flow, checks its format and passes it to the loop. It blocks |
+| `request(input, flow_id)`, `pass(input, flow)` | The two parts of `connect`. The first one returns an object that opens the flow on another thread. The second one passes the open flow to the loop and does not block |
 | `disconnect(input)` | Removes the flow from the input. The loop reports when it does not use the flow anymore |
-| `collect()` | Releases flows that the loops do not use anymore |
+| `old_flows()` | Returns the flows that the loops do not use anymore. Releasing them can block |
 | `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |
+| `has_tables()` | Returns whether the function has tables |
+| `update_tables(update)` | Checks the rows of an update and passes them to the loops |
+| `load(slot, asset)` | Returns a loader, which gets the data of an asset in chunks and then passes it to the loop |
+| `unload(slot)` | Removes the asset from the slot |
 | `stop()` | Ends the loops after their current tick |
 
 The loops report events by calling a function that is passed to `start`. It must not block.
@@ -98,6 +104,7 @@ If a grain is lost, a `follow` loop commits an invalid grain. A `timeline` loop 
 ### Parameters and values
 
 - Parameters are what the control plane has set, for example the layout of a multiviewer. They are part of the desired state.
+- Rows of tables and assets are also set by the control plane, but without a time. See "Tables" and "Assets".
 - Values are what `prepare` has calculated for this tick, for example the mix amount or the current area of a tile that moves. The control plane does not know them.
 
 The management layer passes a schedule to the core: a list of complete parameter sets, ordered by TAI time. The first entry is the set that is active now. The entries after it are changes in the future. In each tick, a loop uses the last entry whose time is not after the time of the tick. A new schedule replaces the old one from its first time on.
@@ -107,6 +114,51 @@ A loop can process grains that are older than the current time, because of the l
 The control plane sends the complete schedule after each change. Example: a cut is scheduled in one second, and the operator then moves a fader. Both the active set and the scheduled set must get the new fader value, or the scheduled set would reset the fader when it takes effect. The control plane has the list of changes and calculates all sets from it. The function does not merge changes.
 
 The management layer exchanges the pointer to the schedule atomically, and each loop takes the newest one at the start of a tick. No side waits for the other. A loop does not free an old schedule. It passes it back to the management layer, because freeing memory can take time.
+
+### Tables
+
+```rust
+let channels = setup.table::<proto::Channel>("channels", config.channel_count)?;
+```
+
+`table` returns a `Table` with the type of the C struct. A loop lists its `id()` in `tables`, and `prepare` and a processor in Rust read the rows with `tables.rows(channels)`. The arguments are the name and the number of rows. The type is a message with the option `(ix.native)`. Each of its fields needs a default, because a row has its defaults until the control plane sends it. `Setup` checks this by converting an empty message.
+
+A loop lists the tables that it uses. Several loops can use the same table, and each loop has its own copy of the rows, which is allocated when the instance is created. `prepare` and the processor get the rows as an array of C structs. They also get the version of the last update, and the indexes of the rows that have changed since the previous tick. All rows of a table count as changed after a snapshot and in the first tick. The same applies if one tick has more than 4096 changes or more changes than the table has rows. A processor can use them to calculate only the changed filters. It also calculates the ramps between old and new gains.
+
+A loop with tables has no ticks until the first snapshot. The management layer wakes it after each snapshot. The defaults are only used for rows that a snapshot does not have.
+
+The management layer converts and checks the rows, and has its own copy of all tables. It passes them to each loop in one of two ways:
+
+- An update with up to 256 rows for the loop goes into a queue with room for 64 updates. The loop copies the rows at the start of a tick and passes the update back, so that the management layer frees it.
+- A complete copy of the tables replaces everything that was sent before. It is used for a snapshot, for a larger update, and if the queue is full, for example because the loop has no input. It is passed on like a schedule, with a list of the changed rows. The management layer frees the old copy within about a second after the loop has replaced it.
+
+A loop without an input does not take its copy. For the next update, the management layer takes the copy back, changes its rows and passes it on again, so that it does not copy all tables each time. If a copy is replaced before the loop has taken it, the loop does not know all changes, and all rows count as changed.
+
+The loop takes a new copy first and then reads the queue. The management layer numbers all updates of an instance. The loop drops updates that are not newer than its rows. If a number is missing before an update, a newer copy exists, and the loop takes it before it continues. No side waits for the other, and the loop does not allocate or free memory.
+
+### Assets
+
+There are two kinds of asset slots:
+
+```rust
+let lut = setup.asset::<proto::Lut>("lut", Location::Gpu, MAX_LUT_SIZE, Need::Required)?;
+let cues = setup.asset_object("cues", MAX_CUES_SIZE, Need::Optional, CueSheet::load)?;
+```
+
+| Kind | Content | Memory |
+|---|---|---|
+| Raw | The bytes from the control plane, on the host or the GPU, and the C struct of their description | Two buffers of the maximum size, allocated when the instance is created |
+| Object | A Rust value that a function of the media function creates from the bytes | Allocated for each asset |
+
+Each slot belongs to one loop. A loop has no ticks until its required slots have an asset. An optional slot can be empty, so `prepare` and the processor must handle this.
+
+Object slots and raw slots on the host are implemented first. Slots on the GPU are only needed for large images, because a processor can copy a LUT to the GPU itself.
+
+The loader of a raw slot copies each chunk into the buffer that the loop does not use. For a GPU slot, it uses its own CUDA stream. One buffer is in use while the other one is loaded, so no GPU memory is allocated or freed while the loops run. These calls can delay the work of other streams. An image slot for 2160p v210a needs about 60 MB.
+
+The function for an object slot runs in a blocking task of the management layer, so it can take a long time and allocate memory. It checks the data, and its error has the path of the wrong field. `prepare` can use each type of object. A processor in C++ only gets objects that are generated C structs.
+
+The loader calculates the hash while it gets the data. If the hash is correct, it passes the asset to the loop in the same way as a new connection. The loop switches to it when no tick is in progress, also if its input is not connected. It passes the old buffer or object back to the management layer. An asset is active when the loop has switched to it.
 
 ## Time
 
@@ -263,7 +315,17 @@ This has these consequences:
 
 - A function needs write permission for the domain, also if it only reads flows. This is accepted until MXL has GPU-native exchange.
 - The names of the grain files and the payload offset of 8192 bytes are internal details of MXL. The code for them is in the same file as the code for the notification counter.
-- Registering a 1080p flow with 10 grains takes 60 to 100 ms. The management layer does this when it opens a flow, before the loop uses it.
+- Registering a 1080p flow with 10 grains takes 3.5 ms on the RTX 4000 Ada and 8.6 ms on the RTX A5000. An earlier measurement had 60 to 100 ms. The management layer does this when it opens a flow, before the loop uses it.
+- The CUDA calls of a running loop in the same process wait for a registration, and also when it is removed. There is a pause of 1 ms after each grain, so that a tick does not wait for several of them. Opening a flow takes 14 and 23 ms with these pauses.
+
+Longest processing time of a 1080p tick while another flow is opened and released all the time:
+
+| | RTX 4000 Ada | RTX A5000 |
+|---|---|---|
+| No other flow | 1.2 ms | 1.9 ms |
+| Without pauses | 7.5 ms | 9.9 ms |
+| Pauses of 1 ms | 1.6 ms | 2.8 ms |
+| Pauses of 2 ms | 1.1 ms | 2.5 ms |
 
 Measured in unprivileged pods, median for one 1080p grain:
 
@@ -474,7 +536,9 @@ An input is always in one of these states:
 | Connected | The source delivers grains |
 | Stalled | The flow is open, but no new grain has been written for some time |
 
-Opening a flow includes checking its format, mapping its grains and registering them with CUDA. This takes too long for a loop, so the management layer does it in a blocking task. If the format is not accepted, the management layer reports an error for the revision and the input keeps its current flow.
+Opening a flow includes checking its format, mapping its grains and registering them with CUDA. This takes too long for a loop, and also for the management layer, because it would delay parameters and table updates. A separate job therefore opens one flow at a time on a thread that only exists while there are jobs. When the flow is open, the management layer passes it to the loop, or releases it if the desired state has changed in the meantime. If the flow does not exist or its format is not accepted, the management layer reports the state of the input, and the input keeps its current flow. The next attempt is 100 ms later, and other flows that wait are opened first.
+
+The jobs also release old flows, because removing a registration can block too. A closed flow must be released before it can be opened again, so there is never more than one job.
 
 The loop switches to the new flow at its next tick. If the new flow has no grain yet, there is a gap, and the input handles it like any other missing grain. Gaps are also accepted when a function starts, stops or crashes. The core does nothing to hide them.
 

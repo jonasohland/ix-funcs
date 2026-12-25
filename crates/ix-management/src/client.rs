@@ -2,15 +2,23 @@
 
 use std::{
     process,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ix_control::v1::{
-    DesiredState, FunctionMessage, Registration, control_client::ControlClient, function_message::Message,
+    DesiredState, FunctionMessage, Registration, TableUpdate, WatchRequest, control_client::ControlClient,
+    function_message::Message,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::transport::Endpoint;
+use tonic::{
+    Status,
+    transport::{Channel, Endpoint},
+};
 
 use crate::{Error, Settings};
 
@@ -22,7 +30,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(10);
 
 pub enum Incoming {
     /// A new connection. The sender is used for all messages after the registration.
-    Attached(mpsc::Sender<FunctionMessage>),
+    /// The client is for other calls on the same connection.
+    Attached(mpsc::Sender<FunctionMessage>, ControlClient<Channel>),
     State(DesiredState),
     /// The connection has ended.
     Detached,
@@ -80,15 +89,97 @@ async fn attach(
     incoming: &mpsc::Sender<Incoming>,
     attached: &mut bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let channel = endpoint.connect().await?;
+    let mut client = ControlClient::new(endpoint.connect().await?);
     let (sender, receiver) = mpsc::channel(256);
     sender.try_send(FunctionMessage { message: Some(Message::Registration(registration.clone())) })?;
-    let mut states = ControlClient::new(channel).attach(ReceiverStream::new(receiver)).await?.into_inner();
+    let mut states = client.attach(ReceiverStream::new(receiver)).await?.into_inner();
     *attached = true;
     tracing::info!("connected to the control plane");
-    incoming.send(Incoming::Attached(sender)).await?;
+    incoming.send(Incoming::Attached(sender, client)).await?;
     while let Some(state) = states.message().await? {
         incoming.send(Incoming::State(state)).await?;
+    }
+    Ok(())
+}
+
+/// Gets the table updates of one instance. Dropping it ends the call.
+pub struct Watch {
+    /// Each update is complete, also if it was sent in several messages.
+    pub updates: mpsc::Receiver<TableUpdate>,
+    revision: Arc<AtomicU64>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Watch {
+    pub fn start(client: ControlClient<Channel>, request: WatchRequest) -> Self {
+        let (sender, updates) = mpsc::channel(16);
+        let revision = Arc::new(AtomicU64::new(request.revision));
+        let task = tokio::spawn(watch(client, request, revision.clone(), sender));
+        Self { updates, revision, task }
+    }
+
+    /// Changes the revision for the next call.
+    pub fn set_revision(&self, revision: u64) {
+        self.revision.store(revision, Ordering::Relaxed);
+    }
+}
+
+/// Calls again each time the stream ends.
+async fn watch(
+    mut client: ControlClient<Channel>,
+    mut request: WatchRequest,
+    revision: Arc<AtomicU64>,
+    updates: mpsc::Sender<TableUpdate>,
+) {
+    let mut delay = FIRST_DELAY;
+    loop {
+        let mut received = false;
+        request.revision = revision.load(Ordering::Relaxed);
+        let result = read_updates(&mut client, &request, &updates, &mut received).await;
+        if received {
+            delay = FIRST_DELAY;
+        }
+        match result {
+            Ok(()) => tracing::debug!("the control plane has ended the table updates"),
+            Err(error) if delay == FIRST_DELAY => tracing::warn!("cannot get the table updates: {error}"),
+            Err(error) => tracing::debug!("cannot get the table updates: {error}"),
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(MAX_DELAY);
+    }
+}
+
+async fn read_updates(
+    client: &mut ControlClient<Channel>,
+    request: &WatchRequest,
+    updates: &mpsc::Sender<TableUpdate>,
+    received: &mut bool,
+) -> Result<(), Status> {
+    let mut stream = client.watch(request.clone()).await?.into_inner();
+    while let Some(mut update) = stream.message().await? {
+        while update.more {
+            let Some(next) = stream.message().await? else {
+                return Err(Status::data_loss("the stream has ended in an update"));
+            };
+            if (next.version, next.time, next.snapshot) != (update.version, update.time, update.snapshot) {
+                return Err(Status::data_loss(format!("the update {} is not complete", update.version)));
+            }
+            update.more = next.more;
+            update.rows.extend(next.rows);
+        }
+        if !*received && !update.snapshot {
+            return Err(Status::data_loss("the first update is not a snapshot"));
+        }
+        *received = true;
+        if updates.send(update).await.is_err() {
+            break;
+        }
     }
     Ok(())
 }

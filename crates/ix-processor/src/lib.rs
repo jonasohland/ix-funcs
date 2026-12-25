@@ -83,6 +83,14 @@ impl Processor {
         unsafe { std::slice::from_raw_parts(self.kind.outputs, self.kind.output_count) }
     }
 
+    pub fn tables(&self) -> &'static [ffi::ix_table_slot] {
+        // The pointer can be null if there are no tables.
+        match self.kind.table_count {
+            0 => &[],
+            count => unsafe { std::slice::from_raw_parts(self.kind.tables, count) },
+        }
+    }
+
     /// # Safety
     /// All pointers in `info` must be valid as described in the C API. The media memory must
     /// stay valid until the work in the stream has finished.

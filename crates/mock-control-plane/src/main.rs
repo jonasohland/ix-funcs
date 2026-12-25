@@ -2,12 +2,19 @@
 //!
 //!     mock-control-plane <address> <identity>=<state>...
 //!
+//! All rows of tables have their defaults.
+//!
 //! A state is JSON text, or `@` and the path of a file with it. SIGTERM ends the program.
 
-use std::{collections::HashMap, error::Error, sync::Arc};
+use std::{
+    collections::HashMap,
+    error::Error,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use ix_control::v1::DesiredState;
-use mock_control_plane::{ControlPlane, Session, state_from_json};
+use ix_control::v1::{DesiredState, TableUpdate};
+use mock_control_plane::{ControlPlane, Session, Watch, state_from_json};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main(flavor = "current_thread")]
@@ -29,7 +36,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut control_plane = ControlPlane::start(address.parse()?).await?;
+    let control_plane = ControlPlane::start(address.parse()?).await?;
     tracing::info!("listening on {}", control_plane.address());
     loop {
         tokio::select! {
@@ -38,7 +45,20 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             session = control_plane.accept() => {
                 tokio::spawn(serve(session, states.clone()));
             }
+            watch = control_plane.accept_watch() => {
+                tokio::spawn(send_defaults(watch));
+            }
         }
+    }
+}
+
+async fn send_defaults(watch: Watch) {
+    tracing::info!("{:?}", watch.request);
+    // Versions must increase, also after a restart of this program.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let snapshot = TableUpdate { version: now.as_nanos() as u64, snapshot: true, ..TableUpdate::default() };
+    if watch.send(snapshot).await.is_ok() {
+        watch.closed().await;
     }
 }
 

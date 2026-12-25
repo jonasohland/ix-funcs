@@ -8,23 +8,27 @@ use std::{
     thread::JoinHandle,
 };
 
+use ix_proto::InvalidField;
+
 use crate::{
-    Error, Result,
+    Error, Result, TableUpdate,
+    exchange::Object,
     follow::Stats,
-    input::Connector,
+    input::{Connector, FlowRequest, OldFlows, OpenFlow},
     mxl::Instance,
     schedule::{Schedule, ScheduleLink},
     setup::LoopParts,
+    tables::{Definition, Master, TableResult, TableSender},
     wait::ThreadCounter,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The loop uses the last connection of this input. `Running::collect` releases the one before.
+    /// The loop uses the last connection of this input. `Running::old_flows` has the one before.
     Connected { input: String, flow_id: String },
     /// The flow has been removed or replaced. `Running::connect` opens it again.
     Closed { input: String, flow_id: String },
-    /// The input has no flow after `Running::disconnect`. `Running::collect` releases the last one.
+    /// The input has no flow after `Running::disconnect`. `Running::old_flows` has the last one.
     Disconnected { input: String },
     /// A loop has ended because of an error, and `Running::stop` returns it.
     Failed { message: String },
@@ -38,6 +42,7 @@ struct RunningLoop<Params> {
     schedule: Arc<ScheduleLink<Params>>,
     /// The last schedule that was sent to the loop.
     current: Schedule<Params>,
+    tables: TableSender,
 }
 
 /// An instance whose loops run. Dropping it stops the loops.
@@ -45,6 +50,7 @@ pub struct Running<Params> {
     mxl: Arc<Instance>,
     /// With the index of the loop.
     connectors: Vec<(Connector, usize)>,
+    tables: Master,
     loops: Vec<RunningLoop<Params>>,
     stop: Arc<AtomicBool>,
 }
@@ -53,13 +59,15 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     pub(crate) fn start(
         mxl: Arc<Instance>,
         connectors: Vec<(Connector, usize)>,
+        tables: Vec<Arc<Definition>>,
         parts: Vec<LoopParts<Params>>,
         schedule: Schedule<Params>,
         events: Events,
     ) -> Result<Self> {
-        let mut running = Self { mxl, connectors, loops: Vec::new(), stop: Arc::default() };
+        let mut running =
+            Self { mxl, connectors, tables: Master::new(tables), loops: Vec::new(), stop: Arc::default() };
         for (position, part) in parts.into_iter().enumerate() {
-            part.schedule.incoming.send(Box::new(schedule.clone()));
+            part.schedule.incoming.send(Object::new(schedule.clone()));
             let mut runner = part.runner;
             let (counter, stop, events) = (part.counter.clone(), running.stop.clone(), events.clone());
             let thread = std::thread::Builder::new()
@@ -77,6 +85,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
                 counter: part.counter,
                 schedule: part.schedule,
                 current: schedule.clone(),
+                tables: part.tables,
             });
         }
         Ok(running)
@@ -97,19 +106,33 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     /// Opens the flow and passes it to the loop. This can take 100 ms, and fails if the flow does
     /// not exist or if the input does not accept its format. The input then keeps its current flow.
     pub fn connect(&self, input: &str, flow_id: &str) -> Result<()> {
-        let (connector, counter) = self.connector(input)?;
-        connector.connect(&self.mxl, flow_id, counter)
+        self.pass(input, self.request(input, flow_id)?.open()?)
     }
 
-    pub fn disconnect(&self, input: &str) -> Result<()> {
+    /// The first part of `connect`, which another thread can do.
+    pub fn request(&self, input: &str, flow_id: &str) -> Result<FlowRequest> {
+        Ok(self.connector(input)?.0.request(&self.mxl, flow_id))
+    }
+
+    /// The second part of `connect`. It does not block. The flow must come from a request for the same
+    /// input.
+    pub fn pass(&self, input: &str, flow: OpenFlow) -> Result<()> {
         let (connector, counter) = self.connector(input)?;
-        connector.disconnect(counter);
+        connector.send(Some(flow), counter);
         Ok(())
     }
 
-    /// Releases the flows that the loops do not use anymore.
-    pub fn collect(&self) {
-        self.connectors.iter().for_each(|(connector, _)| connector.collect());
+    /// Does not block.
+    pub fn disconnect(&self, input: &str) -> Result<()> {
+        let (connector, counter) = self.connector(input)?;
+        connector.send(None, counter);
+        Ok(())
+    }
+
+    /// The flows that the loops do not use anymore. They must be released, because a flow that was
+    /// closed can only be opened again after that.
+    pub fn old_flows(&self) -> Vec<OldFlows> {
+        self.connectors.iter().map(|(connector, _)| connector.old_flows()).collect()
     }
 
     /// Replaces the parameters of all loops from the first time in the schedule on. A loop that is
@@ -118,8 +141,35 @@ impl<Params: Clone + Send + 'static> Running<Params> {
         for running in &mut self.loops {
             let progress = running.schedule.progress.load(Ordering::Relaxed);
             running.current = running.current.followed_by(&schedule, progress);
-            running.schedule.incoming.send(Box::new(running.current.clone()));
+            running.schedule.incoming.collect();
+            running.schedule.incoming.send(Object::new(running.current.clone()));
         }
+    }
+
+    pub fn has_tables(&self) -> bool {
+        !self.tables.is_empty()
+    }
+
+    /// Changes rows of the tables. Each loop uses all of them from its next tick on. If a row is
+    /// invalid, nothing changes. The first update must be a snapshot, and the loops start after it.
+    /// Before it and after an invalid snapshot, other updates are ignored.
+    pub fn update_tables(&mut self, update: TableUpdate) -> std::result::Result<TableResult, InvalidField> {
+        let result = self.tables.update(update, self.loops.iter_mut().map(|running| &mut running.tables));
+        if update.snapshot && result.is_ok() {
+            // A loop can be waiting for its first rows.
+            self.loops.iter().for_each(|running| running.counter.wake());
+        }
+        result
+    }
+
+    /// Whether `collect_tables` has or will have memory to release.
+    pub fn has_old_tables(&self) -> bool {
+        self.loops.iter().any(|running| running.tables.has_old_copies())
+    }
+
+    /// Releases table copies that the loops have replaced.
+    pub fn collect_tables(&mut self) {
+        self.loops.iter_mut().for_each(|running| running.tables.collect());
     }
 
     /// Ends each loop after its current tick. Returns the statistics of the loops in the order

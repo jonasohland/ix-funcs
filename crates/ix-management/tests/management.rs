@@ -1,13 +1,16 @@
 //! Runs a media function in this process, with a mock of the control plane.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use ix_control::v1::{
-    Connection, DesiredState, InputStatus, Instance, OutputFlow, Result as Applied, ScheduledParams,
-    function_message::Message, input_status::State, result::Outcome,
+    Asset, Connection, DesiredState, InputStatus, Instance, OutputFlow, Result as Applied, Row, ScheduledParams,
+    TableStatus, TableUpdate, function_message::Message, input_status::State, result::Outcome, table_status,
 };
 use ix_core::{
-    Loop, MediaFunction, Setup,
+    Loop, MediaFunction, Setup, Table,
     processor::{Info, Processor},
     video::{Accepts, Location},
 };
@@ -17,7 +20,8 @@ use ix_proto::{
     v1::{Colorspace, Range, VideoFormat},
 };
 use ix_testing::{Domain, Invert, format, proto, read, write};
-use mock_control_plane::{ControlPlane, Session, state_from_json};
+use mock_control_plane::{ControlPlane, Session, Watch, state_from_json};
+use prost::Message as _;
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1b01";
@@ -69,10 +73,11 @@ fn instance() -> Instance {
         config: Some(to_any(&proto::Config { format: Some(format()) })),
         connections: vec![Connection { input: "input".into(), flow_id: INPUT.into() }],
         schedule: vec![params(0, 0)],
+        assets: Vec::new(),
     }
 }
 
-async fn accept(control_plane: &mut ControlPlane) -> Session {
+async fn accept(control_plane: &ControlPlane) -> Session {
     timeout(Duration::from_secs(5), control_plane.accept()).await.expect("the function connects")
 }
 
@@ -114,10 +119,10 @@ async fn applies_the_differences_between_states() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
     let mut other = domain.create_flow(OTHER);
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let function = Function::start(&domain, &control_plane);
 
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     assert_eq!((&*session.registration.identity, &*session.registration.function), ("test-0", "testing-invert"));
     assert!(!session.registration.process_id.is_empty());
 
@@ -165,14 +170,14 @@ async fn applies_the_differences_between_states() {
 async fn keeps_its_instance_if_a_state_is_rejected() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let function = Function::start(&domain, &control_plane);
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     expect_applied(&mut session, 1, instance()).await;
     expect_input(&mut session, INPUT, State::Connected).await;
 
     type Change = fn(&mut Instance);
-    let changes: [(&str, Change); 10] = [
+    let changes: [(&str, Change); 11] = [
         ("schedule[1].params.offset: 256 is above", |i| i.schedule.push(params(1, 256))),
         ("schedule: the schedule is empty", |i| i.schedule.clear()),
         ("schedule: the times", |i| i.schedule.push(params(0, 1))),
@@ -190,6 +195,9 @@ async fn keeps_its_instance_if_a_state_is_rejected() {
         ("connections[0].input: the function has no input", |i| i.connections[0].input = "x".into()),
         ("connections[1].input: input is used twice", |i| i.connections.push(i.connections[0].clone())),
         ("name: is missing", |i| i.name.clear()),
+        ("assets[0].slot: the function has no asset slot x", |i| {
+            i.assets.push(Asset { slot: "x".into(), ..Asset::default() });
+        }),
     ];
     for (revision, (error, change)) in (2..).zip(changes) {
         let mut desired = instance();
@@ -218,9 +226,9 @@ async fn releases_the_flow_of_a_removed_connection() {
     let is_mapped = || std::fs::read_to_string("/proc/self/maps").unwrap().contains(FLOW);
     let domain = Domain::new();
     let input = domain.create_flow(FLOW);
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let function = Function::start(&domain, &control_plane);
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     let mut desired = instance();
     desired.connections[0].flow_id = FLOW.into();
     expect_applied(&mut session, 1, desired.clone()).await;
@@ -242,9 +250,9 @@ async fn releases_the_flow_of_a_removed_connection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn opens_a_flow_when_it_exists() {
     let domain = Domain::new();
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let function = Function::start(&domain, &control_plane);
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     expect_applied(&mut session, 1, instance()).await;
     expect_input(&mut session, INPUT, State::Opening).await;
 
@@ -272,10 +280,10 @@ async fn opens_a_flow_when_it_exists() {
 async fn continues_without_the_control_plane() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let address = control_plane.address();
     let function = Function::start(&domain, &control_plane);
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     let process_id = session.registration.process_id.clone();
     expect_applied(&mut session, 1, instance()).await;
     expect_input(&mut session, INPUT, State::Connected).await;
@@ -289,8 +297,8 @@ async fn continues_without_the_control_plane() {
     write(&mut input, 1001, 2);
     assert_eq!(read(&mut output, 1001), Some(!2));
 
-    let mut control_plane = ControlPlane::start(address).await.unwrap();
-    let mut session = accept(&mut control_plane).await;
+    let control_plane = ControlPlane::start(address).await.unwrap();
+    let mut session = accept(&control_plane).await;
     assert_eq!(session.registration.process_id, process_id);
     // The function reports its inputs without a new state.
     expect_input(&mut session, INPUT, State::Connected).await;
@@ -332,9 +340,9 @@ impl MediaFunction for Checked {
 async fn checks_all_parameter_sets_of_a_state() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let function = Function::start_as::<Checked>(&domain, &control_plane);
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     let mut desired = instance();
     desired.schedule = vec![params(0, 95)];
     expect_applied(&mut session, 1, desired.clone()).await;
@@ -373,7 +381,13 @@ impl MediaFunction for Failing {
         let output = setup.video_output("output", Location::Host, &config.format)?;
         setup.follow(
             input,
-            Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &_| (), process: Failing },
+            Loop {
+                inputs: vec![input],
+                outputs: vec![output],
+                tables: vec![],
+                prepare: |_, _: &_, _: &_| (),
+                process: Failing,
+            },
         )
     }
 }
@@ -382,9 +396,9 @@ impl MediaFunction for Failing {
 async fn reports_a_failed_loop_before_it_ends() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
-    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let function = Function::start_as::<Failing>(&domain, &control_plane);
-    let mut session = accept(&mut control_plane).await;
+    let mut session = accept(&control_plane).await;
     expect_applied(&mut session, 1, instance()).await;
     expect_input(&mut session, INPUT, State::Connected).await;
     expect_applied(&mut session, 2, instance()).await;
@@ -443,4 +457,368 @@ fn a_state_can_be_written_as_json() {
     let params: proto::Params = instance.schedule[0].params.as_ref().unwrap().to_msg().unwrap();
     assert_eq!(params.offset, Some(3));
     assert!(state_from_json(r#"{"unknown": 1}"#).is_err());
+}
+
+/// Adds the rows of its table to the bytes of the input.
+struct Offsets(Table<proto::native::ix_testing_offset>);
+
+impl Processor<proto::native::ix_testing_params, ()> for Offsets {
+    fn process(&mut self, info: Info<proto::native::ix_testing_params, ()>) -> ix_core::Result<()> {
+        let rows = info.tables.rows(self.0);
+        for offset in 0..info.inputs[0].layout.size() {
+            unsafe {
+                let byte = *info.inputs[0].planes[0].add(offset);
+                *info.outputs[0].planes[0].add(offset) = byte.wrapping_add(rows[offset % rows.len()].value as u8);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MediaFunction for Offsets {
+    const NAME: &str = "testing-offsets";
+    const VERSION: &str = "0";
+    type Config = proto::Config;
+    type Params = proto::Params;
+
+    fn setup(
+        config: &proto::native::ix_testing_config,
+        setup: &mut Setup<proto::native::ix_testing_params>,
+    ) -> ix_core::Result<()> {
+        let input = setup.video_input("input", Location::Host, Accepts::Only(config.format))?;
+        let output = setup.video_output("output", Location::Host, &config.format)?;
+        let offsets = setup.table::<proto::Offset>("offsets", 4)?;
+        setup.follow(
+            input,
+            Loop {
+                inputs: vec![input],
+                outputs: vec![output],
+                tables: vec![offsets.id()],
+                prepare: |_, _: &_, _: &_| (),
+                process: Offsets(offsets),
+            },
+        )
+    }
+}
+
+fn update(version: u64, snapshot: bool, rows: &[(u32, u32)]) -> TableUpdate {
+    let rows = rows
+        .iter()
+        .map(|&(index, value)| Row {
+            table: "offsets".into(),
+            index,
+            value: proto::Offset { value: Some(value) }.encode_to_vec(),
+        })
+        .collect();
+    TableUpdate { version, time: 0, snapshot, more: false, rows }
+}
+
+async fn accept_watch(control_plane: &ControlPlane, revision: u64) -> Watch {
+    let watch = timeout(Duration::from_secs(5), control_plane.accept_watch()).await.expect("the function calls");
+    let request = &watch.request;
+    assert_eq!((&*request.identity, &*request.instance, request.revision), ("test-0", "invert", revision));
+    watch
+}
+
+/// Waits for the status of this version. Older versions are ignored.
+async fn expect_tables(session: &mut Session, version: u64, state: table_status::State) -> TableStatus {
+    loop {
+        if let Message::Tables(status) = receive(session).await {
+            assert!(status.version <= version, "{status:?}");
+            if status.version == version {
+                assert_eq!(status.state(), state, "{status:?}");
+                return status;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn applies_table_updates() {
+    use table_status::State::{Applied, Rejected};
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Offsets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    expect_applied(&mut session, 1, instance()).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+
+    write(&mut input, 1000, 1);
+    let mut output = domain.open_flow(OUTPUT);
+    let watch = accept_watch(&control_plane, 1).await;
+    // There is no output from default rows.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(output.newest().unwrap(), None);
+    watch.send(TableUpdate { more: true, ..update(1, true, &[(0, 10)]) }).await.unwrap();
+    watch.send(update(1, true, &[(1, 20)])).await.unwrap();
+    expect_tables(&mut session, 1, Applied).await;
+    assert_eq!(read(&mut output, 1000), Some(11));
+    write(&mut input, 1001, 1);
+    assert_eq!(read(&mut output, 1001), Some(11));
+
+    watch.send(update(2, false, &[(0, 30)])).await.unwrap();
+    expect_tables(&mut session, 2, Applied).await;
+    write(&mut input, 1002, 1);
+    assert_eq!(read(&mut output, 1002), Some(31));
+
+    watch.send(update(3, false, &[(0, 40), (3, 256)])).await.unwrap();
+    let status = expect_tables(&mut session, 3, Rejected).await;
+    assert_eq!(status.error, "offsets[3].value: 256 is above the maximum 255");
+    write(&mut input, 1003, 1);
+    assert_eq!(read(&mut output, 1003), Some(31));
+
+    watch.send(TableUpdate { time: 1, ..update(4, false, &[(0, 40)]) }).await.unwrap();
+    assert_eq!(expect_tables(&mut session, 4, Rejected).await.error, "time: only 0 is implemented");
+
+    // Another schedule does not interrupt the updates.
+    expect_applied(&mut session, 2, Instance { schedule: vec![params(0, 1)], ..instance() }).await;
+    watch.send(update(5, false, &[(0, 50)])).await.unwrap();
+    expect_tables(&mut session, 5, Applied).await;
+
+    // The function calls again, and the snapshot replaces all rows.
+    drop(watch);
+    let watch = accept_watch(&control_plane, 2).await;
+    write(&mut input, 1004, 1);
+    assert_eq!(read(&mut output, 1004), Some(51));
+    watch.send(update(6, true, &[(1, 1)])).await.unwrap();
+    expect_tables(&mut session, 6, Applied).await;
+    write(&mut input, 1005, 1);
+    assert_eq!(read(&mut output, 1005), Some(1));
+
+    // A new connection has a new call.
+    drop(session);
+    let mut session = accept(&control_plane).await;
+    timeout(Duration::from_secs(5), watch.closed()).await.unwrap();
+    let old = accept_watch(&control_plane, 2).await;
+
+    // A new instance does not have the rows of the old one.
+    old.send(update(7, true, &[(0, 60)])).await.unwrap();
+    expect_tables(&mut session, 7, Applied).await;
+    let mut desired = instance();
+    desired.outputs[0].flow_id = OTHER.into();
+    expect_applied(&mut session, 7, desired).await;
+    timeout(Duration::from_secs(5), old.closed()).await.unwrap();
+    let watch = accept_watch(&control_plane, 7).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+    watch.send(update(8, true, &[])).await.unwrap();
+    expect_tables(&mut session, 8, Applied).await;
+    write(&mut input, 1006, 1);
+    assert_eq!(read(&mut domain.open_flow(OTHER), 1006), Some(1));
+
+    expect_applied(&mut session, 8, None).await;
+    timeout(Duration::from_secs(5), watch.closed()).await.unwrap();
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opens_a_flow_during_frequent_table_updates() {
+    let domain = Domain::new();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Offsets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    expect_applied(&mut session, 1, instance()).await;
+    expect_input(&mut session, INPUT, State::Opening).await;
+
+    let watch = accept_watch(&control_plane, 1).await;
+    let updates = tokio::spawn(async move {
+        for version in 1.. {
+            if watch.send(update(version, version == 1, &[(0, version as u32 % 256)])).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _input = domain.create_flow(INPUT);
+
+    let start = Instant::now();
+    let mut reports = 0;
+    loop {
+        match timeout(Duration::from_secs(2), session.receive()).await.unwrap().unwrap() {
+            Message::Input(status) if status.state() == State::Connected => break,
+            Message::Tables(_) => reports += 1,
+            _ => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "the flow was not opened");
+    }
+    // 100 ms between two reports, for the time before and after the flow was created.
+    assert!(reports <= 25, "{reports}");
+    function.stop().await;
+    timeout(Duration::from_secs(5), updates).await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ignores_updates_after_an_invalid_snapshot() {
+    use table_status::State::{Applied, Rejected};
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Offsets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    expect_applied(&mut session, 1, instance()).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+    let watch = accept_watch(&control_plane, 1).await;
+    watch.send(update(1, true, &[(0, 10)])).await.unwrap();
+    expect_tables(&mut session, 1, Applied).await;
+
+    watch.send(update(2, true, &[(1, 256)])).await.unwrap();
+    watch.send(update(3, false, &[(0, 30)])).await.unwrap();
+    watch.send(update(4, true, &[(1, 256)])).await.unwrap();
+    expect_tables(&mut session, 2, Rejected).await;
+    // There is no status for the update 3.
+    let Message::Tables(status) = receive(&mut session).await else { panic!("the message is not a table status") };
+    assert_eq!((status.version, status.state()), (4, Rejected));
+    write(&mut input, 1000, 1);
+    let mut output = domain.open_flow(OUTPUT);
+    assert_eq!(read(&mut output, 1000), Some(11));
+
+    watch.send(update(5, true, &[])).await.unwrap();
+    expect_tables(&mut session, 5, Applied).await;
+    write(&mut input, 1001, 1);
+    assert_eq!(read(&mut output, 1001), Some(1));
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_again_after_wrong_update_messages() {
+    let domain = Domain::new();
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Offsets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    expect_applied(&mut session, 1, instance()).await;
+
+    let part = |version, snapshot| TableUpdate { more: true, ..update(version, snapshot, &[(0, 1)]) };
+    for messages in [
+        vec![update(1, false, &[(0, 1)])],
+        vec![part(2, true), update(3, true, &[])],
+        vec![part(4, true), update(4, false, &[])],
+        vec![part(5, true)],
+    ] {
+        let watch = accept_watch(&control_plane, 1).await;
+        let ends = messages.len() == 1 && messages[0].more;
+        for message in messages {
+            watch.send(message).await.unwrap();
+        }
+        // The last case ends the stream in an update.
+        if !ends {
+            timeout(Duration::from_secs(5), watch.closed()).await.unwrap();
+        }
+    }
+    let watch = accept_watch(&control_plane, 1).await;
+    watch.send(update(6, true, &[])).await.unwrap();
+    // No other version was applied.
+    loop {
+        if let Message::Tables(status) = receive(&mut session).await {
+            assert_eq!((status.version, status.state()), (6, table_status::State::Applied));
+            break;
+        }
+    }
+    function.stop().await;
+}
+
+/// Blocks the opening of a flow with a pipe in the place of its definition.
+struct BlockedFlow {
+    definition: std::path::PathBuf,
+    saved: std::path::PathBuf,
+}
+
+impl BlockedFlow {
+    fn new(domain: &Domain, id: &str) -> Self {
+        let directory = domain.path().join(format!("{id}.mxl-flow"));
+        let (definition, saved) = (directory.join("flow_def.json"), directory.join("saved.json"));
+        std::fs::rename(&definition, &saved).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&definition).status().unwrap().success());
+        Self { definition, saved }
+    }
+
+    /// Waits until the function reads the definition. Dropping the result lets it continue.
+    async fn reached(&self) -> std::fs::File {
+        let path = self.definition.clone();
+        let open = tokio::task::spawn_blocking(move || std::fs::File::options().write(true).open(path));
+        timeout(Duration::from_secs(5), open).await.expect("the function opens the flow").unwrap().unwrap()
+    }
+
+    fn release(self, mut pipe: std::fs::File) {
+        let definition = std::fs::read(&self.saved).unwrap();
+        // The next reader gets the file.
+        std::fs::rename(&self.saved, &self.definition).unwrap();
+        std::io::Write::write_all(&mut pipe, &definition).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_flow_does_not_delay_anything_else() {
+    const LIMIT: Duration = Duration::from_secs(1);
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let mut other = domain.create_flow(OTHER);
+    let blocked = BlockedFlow::new(&domain, OTHER);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Offsets>(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    expect_applied(&mut session, 1, instance()).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+    let watch = accept_watch(&control_plane, 1).await;
+    watch.send(update(1, true, &[])).await.unwrap();
+    expect_tables(&mut session, 1, table_status::State::Applied).await;
+
+    let to_other = |time| Instance {
+        connections: vec![Connection { input: "input".into(), flow_id: OTHER.into() }],
+        schedule: vec![params(time, 0)],
+        ..instance()
+    };
+    timeout(LIMIT, expect_applied(&mut session, 2, to_other(0))).await.unwrap();
+    let pipe = blocked.reached().await;
+
+    // The flow is being opened now.
+    timeout(LIMIT, expect_applied(&mut session, 3, to_other(1))).await.unwrap();
+    watch.send(update(2, false, &[(0, 5)])).await.unwrap();
+    timeout(LIMIT, expect_tables(&mut session, 2, table_status::State::Applied)).await.unwrap();
+    write(&mut input, 1000, 1);
+    let mut output = domain.open_flow(OUTPUT);
+    assert_eq!(read(&mut output, 1000), Some(6));
+
+    // The input goes back to its first flow before the other one is open.
+    timeout(LIMIT, expect_applied(&mut session, 4, instance())).await.unwrap();
+    blocked.release(pipe);
+    expect_input(&mut session, INPUT, State::Connected).await;
+    write(&mut other, 1001, 50);
+    write(&mut input, 1001, 2);
+    assert_eq!(read(&mut output, 1001), Some(7));
+
+    // Now it can be opened.
+    expect_applied(&mut session, 5, to_other(0)).await;
+    expect_input(&mut session, OTHER, State::Connected).await;
+    write(&mut other, 1002, 50);
+    assert_eq!(read(&mut output, 1002), Some(55));
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_flow_does_not_keep_an_old_instance_or_the_process() {
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let _other = domain.create_flow(OTHER);
+    let blocked = BlockedFlow::new(&domain, OTHER);
+    let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start(&domain, &control_plane);
+    let mut session = accept(&control_plane).await;
+    let mut desired = instance();
+    desired.connections[0].flow_id = OTHER.into();
+    expect_applied(&mut session, 1, desired.clone()).await;
+    let pipe = blocked.reached().await;
+
+    // The result for the old instance is not used for the new one.
+    expect_applied(&mut session, 2, Instance { name: "new".into(), ..instance() }).await;
+    blocked.release(pipe);
+    expect_input(&mut session, INPUT, State::Connected).await;
+    write(&mut input, 1000, 1);
+    assert_eq!(read(&mut domain.open_flow(OUTPUT), 1000), Some(!1));
+
+    let blocked = BlockedFlow::new(&domain, OTHER);
+    expect_applied(&mut session, 3, desired).await;
+    let pipe = blocked.reached().await;
+    function.stop().await;
+    blocked.release(pipe);
 }

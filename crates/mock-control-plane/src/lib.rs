@@ -3,18 +3,23 @@
 use std::{io, net::SocketAddr};
 
 use ix_control::v1::{
-    DesiredState, FunctionMessage, Registration,
+    Chunk, DesiredState, FetchRequest, FunctionMessage, Registration, TableUpdate, WatchRequest,
     control_server::{Control, ControlServer},
     function_message::Message,
 };
 use prost_reflect::{DescriptorPool, DynamicMessage};
-use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+};
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, Streaming, transport::Server};
 
 pub struct ControlPlane {
     address: SocketAddr,
-    sessions: mpsc::Receiver<Session>,
+    sessions: Mutex<mpsc::Receiver<Session>>,
+    watches: Mutex<mpsc::Receiver<Watch>>,
     server: JoinHandle<()>,
 }
 
@@ -25,11 +30,22 @@ pub struct Session {
     messages: Streaming<FunctionMessage>,
 }
 
-struct Service(mpsc::Sender<Session>);
+/// The call for the table updates of one instance. Dropping it ends the call.
+pub struct Watch {
+    pub request: WatchRequest,
+    updates: mpsc::Sender<Result<TableUpdate, Status>>,
+}
+
+struct Service {
+    sessions: mpsc::Sender<Session>,
+    watches: mpsc::Sender<Watch>,
+}
 
 #[tonic::async_trait]
 impl Control for Service {
     type AttachStream = ReceiverStream<Result<DesiredState, Status>>;
+    type WatchStream = ReceiverStream<Result<TableUpdate, Status>>;
+    type FetchStream = ReceiverStream<Result<Chunk, Status>>;
 
     async fn attach(
         &self,
@@ -42,8 +58,19 @@ impl Control for Service {
         };
         let (states, receiver) = mpsc::channel(16);
         let session = Session { registration, states, messages };
-        self.0.send(session).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
+        self.sessions.send(session).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
         Ok(Response::new(ReceiverStream::new(receiver)))
+    }
+
+    async fn watch(&self, request: Request<WatchRequest>) -> Result<Response<Self::WatchStream>, Status> {
+        let (updates, receiver) = mpsc::channel(16);
+        let watch = Watch { request: request.into_inner(), updates };
+        self.watches.send(watch).await.map_err(|_| Status::unavailable("the control plane has stopped"))?;
+        Ok(Response::new(ReceiverStream::new(receiver)))
+    }
+
+    async fn fetch(&self, _: Request<FetchRequest>) -> Result<Response<Self::FetchStream>, Status> {
+        Err(Status::unimplemented("assets are not implemented"))
     }
 }
 
@@ -52,14 +79,16 @@ impl ControlPlane {
     pub async fn start(address: SocketAddr) -> io::Result<Self> {
         let listener = TcpListener::bind(address).await?;
         let address = listener.local_addr()?;
-        let (sender, sessions) = mpsc::channel(16);
-        let server = Server::builder().add_service(ControlServer::new(Service(sender)));
+        let (session_sender, sessions) = mpsc::channel(16);
+        let (watch_sender, watches) = mpsc::channel(16);
+        let service = Service { sessions: session_sender, watches: watch_sender };
+        let server = Server::builder().add_service(ControlServer::new(service));
         let server = tokio::spawn(async move {
             if let Err(error) = server.serve_with_incoming(TcpListenerStream::new(listener)).await {
                 tracing::error!("the server has failed: {error}");
             }
         });
-        Ok(Self { address, sessions, server })
+        Ok(Self { address, sessions: Mutex::new(sessions), watches: Mutex::new(watches), server })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -67,14 +96,30 @@ impl ControlPlane {
     }
 
     /// Waits for the next function.
-    pub async fn accept(&mut self) -> Session {
-        self.sessions.recv().await.expect("the server runs as long as this object exists")
+    pub async fn accept(&self) -> Session {
+        self.sessions.lock().await.recv().await.expect("the server runs as long as this object exists")
+    }
+
+    /// Waits for the next call for table updates.
+    pub async fn accept_watch(&self) -> Watch {
+        self.watches.lock().await.recv().await.expect("the server runs as long as this object exists")
     }
 }
 
 impl Drop for ControlPlane {
     fn drop(&mut self) {
         self.server.abort();
+    }
+}
+
+impl Watch {
+    pub async fn send(&self, update: TableUpdate) -> Result<(), Status> {
+        self.updates.send(Ok(update)).await.map_err(|_| Status::unavailable("the function has ended the call"))
+    }
+
+    /// Waits until the function has ended the call.
+    pub async fn closed(&self) {
+        self.updates.closed().await;
     }
 }
 

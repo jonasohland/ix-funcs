@@ -10,18 +10,22 @@ mod layout;
 pub mod mxl;
 mod output;
 pub mod processor;
+mod queue;
 mod running;
 mod schedule;
 pub mod setup;
 pub mod sink;
 pub mod source;
+mod tables;
 pub mod video;
 pub mod wait;
 
 pub use function::{MediaFunction, NativeParams};
+pub use input::{FlowRequest, OldFlows, OpenFlow};
 pub use running::{Event, Running};
 pub use schedule::Schedule;
 pub use setup::{Context, Loop, Setup};
+pub use tables::{Table, TableId, TableResult, TableRow, TableUpdate, Tables};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

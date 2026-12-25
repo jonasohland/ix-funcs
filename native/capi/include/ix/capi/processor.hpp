@@ -22,6 +22,16 @@ namespace ix::capi
     {
         static constexpr auto INPUTS = std::size(T::inputs);
         static constexpr auto OUTPUTS = std::size(T::outputs);
+        static constexpr auto TABLES = [] {
+            if constexpr (HasTables<T>)
+            {
+                return std::size(T::tables);
+            }
+            else
+            {
+                return std::size_t{0};
+            }
+        }();
         static constexpr auto HAS_STATUS = !std::same_as<typename T::Status, None>;
 
         struct Instance
@@ -46,6 +56,18 @@ namespace ix::capi
 
         static constexpr auto INPUT_SLOTS = convert(T::inputs);
         static constexpr auto OUTPUT_SLOTS = convert(T::outputs);
+
+        static constexpr auto TABLE_SLOTS = [] {
+            auto result = std::array<ix_table_slot, TABLES>{};
+            if constexpr (HasTables<T>)
+            {
+                for (auto i = std::size_t{0}; i < TABLES; ++i)
+                {
+                    result[i] = {T::tables[i].name, T::tables[i].rowSize};
+                }
+            }
+            return result;
+        }();
 
         // Audio and data slots are not implemented yet.
         static constexpr bool onlyVideo(auto const& slots)
@@ -113,12 +135,18 @@ namespace ix::capi
                 }(std::make_index_sequence<OUTPUTS>{});
 
                 useGpu(instance->gpu);
-                instance->processor.process(info->tick,
-                    unwrapData<typename T::Params>(info->params),
-                    unwrapData<typename T::Values>(info->values),
-                    inputs,
-                    outputs,
-                    unwrap(info->stream));
+                auto const& params = unwrapData<typename T::Params>(info->params);
+                auto const& values = unwrapData<typename T::Values>(info->values);
+                auto& stream = unwrap(info->stream);
+                if constexpr (HasTables<T>)
+                {
+                    auto const tables = Tables{T::tables, info->tables, info->tables_version};
+                    instance->processor.process(info->tick, params, values, tables, inputs, outputs, stream);
+                }
+                else
+                {
+                    instance->processor.process(info->tick, params, values, inputs, outputs, stream);
+                }
             });
         }
 
@@ -144,6 +172,8 @@ namespace ix::capi
                 .input_count = INPUTS,
                 .outputs = OUTPUT_SLOTS.data(),
                 .output_count = OUTPUTS,
+                .tables = TABLE_SLOTS.data(),
+                .table_count = TABLES,
                 .config_size = SIZE<typename T::Config>,
                 .params_size = SIZE<typename T::Params>,
                 .values_size = SIZE<typename T::Values>,
