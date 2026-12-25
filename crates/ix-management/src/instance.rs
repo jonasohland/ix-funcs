@@ -15,8 +15,7 @@ use ix_core::{
     AssetError, AssetLoader, Context, Event, FlowRequest, LoadedAsset, MediaFunction, NativeParams, OldFlows, OpenFlow,
     Running, Schedule, Setup, TableResult, TableRow, mxl::Instance as Mxl,
 };
-use ix_proto::{InvalidField, ToNative};
-use prost::Name;
+use ix_proto::{InvalidField, ToNative, unpack};
 use prost_types::Any;
 use tokio::sync::mpsc;
 
@@ -656,12 +655,12 @@ fn check<F: MediaFunction>(revision: u64, mut instance: Instance) -> Result<Desi
     // The order has no meaning, so another order must not create a new instance.
     instance.outputs.sort_by(|a, b| a.output.cmp(&b.output));
 
-    let (config, native) = decode::<F::Config>(instance.config.as_ref(), "config")?;
+    let (config, native) = unpack::<F::Config>(instance.config.as_ref(), "config")?;
     F::check(&native).map_err(|error| error.within("config"))?;
     let mut sets = Vec::with_capacity(instance.schedule.len());
     for (index, entry) in instance.schedule.iter().enumerate() {
         let path = format!("schedule[{index}].params");
-        let (_, params) = decode::<F::Params>(entry.params.as_ref(), &path)?;
+        let (_, params) = unpack::<F::Params>(entry.params.as_ref(), &path)?;
         F::check_params(&native, &params).map_err(|error| error.within(&path))?;
         sets.push((entry.time, params));
     }
@@ -689,13 +688,6 @@ fn check_unique(list: &str, field: &str, values: &[&str]) -> Result<(), InvalidF
         }
     }
     Ok(())
-}
-
-fn decode<M: Name + Default + ToNative>(any: Option<&Any>, path: &str) -> Result<(M, M::Native), InvalidField> {
-    let any = any.ok_or_else(|| InvalidField::missing(path))?;
-    let message: M = any.to_msg().map_err(|error| InvalidField::new(path, error.to_string()))?;
-    let native = message.to_native().map_err(|error| error.within(path))?;
-    Ok((message, native))
 }
 
 #[cfg(test)]

@@ -35,8 +35,15 @@ impl Build {
         self
     }
 
-    /// Writes `<package>.rs` to the directory. The files must have different packages.
-    pub fn compile(self, names: &[&str], directory: &Path) -> Result<()> {
+    /// Writes `<package>.rs` to `OUT_DIR`. The files must have different packages. Panics if this fails.
+    pub fn compile(self, names: &[&str]) {
+        let directory = std::env::var_os("OUT_DIR").expect("OUT_DIR is only set for build scripts");
+        if let Err(error) = self.generate(names, Path::new(&directory)) {
+            panic!("{error}");
+        }
+    }
+
+    fn generate(&self, names: &[&str], directory: &Path) -> Result<()> {
         for include in &self.includes {
             println!("cargo:rerun-if-changed={}", include.display());
         }

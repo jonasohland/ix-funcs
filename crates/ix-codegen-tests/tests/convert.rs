@@ -59,7 +59,7 @@ fn meter(layout: &mut Layout) -> &mut LevelMeter {
 }
 
 #[test]
-fn converts_a_nested_message() {
+fn converts_a_decoded_message() {
     // Encoded and decoded, as with gRPC.
     let layout = Layout::decode(layout().encode_to_vec().as_slice()).unwrap();
     let native = layout.to_native().unwrap();
@@ -68,14 +68,21 @@ fn converts_a_nested_message() {
     assert_eq!((native.format.width, native.format.rate.numerator, native.format.rate.denominator), (1920, 50, 1));
     assert_eq!(native.format.range, ix_proto::v1::native::IX_RANGE_NARROW);
     assert_eq!((native.tag_count, native.tag), (3, [1, 2, 3, 0]));
+}
 
+#[test]
+fn converts_repeated_messages() {
+    let native = layout().to_native().unwrap();
     assert_eq!(native.tiles_count, 2);
     let [first, second] = [native.tiles[0], native.tiles[1]];
     assert_eq!((first.input, first.opacity, first.overlays_count), (0, 1.0, 0));
     assert_eq!((first.area.x, first.area.width), (0.0, 1.0));
     assert_eq!((second.input, second.opacity, second.overlays_count), (7, 0.5, 3));
+}
 
-    let [meter, label, clock, _] = second.overlays;
+#[test]
+fn converts_the_fields_of_a_oneof() {
+    let [meter, label, clock, _] = layout().to_native().unwrap().tiles[1].overlays;
     assert_eq!((meter.area.x, meter.area.width, meter.area.height), (0.9, 0.05, 1.0));
     assert_eq!(meter.kind, native::IX_MULTIVIEWER_OVERLAY_KIND_METER);
     let meter = unsafe { meter.__bindgen_anon_1.meter };

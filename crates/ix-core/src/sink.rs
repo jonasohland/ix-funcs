@@ -63,16 +63,19 @@ impl FlowSink {
             open: Box::new(unsafe { zeroed() }),
         };
         if !created {
-            let existing = sink.instance.flow_definition(flow_id)?;
-            for field in FORMAT_FIELDS {
-                if !same_field(field, &existing, definition) {
-                    return Err(Error::Unsupported(format!("the existing flow {flow_id} has another {field}")));
-                }
-            }
-            sink.head = FlowSource::open(sink.instance.clone(), flow_id)?.newest()?;
-            sink.recovering = true;
+            sink.recover(flow_id, definition)?;
         }
         Ok(sink)
+    }
+
+    fn recover(&mut self, flow_id: &str, definition: &serde_json::Value) -> Result<()> {
+        let existing = self.instance.flow_definition(flow_id)?;
+        if let Some(field) = FORMAT_FIELDS.iter().find(|field| !same_field(field, &existing, definition)) {
+            return Err(Error::Unsupported(format!("the existing flow {flow_id} has another {field}")));
+        }
+        self.head = FlowSource::open(self.instance.clone(), flow_id)?.newest()?;
+        self.recovering = true;
+        Ok(())
     }
 
     /// The index of the last committed grain.

@@ -150,7 +150,7 @@ impl MediaFunction for Invert {
     type Config = proto::Config;
     type Params = proto::Params;
 
-    fn check(config: &proto::native::ix_testing_config) -> std::result::Result<(), InvalidField> {
+    fn check(config: &proto::native::ix_testing_config) -> Result<(), InvalidField> {
         check_format(&config.format, "format")
     }
 

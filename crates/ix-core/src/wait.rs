@@ -27,6 +27,30 @@ pub struct WaitFor {
     pub flow: Option<Notification>,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Waiter {
+    value: u64,
+    address: u64,
+    flags: u32,
+    reserved: u32,
+}
+
+impl Waiter {
+    fn new(address: *const u32, value: u32, flags: u32) -> Self {
+        Self { value: value.into(), address: address as u64, flags, reserved: 0 }
+    }
+}
+
+fn deadline(timeout: Duration) -> libc::timespec {
+    let mut deadline = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut deadline) };
+    let nanoseconds = deadline.tv_nsec as u64 + u64::from(timeout.subsec_nanos());
+    deadline.tv_sec += (timeout.as_secs() + nanoseconds / 1_000_000_000) as libc::time_t;
+    deadline.tv_nsec = (nanoseconds % 1_000_000_000) as libc::c_long;
+    deadline
+}
+
 /// Incremented for everything except new media in a flow, such as finished GPU work.
 #[derive(Clone, Default)]
 pub struct ThreadCounter(Arc<AtomicU32>);
@@ -49,37 +73,13 @@ impl ThreadCounter {
 
     /// Returns when the counter or the flow has changed, after the timeout, or on a signal.
     pub fn wait(&self, value: u32, wait_for: WaitFor, timeout: Duration) -> Result<()> {
-        #[repr(C)]
-        #[derive(Default)]
-        struct Waiter {
-            value: u64,
-            address: u64,
-            flags: u32,
-            reserved: u32,
-        }
-
-        let mut waiters = [
-            Waiter {
-                value: value.into(),
-                address: self.0.as_ptr() as u64,
-                flags: FUTEX_32 | FUTEX_PRIVATE,
-                reserved: 0,
-            },
-            Waiter::default(),
-        ];
+        let mut waiters = [Waiter::new(self.0.as_ptr(), value, FUTEX_32 | FUTEX_PRIVATE), Waiter::default()];
         let mut count = 1;
         if let Some(flow) = wait_for.flow {
-            waiters[1] =
-                Waiter { value: flow.value.into(), address: flow.address as u64, flags: FUTEX_32, reserved: 0 };
+            waiters[1] = Waiter::new(flow.address, flow.value, FUTEX_32);
             count = 2;
         }
-
-        let mut deadline = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut deadline) };
-        let nanoseconds = deadline.tv_nsec as u64 + u64::from(timeout.subsec_nanos());
-        deadline.tv_sec += (timeout.as_secs() + nanoseconds / 1_000_000_000) as libc::time_t;
-        deadline.tv_nsec = (nanoseconds % 1_000_000_000) as libc::c_long;
-
+        let deadline = deadline(timeout);
         let status = unsafe {
             libc::syscall(libc::SYS_futex_waitv, waiters.as_ptr(), count, 0, &deadline, libc::CLOCK_MONOTONIC)
         };

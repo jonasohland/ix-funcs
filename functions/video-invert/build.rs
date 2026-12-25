@@ -1,13 +1,9 @@
 use std::{env, path::PathBuf};
 
 fn main() {
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let result = ix_codegen::Build::new(["proto", "../../proto"])
+    ix_codegen::Build::new(["proto", "../../proto"])
         .extern_package("ix.v1", "::ix_proto::v1")
-        .compile(&["video_invert.proto"], &out);
-    if let Err(error) = result {
-        panic!("{error}");
-    }
+        .compile(&["video_invert.proto"]);
 
     // From the build script of ix-processor.
     let libraries = PathBuf::from(env::var("DEP_IX_NATIVE_LIB").unwrap());

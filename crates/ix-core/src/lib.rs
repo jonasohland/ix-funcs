@@ -2,7 +2,7 @@
 
 mod assets;
 mod exchange;
-pub mod follow;
+mod follow;
 mod function;
 #[cfg_attr(not(feature = "gpu"), path = "no_gpu.rs")]
 pub mod gpu;
@@ -17,6 +17,7 @@ mod schedule;
 pub mod setup;
 pub mod sink;
 pub mod source;
+mod stats;
 mod tables;
 pub mod video;
 pub mod wait;
@@ -27,6 +28,7 @@ pub use input::{FlowRequest, OldFlows, OpenFlow};
 pub use running::{Event, Running};
 pub use schedule::Schedule;
 pub use setup::{Context, Loop, Setup};
+pub use stats::Stats;
 pub use tables::{Table, TableId, TableResult, TableRow, TableUpdate, Tables};
 
 #[derive(Debug, thiserror::Error)]
@@ -50,7 +52,7 @@ pub enum Error {
     Processor(#[from] ix_processor::Error),
 }
 
-pub type Result<T> = std::result::Result<T, Error>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tick {

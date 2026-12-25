@@ -27,7 +27,7 @@ impl MediaFunction for VideoInvert {
     type Config = proto::Config;
     type Params = proto::Params;
 
-    fn check(config: &ix_video_invert_config) -> std::result::Result<(), InvalidField> {
+    fn check(config: &ix_video_invert_config) -> Result<(), InvalidField> {
         check_format(&config.format, "format")
     }
 

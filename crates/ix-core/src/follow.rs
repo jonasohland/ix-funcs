@@ -1,7 +1,6 @@
 //! A loop that runs for each grain of one input.
 
 use std::{
-    fmt,
     marker::PhantomData,
     sync::{
         Arc,
@@ -20,6 +19,8 @@ use crate::{
     processor::{Info, Processor},
     running::{Event, Events},
     schedule::{Schedule, ScheduleLink},
+    source::FlowSource,
+    stats::Stats,
     video::Frame,
     wait::{ThreadCounter, WaitFor},
 };
@@ -27,58 +28,7 @@ use crate::{
 /// A replaced flow does not change its old counter, so the loop checks it after this time.
 const MAX_WAIT: Duration = Duration::from_millis(100);
 
-const TIMING_COUNT: usize = 1024;
-
-#[derive(Clone, Debug, Default)]
-pub struct Stats {
-    pub grains: u64,
-    /// Input grains that were marked as invalid or were overwritten before the loop read them.
-    pub lost: u64,
-    /// Input grains that were overwritten during the processing.
-    pub overwritten: u64,
-    /// Grains for which the output was already ahead.
-    pub dropped: u64,
-    /// Microseconds from the start of the processing to the commit, for the last grains.
-    processing: Vec<f32>,
-    /// Microseconds from the commit of the input to the commit of the output.
-    latency: Vec<f32>,
-}
-
-impl Stats {
-    fn add(&mut self, processing: f32, latency: f32) {
-        let position = self.grains as usize % TIMING_COUNT;
-        if self.processing.len() < TIMING_COUNT {
-            self.processing.push(processing);
-            self.latency.push(latency);
-        } else {
-            self.processing[position] = processing;
-            self.latency[position] = latency;
-        }
-        self.grains += 1;
-    }
-
-    /// Median and maximum of the processing time and the latency, in microseconds.
-    pub fn timings(&self) -> Option<[(f32, f32); 2]> {
-        let summary = |values: &[f32]| {
-            let mut sorted = values.to_vec();
-            sorted.sort_by(f32::total_cmp);
-            Some((*sorted.get(sorted.len() / 2)?, *sorted.last()?))
-        };
-        Some([summary(&self.processing)?, summary(&self.latency)?])
-    }
-}
-
-impl fmt::Display for Stats {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let Self { grains, lost, overwritten, dropped, .. } = self;
-        write!(f, "{grains} grains, {lost} lost, {overwritten} overwritten, {dropped} dropped")?;
-        if let Some([processing, latency]) = self.timings() {
-            write!(f, ", processing: median {:.0} us, max {:.0} us", processing.0, processing.1)?;
-            write!(f, ", input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1)?;
-        }
-        Ok(())
-    }
-}
+const NEVER: u64 = u64::MAX;
 
 enum Progress {
     Wait(WaitFor),
@@ -96,6 +46,16 @@ struct Current {
     index: u64,
     started: Instant,
     input_time: u64,
+}
+
+pub(crate) struct Resources<Params> {
+    pub stream: Option<Stream>,
+    pub input: VideoInput,
+    pub outputs: Vec<VideoOutput>,
+    pub schedule: Arc<ScheduleLink<Params>>,
+    pub tables: Tables,
+    pub assets: Assets,
+    pub mxl: Arc<Instance>,
 }
 
 pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
@@ -126,23 +86,8 @@ where
     Prepare: FnMut(Tick, &Params, &Tables, &Assets) -> Values + Send,
     Process: Processor<Params, Values>,
 {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        stream: Option<Stream>,
-        prepare: Prepare,
-        process: Process,
-        input: VideoInput,
-        outputs: Vec<VideoOutput>,
-        schedule: Arc<ScheduleLink<Params>>,
-        tables: Tables,
-        assets: Assets,
-        mxl: Arc<Instance>,
-    ) -> Self {
-        let stats = Stats {
-            processing: Vec::with_capacity(TIMING_COUNT),
-            latency: Vec::with_capacity(TIMING_COUNT),
-            ..Stats::default()
-        };
+    pub fn new(prepare: Prepare, process: Process, resources: Resources<Params>) -> Self {
+        let Resources { stream, input, outputs, schedule, tables, assets, mxl } = resources;
         Self {
             stream,
             prepare,
@@ -156,7 +101,7 @@ where
             assets,
             next: None,
             current: None,
-            stats,
+            stats: Stats::new(),
             mxl,
             values: PhantomData,
         }
@@ -177,15 +122,7 @@ where
                 return Ok(Progress::Stopped);
             }
 
-            if self.input.update() {
-                self.next = None;
-                let flow_id = self.input.connection().map(|connection| connection.flow_id.clone());
-                let input = self.input.name.clone();
-                events(match flow_id {
-                    Some(flow_id) => Event::Connected { input, flow_id },
-                    None => Event::Disconnected { input },
-                });
-            }
+            self.update_connection(events);
             self.assets.update(|slot, version| events(Event::Asset { slot: slot.into(), version }));
             if !self.tables.ready() || !self.assets.ready() {
                 return Ok(Progress::Wait(WaitFor::default()));
@@ -197,20 +134,12 @@ where
             let notification = source.notification();
             let index = match self.next {
                 Some(index) => index,
-                None => match source.newest()? {
-                    // After the last grain of the output, if the flow already existed.
-                    Some(newest) => {
-                        let head = self.outputs.iter().filter_map(VideoOutput::head).max();
-                        head.map_or(newest, |head| newest.max(head + 1))
-                    }
-                    // The flow is empty. This index is never reached, but the check finds a closed flow.
-                    None => u64::MAX,
-                },
+                None => first_index(source, &self.outputs)?,
             };
             match source.check(index)? {
                 Availability::Ready => self.start(index)?,
                 Availability::Pending => {
-                    if index != u64::MAX {
+                    if index != NEVER {
                         self.next = Some(index);
                     }
                     return Ok(Progress::Wait(WaitFor { flow: Some(notification) }));
@@ -224,6 +153,19 @@ where
                 }
             }
         }
+    }
+
+    fn update_connection(&mut self, events: &Events) {
+        if !self.input.update() {
+            return;
+        }
+        self.next = None;
+        let flow_id = self.input.connection().map(|connection| connection.flow_id.clone());
+        let input = self.input.name.clone();
+        events(match flow_id {
+            Some(flow_id) => Event::Connected { input, flow_id },
+            None => Event::Disconnected { input },
+        });
     }
 
     fn start(&mut self, index: u64) -> Result<()> {
@@ -244,12 +186,7 @@ where
             self.frames.push(output.open(index)?);
         }
 
-        self.schedule.progress.store(tick.time, Ordering::Relaxed);
-        if let Some(new) = self.schedule.incoming.take()
-            && let Some(old) = self.params.replace(new)
-        {
-            self.schedule.incoming.give_back(old);
-        }
+        self.update_schedule(tick);
         let params = self.params.as_ref().expect("a loop starts with a schedule").at(tick.time);
         self.tables.update();
         let values = (self.prepare)(tick, params, &self.tables, &self.assets);
@@ -271,6 +208,15 @@ where
         }
         self.current = Some(Current { index, started, input_time });
         Ok(())
+    }
+
+    fn update_schedule(&mut self, tick: Tick) {
+        self.schedule.progress.store(tick.time, Ordering::Relaxed);
+        if let Some(new) = self.schedule.incoming.take()
+            && let Some(old) = self.params.replace(new)
+        {
+            self.schedule.incoming.give_back(old);
+        }
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -298,6 +244,14 @@ where
         self.next = Some(last + 1);
         self.outputs.iter_mut().try_for_each(|output| output.skip(last))
     }
+}
+
+fn first_index(source: &FlowSource, outputs: &[VideoOutput]) -> Result<u64> {
+    // The flow is empty. This index is never reached, but the check finds a closed flow.
+    let Some(newest) = source.newest()? else { return Ok(NEVER) };
+    // After the last grain of the output, if the flow already existed.
+    let head = outputs.iter().filter_map(VideoOutput::head).max();
+    Ok(head.map_or(newest, |head| newest.max(head + 1)))
 }
 
 impl<Params, Prepare, Process, Values> Run<Params> for FollowLoop<Params, Prepare, Process, Values>

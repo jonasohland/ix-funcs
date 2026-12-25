@@ -14,12 +14,13 @@ use crate::{
     AssetLoader, Error, LoadedAsset, Result, TableUpdate,
     assets::AssetSender,
     exchange::Object,
-    follow::Stats,
+    follow::Run,
     input::{Connector, FlowRequest, OldFlows, OpenFlow},
     mxl::Instance,
     schedule::{Schedule, ScheduleLink},
     setup::LoopParts,
-    tables::{Definition, Master, TableResult, TableSender},
+    stats::Stats,
+    tables::{Master, TableDefinition, TableResult, TableSender},
     wait::ThreadCounter,
 };
 
@@ -50,6 +51,23 @@ struct RunningLoop<Params> {
     assets: Vec<AssetSender>,
 }
 
+fn spawn<Params: 'static>(
+    name: String,
+    mut runner: Box<dyn Run<Params>>,
+    counter: ThreadCounter,
+    stop: Arc<AtomicBool>,
+    events: Events,
+) -> Result<JoinHandle<Result<Stats>>> {
+    let run = move || {
+        let result = runner.run_until(&counter, &stop, &events);
+        if let Err(error) = &result {
+            events(Event::Failed { message: error.to_string() });
+        }
+        result
+    };
+    std::thread::Builder::new().name(name).spawn(run).map_err(|error| Error::Io("cannot start a thread".into(), error))
+}
+
 /// An instance whose loops run. Dropping it stops the loops.
 pub struct Running<Params> {
     mxl: Arc<Instance>,
@@ -64,7 +82,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     pub(crate) fn start(
         mxl: Arc<Instance>,
         connectors: Vec<(Connector, usize)>,
-        tables: Vec<Arc<Definition>>,
+        tables: Vec<Arc<TableDefinition>>,
         parts: Vec<LoopParts<Params>>,
         schedule: Schedule<Params>,
         events: Events,
@@ -73,18 +91,8 @@ impl<Params: Clone + Send + 'static> Running<Params> {
             Self { mxl, connectors, tables: Master::new(tables), loops: Vec::new(), stop: Arc::default() };
         for (position, part) in parts.into_iter().enumerate() {
             part.schedule.incoming.send(Object::new(schedule.clone()));
-            let mut runner = part.runner;
-            let (counter, stop, events) = (part.counter.clone(), running.stop.clone(), events.clone());
-            let thread = std::thread::Builder::new()
-                .name(format!("loop-{position}"))
-                .spawn(move || {
-                    let result = runner.run_until(&counter, &stop, &events);
-                    if let Err(error) = &result {
-                        events(Event::Failed { message: error.to_string() });
-                    }
-                    result
-                })
-                .map_err(|error| Error::Io("cannot start a thread".into(), error))?;
+            let name = format!("loop-{position}");
+            let thread = spawn(name, part.runner, part.counter.clone(), running.stop.clone(), events.clone())?;
             running.loops.push(RunningLoop {
                 thread: Some(thread),
                 counter: part.counter,
@@ -159,7 +167,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     /// Changes rows of the tables. Each loop uses all of them from its next tick on. If a row is
     /// invalid, nothing changes. The first update must be a snapshot, and the loops start after it.
     /// Before it and after an invalid snapshot, other updates are ignored.
-    pub fn update_tables(&mut self, update: TableUpdate) -> std::result::Result<TableResult, InvalidField> {
+    pub fn update_tables(&mut self, update: TableUpdate) -> Result<TableResult, InvalidField> {
         let result = self.tables.update(update, self.loops.iter_mut().map(|running| &mut running.tables));
         if update.snapshot && result.is_ok() {
             // A loop can be waiting for its first rows.
@@ -186,7 +194,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
         sha256: [u8; 32],
         size: u64,
         info: Option<&prost_types::Any>,
-    ) -> std::result::Result<AssetLoader, InvalidField> {
+    ) -> Result<AssetLoader, InvalidField> {
         let sender = self.loops.iter().flat_map(|running| &running.assets).find(|asset| asset.definition.name == slot);
         let sender =
             sender.ok_or_else(|| InvalidField::new("slot", format!("the function has no asset slot {slot}")))?;

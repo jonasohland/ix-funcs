@@ -1,8 +1,12 @@
 //! The protobuf messages that all media functions share, and the conversion of messages to C structs.
 
+mod any;
 pub mod convert;
+mod error;
 
-pub use convert::{InvalidField, ToNative};
+pub use any::unpack;
+pub use convert::ToNative;
+pub use error::InvalidField;
 
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/ix.v1.rs"));

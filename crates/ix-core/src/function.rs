@@ -17,7 +17,7 @@ pub trait MediaFunction: 'static {
 
     /// Checks rules that depend on several fields of the config. It is called before the current
     /// instance is stopped, so an error does not interrupt it. The path starts in the config.
-    fn check(_config: &<Self::Config as ToNative>::Native) -> std::result::Result<(), InvalidField> {
+    fn check(_config: &<Self::Config as ToNative>::Native) -> Result<(), InvalidField> {
         Ok(())
     }
 
@@ -27,7 +27,7 @@ pub trait MediaFunction: 'static {
     fn check_params(
         _config: &<Self::Config as ToNative>::Native,
         _params: &NativeParams<Self>,
-    ) -> std::result::Result<(), InvalidField>
+    ) -> Result<(), InvalidField>
     where
         Self: Sized,
     {
