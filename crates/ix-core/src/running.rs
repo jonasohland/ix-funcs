@@ -9,8 +9,13 @@ use std::{
 };
 
 use crate::{
-    Error, Result, exchange::Exchange, follow::Stats, input::Connector, mxl::Instance, schedule::Schedule,
-    setup::LoopParts, wait::ThreadCounter,
+    Error, Result,
+    follow::Stats,
+    input::Connector,
+    mxl::Instance,
+    schedule::{Schedule, ScheduleLink},
+    setup::LoopParts,
+    wait::ThreadCounter,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,7 +35,9 @@ pub(crate) type Events = Arc<dyn Fn(Event) + Send + Sync>;
 struct RunningLoop<Params> {
     thread: Option<JoinHandle<Result<Stats>>>,
     counter: ThreadCounter,
-    schedule: Arc<Exchange<Schedule<Params>>>,
+    schedule: Arc<ScheduleLink<Params>>,
+    /// The last schedule that was sent to the loop.
+    current: Schedule<Params>,
 }
 
 /// An instance whose loops run. Dropping it stops the loops.
@@ -52,7 +59,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     ) -> Result<Self> {
         let mut running = Self { mxl, connectors, loops: Vec::new(), stop: Arc::default() };
         for (position, part) in parts.into_iter().enumerate() {
-            part.schedule.send(Box::new(schedule.clone()));
+            part.schedule.incoming.send(Box::new(schedule.clone()));
             let mut runner = part.runner;
             let (counter, stop, events) = (part.counter.clone(), running.stop.clone(), events.clone());
             let thread = std::thread::Builder::new()
@@ -65,7 +72,12 @@ impl<Params: Clone + Send + 'static> Running<Params> {
                     result
                 })
                 .map_err(|error| Error::Io("cannot start a thread".into(), error))?;
-            running.loops.push(RunningLoop { thread: Some(thread), counter: part.counter, schedule: part.schedule });
+            running.loops.push(RunningLoop {
+                thread: Some(thread),
+                counter: part.counter,
+                schedule: part.schedule,
+                current: schedule.clone(),
+            });
         }
         Ok(running)
     }
@@ -100,10 +112,13 @@ impl<Params: Clone + Send + 'static> Running<Params> {
         self.connectors.iter().for_each(|(connector, _)| connector.collect());
     }
 
-    /// Replaces the parameters of all loops.
-    pub fn set_schedule(&self, schedule: Schedule<Params>) {
-        for running in &self.loops {
-            running.schedule.send(Box::new(schedule.clone()));
+    /// Replaces the parameters of all loops from the first time in the schedule on. A loop that is
+    /// behind this time uses the previous parameters until then.
+    pub fn set_schedule(&mut self, schedule: Schedule<Params>) {
+        for running in &mut self.loops {
+            let progress = running.schedule.progress.load(Ordering::Relaxed);
+            running.current = running.current.followed_by(&schedule, progress);
+            running.schedule.incoming.send(Box::new(running.current.clone()));
         }
     }
 

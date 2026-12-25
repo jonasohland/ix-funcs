@@ -93,7 +93,7 @@ A similar message is in the tests of the generator. The area of a meter is relat
 
 ### Checks
 
-The generated code checks limits, counts and required fields. An error has the path of the field, for example `tiles[1].overlays[0].meter.channels[1]: 64 is above the maximum 63`. Rules that depend on several fields or on a connection are written by hand in Rust, for example that the channel of a meter exists in the connected audio flow. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
+The generated code checks limits, counts and required fields. An error has the path of the field, for example `tiles[1].overlays[0].meter.channels[1]: 64 is above the maximum 63`. Rules that depend on several fields or on a connection are written by hand in Rust. Rules for the fields are in `MediaFunction::check` and `MediaFunction::check_params`, for example that a tile uses an input that the config has. `check_params` does not get the connected flows. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
 
 A flow can be connected or replaced after this check. A channel can then be missing, and the input provides silence for it.
 

@@ -25,6 +25,8 @@ struct Link {
 }
 
 struct Active<F: MediaFunction> {
+    /// The last state that was applied.
+    revision: u64,
     name: String,
     outputs: Vec<OutputFlow>,
     config: F::Config,
@@ -34,6 +36,7 @@ struct Active<F: MediaFunction> {
 
 /// A state that has been checked.
 struct Desired<F: MediaFunction> {
+    revision: u64,
     name: String,
     outputs: Vec<OutputFlow>,
     config: F::Config,
@@ -61,12 +64,17 @@ impl<F: MediaFunction> Manager<F> {
         std::mem::take(&mut self.messages)
     }
 
+    /// The last state that was applied, or 0 without an instance.
+    pub fn revision(&self) -> u64 {
+        self.active.as_ref().map_or(0, |active| active.revision)
+    }
+
     pub fn is_opening(&self) -> bool {
         self.active.as_ref().is_some_and(|active| active.links.values().any(|link| !link.open))
     }
 
     pub fn apply(&mut self, state: DesiredState) {
-        let (outcome, error) = match state.instance.map(check::<F>).transpose() {
+        let (outcome, error) = match state.instance.map(|instance| check::<F>(state.revision, instance)).transpose() {
             Err(error) => (Outcome::Rejected, error.to_string()),
             Ok(None) => {
                 self.stop();
@@ -103,6 +111,7 @@ impl<F: MediaFunction> Manager<F> {
             let active = self.active.as_mut().expect("the instance is active");
             check_inputs(&active.running, &connections).map_err(Failure::Rejected)?;
             active.running.set_schedule(desired.schedule);
+            active.revision = desired.revision;
         } else {
             // The new instance can have the same output flows, so the old one ends first.
             self.stop();
@@ -126,6 +135,7 @@ impl<F: MediaFunction> Manager<F> {
             check_inputs(&running, &connections).map_err(|error| Failure::Failed(error.to_string()))?;
             tracing::info!("created the instance {}", desired.name);
             self.active = Some(Active {
+                revision: desired.revision,
                 name: desired.name,
                 outputs: desired.outputs,
                 config: desired.config,
@@ -261,7 +271,7 @@ fn check_inputs<Params: Clone + Send + 'static>(
 }
 
 /// Checks everything that does not need the instance.
-fn check<F: MediaFunction>(mut instance: Instance) -> Result<Desired<F>, InvalidField> {
+fn check<F: MediaFunction>(revision: u64, mut instance: Instance) -> Result<Desired<F>, InvalidField> {
     if instance.name.is_empty() {
         return Err(InvalidField::missing("name"));
     }
@@ -279,11 +289,14 @@ fn check<F: MediaFunction>(mut instance: Instance) -> Result<Desired<F>, Invalid
     F::check(&native).map_err(|error| error.within("config"))?;
     let mut sets = Vec::with_capacity(instance.schedule.len());
     for (index, entry) in instance.schedule.iter().enumerate() {
-        let (_, params) = decode::<F::Params>(entry.params.as_ref(), &format!("schedule[{index}].params"))?;
+        let path = format!("schedule[{index}].params");
+        let (_, params) = decode::<F::Params>(entry.params.as_ref(), &path)?;
+        F::check_params(&native, &params).map_err(|error| error.within(&path))?;
         sets.push((entry.time, params));
     }
     let schedule = Schedule::new(sets).map_err(|error| InvalidField::new("schedule", error.to_string()))?;
     Ok(Desired {
+        revision,
         name: instance.name,
         outputs: instance.outputs,
         config,
@@ -334,7 +347,7 @@ mod tests {
                     params: Some(Any::from_msg(&proto::Params::default()).unwrap()),
                 }],
             };
-            check::<Invert>(instance).map(|desired| desired.outputs).unwrap()
+            check::<Invert>(1, instance).map(|desired| desired.outputs).unwrap()
         };
         assert_eq!(outputs(["fill", "key"]), outputs(["key", "fill"]));
     }

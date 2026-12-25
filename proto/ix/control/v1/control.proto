@@ -26,6 +26,9 @@ message FunctionMessage {
 // to one second for this. The message is missing if there is no connection at this time.
 message Failure {
   string error = 1;
+  // The last state that was applied, or 0 if there is no instance. The error can also have another
+  // cause, such as the GPU, or a parameter set from an earlier state that was still in use.
+  uint64 revision = 2;
 }
 
 message Registration {
@@ -54,7 +57,9 @@ message Instance {
   google.protobuf.Any config = 3;
   // An input that is not in the list has no flow.
   repeated Connection connections = 4;
-  // Needs at least one entry. The times must be in ascending order.
+  // Needs at least one entry. The times must be in ascending order. A running instance uses the
+  // previous schedule until the first time in the new one, because its grains can be older than the
+  // current time.
   repeated ScheduledParams schedule = 5;
 }
 
@@ -69,7 +74,7 @@ message Connection {
 }
 
 message ScheduledParams {
-  // TAI time in nanoseconds. The first entry is also used before its time.
+  // TAI time in nanoseconds. A new instance also uses the first entry before its time.
   uint64 time = 1;
   // A message of the type `Params` of the function.
   google.protobuf.Any params = 2;

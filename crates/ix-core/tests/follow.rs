@@ -248,13 +248,21 @@ fn a_schedule_takes_effect_at_its_time() {
     let instance = Instance::open(&domain.0).unwrap();
     let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
     write(&mut writer, 1000, 0);
-    let function = Function::connected(&domain);
+    let mut function = Function::connected(&domain);
     let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
     assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
 
     let time = |index: u64| index * 20_000_000;
     function.running.set_schedule(Schedule::new(vec![(0, 1), (time(1003), 2), (time(1005) + 1, 3)]).unwrap());
     for (index, expected) in [(1001, 0), (1002, 0), (1003, 1), (1004, 1), (1005, 1), (1006, 2)] {
+        write(&mut writer, index, 0);
+        assert_eq!(wait_for(&mut reader, index), Availability::Ready);
+        assert_eq!(first_byte(&mut reader, index), expected, "{index}");
+    }
+
+    // The previous set is used until the first time in the new schedule.
+    function.running.set_schedule(Schedule::new(vec![(time(1008), 4)]).unwrap());
+    for (index, expected) in [(1007, 2), (1008, 3)] {
         write(&mut writer, index, 0);
         assert_eq!(wait_for(&mut reader, index), Availability::Ready);
         assert_eq!(first_byte(&mut reader, index), expected, "{index}");

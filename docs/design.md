@@ -28,6 +28,7 @@ impl MediaFunction for VideoInvert {
     type Params = proto::Params;
 
     fn check(config: &ix_video_invert_config) -> Result<(), InvalidField> { ... }
+    fn check_params(config: &ix_video_invert_config, params: &ix_video_invert_params) -> Result<(), InvalidField> { ... }
     fn setup(config: &ix_video_invert_config, setup: &mut Setup<ix_video_invert_params>) -> Result<()> { ... }
 }
 
@@ -165,7 +166,7 @@ The function answers each revision that it processes with a result:
 | Rejected | The state is invalid, and nothing has changed. The error has the path of the wrong field, for example `schedule[1].params.tiles[2].area.width` |
 | Failed | The state is valid, but the instance could not be created. The process is empty |
 
-Limits of single fields are checked during the conversion to C structs. `MediaFunction::check` checks rules that depend on several fields of the config, before the current instance is stopped.
+Limits of single fields are checked during the conversion to C structs. `MediaFunction::check` checks rules that depend on several fields of the config, before the current instance is stopped. `MediaFunction::check_params` does the same for each parameter set in the schedule, and also gets the config.
 
 The names of the inputs and outputs are only known when an instance exists. If they are wrong in a state that creates a new instance, the result is therefore "failed".
 
@@ -173,7 +174,7 @@ Opening a flow is not part of the result, because the flow may not exist yet. Th
 
 ### Messages from the function
 
-The function sends the registration, the results and the states of the inputs on the same stream. After a new connection, it sends the states of all inputs again. If a loop fails, the function sends the error as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
+The function sends the registration, the results and the states of the inputs on the same stream. After a new connection, it sends the states of all inputs again. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
 
 ### Lost connection
 

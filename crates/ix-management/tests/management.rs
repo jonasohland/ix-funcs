@@ -12,7 +12,10 @@ use ix_core::{
     video::{Accepts, Location},
 };
 use ix_management::{Error, Settings, serve};
-use ix_proto::v1::{Colorspace, Range, VideoFormat};
+use ix_proto::{
+    InvalidField,
+    v1::{Colorspace, Range, VideoFormat},
+};
 use ix_testing::{Domain, Invert, format, proto, read, write};
 use mock_control_plane::{ControlPlane, Session, state_from_json};
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
@@ -298,6 +301,55 @@ async fn continues_without_the_control_plane() {
     function.stop().await;
 }
 
+/// Accepts only an offset below the width of the picture.
+struct Checked;
+
+impl MediaFunction for Checked {
+    const NAME: &str = "testing-checked";
+    const VERSION: &str = "0";
+    type Config = proto::Config;
+    type Params = proto::Params;
+
+    fn check_params(
+        config: &proto::native::ix_testing_config,
+        params: &proto::native::ix_testing_params,
+    ) -> Result<(), InvalidField> {
+        if params.offset < config.format.width {
+            return Ok(());
+        }
+        Err(InvalidField::new("offset", "is not below the width"))
+    }
+
+    fn setup(
+        config: &proto::native::ix_testing_config,
+        setup: &mut Setup<proto::native::ix_testing_params>,
+    ) -> ix_core::Result<()> {
+        Invert::setup(config, setup)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_all_parameter_sets_of_a_state() {
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let mut control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
+    let function = Function::start_as::<Checked>(&domain, &control_plane);
+    let mut session = accept(&mut control_plane).await;
+    let mut desired = instance();
+    desired.schedule = vec![params(0, 95)];
+    expect_applied(&mut session, 1, desired.clone()).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+
+    desired.schedule = vec![params(0, 1), params(1, 96)];
+    let result = apply(&mut session, 2, desired).await;
+    assert_eq!((result.outcome(), &*result.instance), (Outcome::Rejected, "invert"));
+    assert_eq!(result.error, "schedule[1].params.offset: is not below the width");
+
+    write(&mut input, 1000, 0);
+    assert_eq!(read(&mut domain.open_flow(OUTPUT), 1000), Some(255_u8.wrapping_add(95)));
+    function.stop().await;
+}
+
 /// Fails in the first tick.
 struct Failing;
 
@@ -335,10 +387,15 @@ async fn reports_a_failed_loop_before_it_ends() {
     let mut session = accept(&mut control_plane).await;
     expect_applied(&mut session, 1, instance()).await;
     expect_input(&mut session, INPUT, State::Connected).await;
+    expect_applied(&mut session, 2, instance()).await;
+    let mut invalid = instance();
+    invalid.schedule.clear();
+    assert_eq!(apply(&mut session, 3, invalid).await.outcome(), Outcome::Rejected);
     write(&mut input, 1000, 1);
 
     let Message::Failure(failure) = receive(&mut session).await else { panic!("the message is not a failure") };
     assert!(failure.error.contains("test"), "{}", failure.error);
+    assert_eq!(failure.revision, 2);
     assert!(timeout(Duration::from_secs(5), session.receive()).await.unwrap().is_none());
     // The function also ends if the control plane does not end the connection.
     let result = timeout(Duration::from_secs(5), function.task).await.unwrap().unwrap();

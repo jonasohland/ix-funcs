@@ -12,14 +12,13 @@ use std::{
 
 use crate::{
     Availability, Result, Tick, Validity,
-    exchange::Exchange,
     gpu::Stream,
     input::VideoInput,
     mxl::Instance,
     output::VideoOutput,
     processor::{Info, Processor},
     running::{Event, Events},
-    schedule::Schedule,
+    schedule::{Schedule, ScheduleLink},
     video::Frame,
     wait::{ThreadCounter, WaitFor},
 };
@@ -109,7 +108,7 @@ pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
     frames: Vec<Frame>,
     /// Is empty until the first tick.
     params: Option<Box<Schedule<Params>>>,
-    schedule: Arc<Exchange<Schedule<Params>>>,
+    schedule: Arc<ScheduleLink<Params>>,
     /// Is empty until the source has a grain.
     next: Option<u64>,
     current: Option<Current>,
@@ -130,7 +129,7 @@ where
         process: Process,
         input: VideoInput,
         outputs: Vec<VideoOutput>,
-        schedule: Arc<Exchange<Schedule<Params>>>,
+        schedule: Arc<ScheduleLink<Params>>,
         mxl: Arc<Instance>,
     ) -> Self {
         let stats = Stats {
@@ -233,10 +232,11 @@ where
             self.frames.push(output.open(index)?);
         }
 
-        if let Some(new) = self.schedule.take()
+        self.schedule.progress.store(tick.time, Ordering::Relaxed);
+        if let Some(new) = self.schedule.incoming.take()
             && let Some(old) = self.params.replace(new)
         {
-            self.schedule.give_back(old);
+            self.schedule.incoming.give_back(old);
         }
         let params = self.params.as_ref().expect("a loop starts with a schedule").at(tick.time);
         let values = (self.prepare)(tick, params);

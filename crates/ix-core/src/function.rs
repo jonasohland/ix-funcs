@@ -21,6 +21,19 @@ pub trait MediaFunction: 'static {
         Ok(())
     }
 
+    /// Checks rules that depend on several fields of the parameters, or on the config. It is called
+    /// for each set in a schedule, after `check`. An error rejects the state, and nothing changes.
+    /// The path starts in the parameters.
+    fn check_params(
+        _config: &<Self::Config as ToNative>::Native,
+        _params: &NativeParams<Self>,
+    ) -> std::result::Result<(), InvalidField>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
+
     /// Declares the inputs, outputs and loops.
     fn setup(config: &<Self::Config as ToNative>::Native, setup: &mut Setup<NativeParams<Self>>) -> Result<()>
     where

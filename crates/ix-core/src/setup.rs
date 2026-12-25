@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::{
     Error, Result, Tick,
-    exchange::Exchange,
     follow::{FollowLoop, Run},
     gpu::Stream,
     input::{Connector, VideoInput, video_input},
@@ -12,7 +11,7 @@ use crate::{
     output::VideoOutput,
     processor::{Processor, Slot, Slots},
     running::{Event, Running},
-    schedule::Schedule,
+    schedule::{Schedule, ScheduleLink},
     video::{Accepts, Location, VideoFormat},
     wait::ThreadCounter,
 };
@@ -47,7 +46,7 @@ pub struct Loop<Prepare, Process> {
 pub(crate) struct LoopParts<Params> {
     pub runner: Box<dyn Run<Params>>,
     pub counter: ThreadCounter,
-    pub schedule: Arc<Exchange<Schedule<Params>>>,
+    pub schedule: Arc<ScheduleLink<Params>>,
 }
 
 pub struct Setup<Params> {
@@ -159,7 +158,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         let counter = ThreadCounter::default();
         let uses_gpu = slots.inputs.iter().chain(&slots.outputs).any(|slot| slot.location == Location::Gpu);
         let stream = if uses_gpu { Some(Stream::new(self.gpu()?, counter.shared())?) } else { None };
-        let schedule = Arc::<Exchange<Schedule<Params>>>::default();
+        let schedule = Arc::<ScheduleLink<Params>>::default();
         let runner = FollowLoop::new(
             stream,
             declaration.prepare,

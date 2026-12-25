@@ -61,7 +61,7 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 | `connect(input, flow_id)` | Opens a flow, checks its format and passes it to the loop. It blocks |
 | `disconnect(input)` | Removes the flow from the input. The loop reports when it does not use the flow anymore |
 | `collect()` | Releases flows that the loops do not use anymore |
-| `set_schedule(schedule)` | Replaces the parameters of all loops |
+| `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |
 | `stop()` | Ends the loops after their current tick |
 
 The loops report events by calling a function that is passed to `start`. It must not block.
@@ -100,7 +100,9 @@ If a grain is lost, a `follow` loop commits an invalid grain. A `timeline` loop 
 - Parameters are what the control plane has set, for example the layout of a multiviewer. They are part of the desired state.
 - Values are what `prepare` has calculated for this tick, for example the mix amount or the current area of a tile that moves. The control plane does not know them.
 
-The management layer passes a schedule to the core: a list of complete parameter sets, ordered by TAI time. The first entry is the set that is active now. The entries after it are changes in the future. In each tick, a loop uses the last entry whose time is not after the time of the tick. A new schedule replaces the old one completely.
+The management layer passes a schedule to the core: a list of complete parameter sets, ordered by TAI time. The first entry is the set that is active now. The entries after it are changes in the future. In each tick, a loop uses the last entry whose time is not after the time of the tick. A new schedule replaces the old one from its first time on.
+
+A loop can process grains that are older than the current time, because of the latency upstream. When the management layer passes on a new schedule, the core therefore keeps the old sets that a loop still needs before the first time in the new one. It keeps at most 128 old sets, so that the list does not grow while a loop has no input. A new instance has no old sets and uses the first entry also before its time.
 
 The control plane sends the complete schedule after each change. Example: a cut is scheduled in one second, and the operator then moves a fader. Both the active set and the scheduled set must get the new fader value, or the scheduled set would reset the fader when it takes effect. The control plane has the list of changes and calculates all sets from it. The function does not merge changes.
 

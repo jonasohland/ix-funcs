@@ -126,7 +126,8 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
         }
     };
     if let (Err(error), Some(sender)) = (&result, outgoing) {
-        let failure = report_failure(error.to_string(), sender, &mut incoming);
+        let failure =
+            report_failure(Failure { error: error.to_string(), revision: manager.revision() }, sender, &mut incoming);
         if tokio::time::timeout(LAST_MESSAGE_TIMEOUT, failure).await.is_err() {
             tracing::warn!("the control plane has not ended the connection after the last message");
         }
@@ -137,8 +138,12 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
 }
 
 /// Returns when the control plane has ended the connection, because it has then read the message.
-async fn report_failure(error: String, sender: mpsc::Sender<FunctionMessage>, incoming: &mut mpsc::Receiver<Incoming>) {
-    let message = FunctionMessage { message: Some(Message::Failure(Failure { error })) };
+async fn report_failure(
+    failure: Failure,
+    sender: mpsc::Sender<FunctionMessage>,
+    incoming: &mut mpsc::Receiver<Incoming>,
+) {
+    let message = FunctionMessage { message: Some(Message::Failure(failure)) };
     if sender.send(message).await.is_err() {
         return;
     }
