@@ -15,7 +15,7 @@ use prost_reflect::DescriptorPool;
 
 #[cfg(feature = "build")]
 pub use build::Build;
-pub use header::header;
+pub use header::{header, header_path, write_headers};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -57,20 +57,10 @@ impl Files {
     }
 }
 
-/// The path of the C header for a `.proto` file.
-pub fn header_path(proto: &str) -> String {
-    format!("{}.native.h", proto.strip_suffix(".proto").unwrap_or(proto))
-}
-
 fn write(path: &Path, content: &str) -> Result<()> {
     let error = |error| Error::Io(path.into(), error);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(error)?;
     }
     std::fs::write(path, content).map_err(error)
-}
-
-/// Writes the C header for each file to the directory.
-pub fn write_headers(files: &Files, names: &[&str], directory: &Path) -> Result<()> {
-    names.iter().try_for_each(|name| write(&directory.join(header_path(name)), &header(files, name)?))
 }

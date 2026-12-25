@@ -1,9 +1,20 @@
-use std::fmt::Write;
+use std::{fmt::Write, path::Path};
 
 use crate::{
-    Files, Result, header_path,
-    model::{Enum, Field, FieldKind, File, Member},
+    Files, Result,
+    model::{Enum, Field, FieldKind, File, Member, Message},
+    write,
 };
+
+/// The path of the C header for a `.proto` file.
+pub fn header_path(proto: &str) -> String {
+    format!("{}.native.h", proto.strip_suffix(".proto").unwrap_or(proto))
+}
+
+/// Writes the C header for each file to the directory.
+pub fn write_headers(files: &Files, names: &[&str], directory: &Path) -> Result<()> {
+    names.iter().try_for_each(|name| write(&directory.join(header_path(name)), &header(files, name)?))
+}
 
 /// The C header for a file.
 pub fn header(files: &Files, name: &str) -> Result<String> {
@@ -16,28 +27,8 @@ pub fn header(files: &Files, name: &str) -> Result<String> {
     for import in &file.imports {
         let _ = writeln!(out, "#include <{}>", header_path(import));
     }
-    for item in &file.enums {
-        write_enum(&mut out, item);
-    }
-    for message in &file.messages {
-        for member in &message.members {
-            if let Member::OneOf { tag, .. } = member {
-                write_enum(&mut out, tag);
-            }
-        }
-        let _ = writeln!(out, "\ntypedef struct {}\n{{", message.name);
-        for member in &message.members {
-            match member {
-                Member::Field(field) => write_field(&mut out, field, "    "),
-                Member::OneOf { name, tag, fields } => {
-                    let _ = writeln!(out, "    uint32_t {name}; /* {} */\n    union\n    {{", tag.name);
-                    fields.iter().for_each(|field| write_field(&mut out, field, "        "));
-                    out.push_str("    };\n");
-                }
-            }
-        }
-        let _ = writeln!(out, "}} {};", message.name);
-    }
+    file.enums.iter().for_each(|item| write_enum(&mut out, item));
+    file.messages.iter().for_each(|message| write_message(&mut out, message));
     Ok(out)
 }
 
@@ -47,6 +38,26 @@ fn write_enum(out: &mut String, item: &Enum) {
         let _ = writeln!(out, "    {name} = {value},");
     }
     let _ = writeln!(out, "}} {};", item.name);
+}
+
+fn write_message(out: &mut String, message: &Message) {
+    for member in &message.members {
+        if let Member::OneOf { tag, .. } = member {
+            write_enum(out, tag);
+        }
+    }
+    let _ = writeln!(out, "\ntypedef struct {}\n{{", message.name);
+    for member in &message.members {
+        match member {
+            Member::Field(field) => write_field(out, field, "    "),
+            Member::OneOf { name, tag, fields } => {
+                let _ = writeln!(out, "    uint32_t {name}; /* {} */\n    union\n    {{", tag.name);
+                fields.iter().for_each(|field| write_field(out, field, "        "));
+                out.push_str("    };\n");
+            }
+        }
+    }
+    let _ = writeln!(out, "}} {};", message.name);
 }
 
 fn write_field(out: &mut String, field: &Field, indent: &str) {
@@ -61,7 +72,7 @@ fn write_field(out: &mut String, field: &Field, indent: &str) {
         }
         FieldKind::Bytes { max_length } => writeln!(out, "{indent}uint8_t {name}[{max_length}];"),
     };
-    if field.max_count.is_some() || matches!(field.kind, FieldKind::Bytes { .. }) {
+    if field.has_count() {
         let _ = writeln!(out, "{indent}uint32_t {name}_count;");
     }
 }

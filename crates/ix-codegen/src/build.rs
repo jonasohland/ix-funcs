@@ -42,35 +42,42 @@ impl Build {
         }
         let files = Files::parse(&self.includes, names)?;
 
-        // C headers of all files, because bindgen also reads the imported ones.
         let headers = directory.join("include");
-        let all: Vec<&str> = files.set.file.iter().map(|file| file.name()).collect();
-        let own: Vec<&str> = all.into_iter().filter(|name| !name.starts_with("google/protobuf/")).collect();
-        write_headers(&files, &own, &headers)?;
+        Self::generate_headers(&files, &headers)?;
+        self.generate_messages(&files, directory)?;
+        names.iter().try_for_each(|name| self.append_native(&files, name, &headers, directory))
+    }
 
+    /// Writes the C headers of all files, because bindgen also reads the imported ones.
+    fn generate_headers(files: &Files, headers: &Path) -> Result<()> {
+        let names = files.set.file.iter().map(|file| file.name());
+        let own: Vec<&str> = names.filter(|name| !name.starts_with("google/protobuf/")).collect();
+        write_headers(files, &own, headers)
+    }
+
+    fn generate_messages(&self, files: &Files, directory: &Path) -> Result<()> {
         let mut config = prost_build::Config::new();
         config.out_dir(directory).enable_type_names();
         for (package, path) in &self.externs {
             config.extern_path(format!(".{package}"), path);
         }
         // prost needs the imported messages too, but does not generate external ones.
-        config.compile_fds(files.set.clone()).map_err(|error| Error::Io(directory.into(), error))?;
+        config.compile_fds(files.set.clone()).map_err(|error| Error::Io(directory.into(), error))
+    }
 
-        for name in names {
-            let descriptor = files.pool.get_file_by_name(name).expect("the file was parsed");
-            let path = directory.join(format!("{}.rs", descriptor.package_name()));
-            let messages = std::fs::read_to_string(&path).map_err(|error| Error::Io(path.clone(), error))?;
-            let native = self.bindings(&headers, name)?;
-            let conversions = rust::conversions(&files, name, &self.runtime)?;
-            write(
-                &path,
-                &format!(
-                    "{messages}\n#[allow(non_camel_case_types, non_upper_case_globals, clippy::all)]\n\
-                     pub mod native {{\n{native}}}\n{conversions}"
-                ),
-            )?;
-        }
-        Ok(())
+    fn append_native(&self, files: &Files, name: &str, headers: &Path, directory: &Path) -> Result<()> {
+        let descriptor = files.pool.get_file_by_name(name).expect("the file was parsed");
+        let path = directory.join(format!("{}.rs", descriptor.package_name()));
+        let messages = std::fs::read_to_string(&path).map_err(|error| Error::Io(path.clone(), error))?;
+        let native = self.bindings(headers, name)?;
+        let conversions = rust::conversions(files, name, &self.runtime)?;
+        write(
+            &path,
+            &format!(
+                "{messages}\n#[allow(non_camel_case_types, non_upper_case_globals, clippy::all)]\n\
+                 pub mod native {{\n{native}}}\n{conversions}"
+            ),
+        )
     }
 
     fn bindings(&self, headers: &Path, name: &str) -> Result<String> {
