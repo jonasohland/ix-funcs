@@ -7,25 +7,23 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc::{RecvTimeoutError, sync_channel},
     },
     time::Duration,
 };
 
 use ix_core::{
-    follow::{End, FollowLoop},
-    gpu::GpuProcess,
+    Context, Event, Loop, Schedule, Setup,
+    gpu::Native,
     mxl::Instance,
-    sink::FlowSink,
-    source::FlowSource,
-    wait::ThreadCounter,
+    video::{self, Accepts, Location, VideoFormat},
 };
-use ix_processor::{Processor, ffi};
-use ix_proto::{
-    ToNative,
-    v1::{Pixel, Rational, VideoFormat},
-};
-use serde_json::json;
+use ix_processor::ffi;
+use ix_proto::ToNative;
+use proto::native::{ix_video_invert_config as Config, ix_video_invert_params as Params};
 
+// The message `Config` is not used until it comes from the control plane.
+#[allow(dead_code)]
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/ix.video_invert.v1.rs"));
 }
@@ -36,6 +34,13 @@ unsafe extern "C" {
 
 const GPU: i32 = 0;
 const RETRY: Duration = Duration::from_millis(50);
+
+fn setup(config: &Config, setup: &mut Setup<Params>) -> ix_core::Result<()> {
+    let input = setup.video_input("input", Location::Gpu, Accepts::Only(config.format))?;
+    let output = setup.video_output("output", Location::Gpu, &config.format)?;
+    let process = unsafe { Native::new(&*ix_video_invert(), config, setup.gpu()?) }?;
+    setup.follow(input, Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &Params| (), process })
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -51,100 +56,72 @@ fn main() -> Result<(), Box<dyn Error>> {
         signal_hook::flag::register(signal, stop.clone())?;
     }
 
-    let instance = Instance::open(domain)?;
-    let Some(source) = open_input(&instance, input_id, &stop) else {
+    let mxl = Instance::open(domain)?;
+    // The control plane will send the config and the parameters.
+    let Some(format) = input_format(&mxl, input_id, &stop)? else {
         return Ok(());
     };
-
-    let mut definition = instance.flow_definition(input_id)?;
-    let format = video_format(&definition)?;
-    definition["id"] = json!(output_id);
-    definition["label"] = json!("video-invert");
-    definition["description"] = json!("video-invert");
-    definition["tags"]["urn:x-nmos:tag:grouphint/v1.0"] = json!([format!("video-invert-{output_id}:Video")]);
-    let sink = FlowSink::create(instance.clone(), &definition)?;
-
-    // The control plane will send these messages.
-    let config = proto::Config { format: Some(format) }.to_native()?;
     let params = proto::Params { enabled: Some(enabled) }.to_native()?;
-    let native =
-        unsafe { Processor::new::<_, proto::native::ix_video_invert_params, ()>(&*ix_video_invert(), &config, GPU) }?;
-    let counter = ThreadCounter::default();
-    let process = GpuProcess::new(
-        GPU,
-        &counter,
-        native,
-        layout(&config.format),
-        params,
-        (source.directory(), source.grain_count()),
-        (sink.directory(), sink.grain_count()),
-    )?;
-
-    let mut invert = FollowLoop::new(source, sink, process, {
-        let instance = instance.clone();
-        move || instance.time()
+    let mut instance = Setup::new(Context {
+        mxl,
+        name: format!("video-invert-{output_id}"),
+        gpu: Some(GPU),
+        outputs: vec![("output".into(), output_id.clone())],
     });
+    setup(&Config { format }, &mut instance)?;
+    let (sender, events) = sync_channel(16);
+    let running = instance.start(Schedule::constant(params), move |event| {
+        let _ = sender.try_send(event);
+    })?;
     tracing::info!("running with {} threads", std::fs::read_dir("/proc/self/task")?.count());
-    while invert.run_until(&counter, &stop)? == End::InputClosed {
-        tracing::info!("the input is closed");
-        let Some(source) = open_input(&instance, input_id, &stop) else {
-            break;
-        };
-        let new = video_format(&instance.flow_definition(input_id)?)?;
-        if new != format {
-            return Err("the format of the input has changed".into());
+
+    let mut connected = false;
+    while !stop.load(Ordering::Relaxed) {
+        if !connected {
+            match running.connect("input", input_id) {
+                Ok(()) => connected = true,
+                Err(error @ ix_core::Error::Format(_)) => return Err(error.into()),
+                Err(error) => tracing::debug!("cannot open the input: {error}"),
+            }
         }
-        invert.reconnect(source, |process, source| process.connect((source.directory(), source.grain_count())))?;
-        tracing::info!("the input is open again");
+        match events.recv_timeout(RETRY) {
+            Ok(Event::Connected { .. }) => {
+                tracing::info!("the input is open");
+                running.collect();
+            }
+            Ok(Event::Closed { .. }) => {
+                tracing::info!("the input is closed");
+                connected = false;
+            }
+            Ok(Event::Failed { .. }) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
     }
 
-    let stats = invert.stats();
-    tracing::info!(
-        "{} grains, {} lost, {} overwritten, {} dropped",
-        stats.grains,
-        stats.lost,
-        stats.overwritten,
-        stats.dropped
-    );
-    if let Some([processing, latency]) = stats.timings() {
-        tracing::info!("processing: median {:.0} us, max {:.0} us", processing.0, processing.1);
-        tracing::info!("input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1);
+    for stats in running.stop()? {
+        tracing::info!(
+            "{} grains, {} lost, {} overwritten, {} dropped",
+            stats.grains,
+            stats.lost,
+            stats.overwritten,
+            stats.dropped
+        );
+        if let Some([processing, latency]) = stats.timings() {
+            tracing::info!("processing: median {:.0} us, max {:.0} us", processing.0, processing.1);
+            tracing::info!("input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1);
+        }
     }
     tracing::info!("ended with {} threads", std::fs::read_dir("/proc/self/task")?.count());
     Ok(())
 }
 
 /// Tries again until the flow exists. Returns `None` if `stop` is set before.
-fn open_input(instance: &Arc<Instance>, flow_id: &str, stop: &AtomicBool) -> Option<FlowSource> {
+fn input_format(mxl: &Instance, flow_id: &str, stop: &AtomicBool) -> ix_core::Result<Option<VideoFormat>> {
     while !stop.load(Ordering::Relaxed) {
-        if let Ok(source) = FlowSource::open(instance.clone(), flow_id) {
-            return Some(source);
+        if let Ok(definition) = mxl.flow_definition(flow_id) {
+            return video::from_definition(&definition).map(Some);
         }
         std::thread::sleep(RETRY);
     }
-    None
-}
-
-fn video_format(definition: &serde_json::Value) -> Result<VideoFormat, Box<dyn Error>> {
-    if definition["media_type"] != "video/v210" {
-        return Err("the input is not v210".into());
-    }
-    let number = |value: &serde_json::Value| value.as_u64().and_then(|value| value.try_into().ok());
-    let rate = &definition["grain_rate"];
-    Ok(VideoFormat {
-        pixel: Some(Pixel::V210.into()),
-        width: number(&definition["frame_width"]),
-        height: number(&definition["frame_height"]),
-        rate: Some(Rational { numerator: number(&rate["numerator"]), denominator: number(&rate["denominator"]) }),
-    })
-}
-
-fn layout(format: &ix_proto::v1::native::ix_video_format) -> ffi::ix_video_layout {
-    ffi::ix_video_layout {
-        pixel: format.pixel,
-        width: format.width,
-        height: format.height,
-        // A v210 line has 128 bytes for each started group of 48 pixels.
-        strides: [format.width.div_ceil(48) * 128, 0],
-    }
+    Ok(None)
 }

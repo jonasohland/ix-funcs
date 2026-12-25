@@ -309,6 +309,7 @@ name = "ix-core"
 version = "0.1.0"
 dependencies = [
  "ix-processor",
+ "ix-proto",
  "libc",
  "mxl",
  "mxl-sys",
@@ -1107,7 +1108,6 @@ dependencies = [
  "ix-processor",
  "ix-proto",
  "prost",
- "serde_json",
  "signal-hook",
  "tracing",
 ]

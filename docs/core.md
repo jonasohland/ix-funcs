@@ -2,7 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has a first part of it: a `follow` loop with one flow source, one flow sink and one processor, `futex_waitv`, and the second mapping for CUDA. `functions/video-invert` uses it. `Setup`, the traits for sources and sinks, `timeline`, the schedule, audio, events and queue sinks do not exist yet. In this version, the uploads and downloads are in the code that calls the processor and not in the input and output.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert` uses it.
+
+These parts do not exist yet: `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected input, a closed input and a failed loop.
 
 ## Model
 
@@ -29,9 +31,9 @@ A function declares its inputs, outputs and loops through `Setup`. All memory is
 ```rust
 pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
     let format = config.format;
-    let a = setup.video_input("a", Location::Gpu, InputOptions::new(Accepts::only(format)));
-    let b = setup.video_input("b", Location::Gpu, InputOptions::new(Accepts::only(format)));
-    let program = setup.video_output("program", Location::Gpu, format);
+    let a = setup.video_input("a", Location::Gpu, Accepts::Only(format))?;
+    let b = setup.video_input("b", Location::Gpu, Accepts::Only(format))?;
+    let program = setup.video_output("program", Location::Gpu, &format)?;
 
     setup.timeline(format.rate, Loop {
         inputs: vec![a, b],
@@ -42,13 +44,26 @@ pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
             if amount == 0.0 { inputs.skip(b); }
             Values { amount }
         },
-        process: Native::new(ix_video_mixer(), config)?,
-    });
-    Ok(())
+        process: unsafe { Native::new(&*ix_video_mixer(), config, setup.gpu()?) }?,
+    })
 }
 ```
 
-`Config`, `Params` and `Values` are generated structs that Rust and C++ share. `Native` calls a C++ processor through the C API. A processor in Rust implements the same trait as `Native`.
+`Config`, `Params` and `Values` are generated structs that Rust and C++ share. `Native` calls a C++ processor through the C API. A processor in Rust implements the same trait, `Processor`, as `Native`. `Native::new` is `unsafe` because the compiler cannot check that the structs belong to the C++ processor. Only their sizes are compared.
+
+In the current version, `prepare` has no argument `inputs`, because a loop has only the input that it follows.
+
+`Setup` gets the MXL domain, the name of the instance, the GPU and the flow IDs of the outputs. `Setup::start` starts the loops with the first schedule and returns a `Running`. The management layer uses it to control the instance:
+
+| Function | Action |
+|---|---|
+| `connect(input, flow_id)` | Opens a flow, checks its format and passes it to the loop. It blocks |
+| `disconnect(input)` | Removes the flow from the input |
+| `collect()` | Releases flows that the loops do not use anymore |
+| `set_schedule(schedule)` | Replaces the parameters of all loops |
+| `stop()` | Ends the loops after their current tick |
+
+The loops report events by calling a function that is passed to `start`. It must not block.
 
 For each tick, a loop does these steps:
 
@@ -187,7 +202,7 @@ A clip source has these transport parameters: clip, start time, start position a
 
 ```rust
 setup.video_input("tile0", Location::Gpu, InputOptions {
-    accepts: Accepts { pixels: &[V210, V210A], max_width: 3840, max_height: 2160, rate: None },
+    accepts: Accepts::UpTo { pixels: vec![V210, V210A], width: 3840, height: 2160 },
     select: Select::Latest,
     before: 0,
     after: 0,
@@ -198,7 +213,7 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 |---|---|---|
 | Kind | Video, audio, data or clip | |
 | Location | `Host` or `Gpu`, for video and clips. Audio and data are always in host memory | |
-| `accepts` | Pixel formats, maximum size, grain rate | None, must be set |
+| `accepts` | `Only`: one format, including the grain rate. `UpTo`: pixel formats and a maximum size, with any grain rate | None, must be set |
 | `select` | `At`: the grain at the output time. `Latest`: the newest grain | `At` |
 | `before`, `after` | Number of additional grains around the position | 0 |
 
@@ -272,7 +287,7 @@ The memory is always valid. If the sink cannot take a grain, the output provides
 
 Each loop with GPU slots has one CUDA stream. The processor and the copies of the inputs and outputs add their work to it.
 
-The format is fixed when the instance is created.
+The format is fixed when the instance is created. The output creates the flow definition from it. The color space is always BT.709 for now, because the video format does not contain it.
 
 ### Sink
 

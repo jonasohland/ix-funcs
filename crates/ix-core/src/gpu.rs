@@ -1,21 +1,35 @@
-//! Runs a C++ processor with one video input and one video output on the GPU.
+//! GPU memory and processors in C++.
 
-use std::path::Path;
+use std::{ffi::c_void, marker::PhantomData, path::Path};
 
-use ix_processor::{Memory, Processor, Registration, Stream, ffi};
+use ix_processor::{Processor as Handle, Registration, ffi};
 
 use crate::{
-    Error, Grain, Result, Tick,
-    follow::Process,
+    Error, Grain, Result,
     layout::{Mapping, map_grains},
-    wait::ThreadCounter,
+    processor::{Info, Processor, Slot, Slots},
+    video::{Frame, Location},
 };
 
+pub use ix_processor::Stream;
+
+pub(crate) struct Memory(ix_processor::Memory);
+
+impl Memory {
+    pub fn new(gpu: i32, size: usize) -> Result<Self> {
+        Ok(Self(ix_processor::Memory::new(gpu, ffi::IX_LOCATION_GPU, size)?))
+    }
+
+    pub fn address(&self) -> *mut c_void {
+        self.0.address()
+    }
+}
+
 /// A second mapping of the grains of a flow, which is registered with CUDA.
-struct RegisteredGrains(Vec<(Registration, Mapping)>);
+pub(crate) struct RegisteredGrains(Vec<(Registration, Mapping)>);
 
 impl RegisteredGrains {
-    fn new(gpu: i32, directory: &Path, count: usize, payload_size: usize) -> Result<Self> {
+    pub fn new(gpu: i32, directory: &Path, count: usize, payload_size: usize) -> Result<Self> {
         map_grains(directory, count, payload_size)?
             .into_iter()
             .map(|mapping| {
@@ -26,107 +40,96 @@ impl RegisteredGrains {
             .map(Self)
     }
 
-    fn payload(&self, grain: &Grain) -> *mut std::ffi::c_void {
-        self.0[grain.slot].1.payload().cast()
+    pub fn payload(&self, grain: &Grain) -> *mut u8 {
+        self.0[grain.slot].1.payload()
     }
 }
 
-/// The directory of a flow and the number of its grains.
-pub type FlowGrains<'a> = (&'a Path, usize);
-
-pub struct GpuProcess<Params> {
-    // Dropped first, because this waits for the work that uses the other members.
-    stream: Stream,
-    processor: Processor,
-    input_memory: Memory,
-    output_memory: Memory,
-    inputs: RegisteredGrains,
-    outputs: RegisteredGrains,
-    gpu: i32,
-    layout: ffi::ix_video_layout,
-    params: Params,
+/// A processor that is implemented in C++. `Params` and `Values` are its C structs, or `()`.
+pub struct Native<Params, Values> {
+    handle: Handle,
+    // Reused in each tick, so that no memory is allocated.
+    frames: Vec<ffi::ix_video_frame>,
+    inputs: Vec<ffi::ix_input>,
+    outputs: Vec<ffi::ix_output>,
+    types: PhantomData<fn(Params, Values)>,
 }
 
-impl<Params: Copy + Send> GpuProcess<Params> {
-    pub fn new(
-        gpu: i32,
-        counter: &ThreadCounter,
-        processor: Processor,
-        layout: ffi::ix_video_layout,
-        params: Params,
-        input: FlowGrains,
-        output: FlowGrains,
-    ) -> Result<Self> {
-        for slots in [processor.inputs(), processor.outputs()] {
-            let supported = matches!(slots, [slot]
-                if slot.media == ffi::IX_MEDIA_VIDEO && slot.location == ffi::IX_LOCATION_GPU);
-            if !supported {
-                return Err(Error::Unsupported("the processor needs one video slot on the GPU per side".into()));
-            }
+// The pointers in the vectors are only used during `process`.
+unsafe impl<Params, Values> Send for Native<Params, Values> {}
+
+impl<Params, Values> Native<Params, Values> {
+    /// # Safety
+    /// See `ix_processor::Processor::new`.
+    pub unsafe fn new<Config>(kind: &'static ffi::ix_processor_type, config: &Config, gpu: i32) -> Result<Self> {
+        let handle = unsafe { Handle::new::<Config, Params, Values>(kind, config, gpu) }?;
+        let (inputs, outputs) = (handle.inputs().len(), handle.outputs().len());
+        if handle.inputs().iter().chain(handle.outputs()).any(|slot| slot.media != ffi::IX_MEDIA_VIDEO) {
+            return Err(Error::Unsupported("only video slots are implemented".into()));
         }
-        let size = layout.strides[0] as usize * layout.height as usize;
         Ok(Self {
-            stream: Stream::new(gpu, counter.shared())?,
-            processor,
-            input_memory: Memory::new(gpu, ffi::IX_LOCATION_GPU, size)?,
-            output_memory: Memory::new(gpu, ffi::IX_LOCATION_GPU, size)?,
-            inputs: RegisteredGrains::new(gpu, input.0, input.1, size)?,
-            outputs: RegisteredGrains::new(gpu, output.0, output.1, size)?,
-            gpu,
-            layout,
-            params,
+            handle,
+            frames: Vec::with_capacity(inputs),
+            inputs: Vec::with_capacity(inputs),
+            outputs: Vec::with_capacity(outputs),
+            types: PhantomData,
+        })
+    }
+}
+
+fn slot(slot: &ffi::ix_slot) -> Slot {
+    Slot {
+        name: unsafe { std::ffi::CStr::from_ptr(slot.name) }.to_string_lossy().into_owned(),
+        location: if slot.location == ffi::IX_LOCATION_GPU { Location::Gpu } else { Location::Host },
+    }
+}
+
+fn layout(frame: &Frame) -> ffi::ix_video_layout {
+    let layout = frame.layout;
+    ffi::ix_video_layout { pixel: layout.pixel, width: layout.width, height: layout.height, strides: layout.strides }
+}
+
+impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
+    fn slots(&self) -> Option<Slots> {
+        Some(Slots {
+            inputs: self.handle.inputs().iter().map(slot).collect(),
+            outputs: self.handle.outputs().iter().map(slot).collect(),
         })
     }
 
-    /// Registers the grains of a new input. Must not be called while work is running.
-    pub fn connect(&mut self, input: FlowGrains) -> Result<()> {
-        self.inputs = RegisteredGrains::new(self.gpu, input.0, input.1, self.size())?;
-        Ok(())
-    }
-
-    fn size(&self) -> usize {
-        self.layout.strides[0] as usize * self.layout.height as usize
-    }
-}
-
-impl<Params: Copy + Send> Process for GpuProcess<Params> {
-    fn start(&mut self, tick: Tick, input: &Grain, output: &Grain) -> Result<()> {
-        let size = self.size();
-        if input.size != size || output.size != size {
-            return Err(Error::Unsupported("the grain size does not match the layout".into()));
-        }
-
-        let frame = ffi::ix_video_frame {
-            layout: self.layout,
-            planes: [self.input_memory.address(), std::ptr::null_mut()].map(|p| p.cast_const()),
+    fn process(&mut self, info: Info<Params, Values>) -> Result<()> {
+        // The C++ side has a reference to the stream, so it cannot be null.
+        let Some(stream) = info.stream else {
+            return Err(Error::Unsupported("a C++ processor needs an input or output on the GPU".into()));
         };
-        let mut inputs = [ffi::ix_input::default()];
-        inputs[0].media = ffi::IX_MEDIA_VIDEO;
-        inputs[0].state = ffi::IX_INPUT_LIVE;
-        inputs[0].__bindgen_anon_1.video = ffi::ix_video_input { frames: &frame, before: 0, after: 0, phase: 0.0 };
-        let mut outputs = [ffi::ix_output::default()];
-        outputs[0].media = ffi::IX_MEDIA_VIDEO;
-        outputs[0].__bindgen_anon_1.video =
-            ffi::ix_video_output { layout: self.layout, planes: [self.output_memory.address(), std::ptr::null_mut()] };
-        let info = ffi::ix_process_info {
-            tick: ffi::ix_tick { index: tick.index, time: tick.time },
-            params: (&raw const self.params).cast(),
-            values: std::ptr::null(),
-            inputs: inputs.as_ptr(),
-            outputs: outputs.as_mut_ptr(),
-            stream: self.stream.as_ptr(),
+        self.frames.clear();
+        self.frames.extend(info.inputs.iter().map(|frame| ffi::ix_video_frame {
+            layout: layout(frame),
+            planes: frame.planes.map(|plane| plane.cast_const().cast()),
+        }));
+        self.inputs.clear();
+        self.inputs.extend(self.frames.iter().map(|frame| {
+            let mut input =
+                ffi::ix_input { media: ffi::IX_MEDIA_VIDEO, state: ffi::IX_INPUT_LIVE, ..Default::default() };
+            input.__bindgen_anon_1.video = ffi::ix_video_input { frames: frame, before: 0, after: 0, phase: 0.0 };
+            input
+        }));
+        self.outputs.clear();
+        self.outputs.extend(info.outputs.iter().map(|frame| {
+            let mut output = ffi::ix_output { media: ffi::IX_MEDIA_VIDEO, ..Default::default() };
+            output.__bindgen_anon_1.video =
+                ffi::ix_video_output { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast()) };
+            output
+        }));
+        let native = ffi::ix_process_info {
+            tick: ffi::ix_tick { index: info.tick.index, time: info.tick.time },
+            params: std::ptr::from_ref(info.params).cast(),
+            values: std::ptr::from_ref(info.values).cast(),
+            inputs: self.inputs.as_ptr(),
+            outputs: self.outputs.as_mut_ptr(),
+            stream: stream.as_ptr(),
         };
-
-        unsafe {
-            self.stream.copy(self.input_memory.address(), self.inputs.payload(input), size)?;
-            self.processor.process(&info)?;
-            self.stream.copy(self.outputs.payload(output), self.output_memory.address(), size)?;
-        }
-        self.stream.signal()?;
+        unsafe { self.handle.process(&native) }?;
         Ok(())
-    }
-
-    fn finished(&mut self) -> Result<bool> {
-        Ok(self.stream.finished()?)
     }
 }

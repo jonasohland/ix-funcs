@@ -40,6 +40,13 @@ impl ThreadCounter {
         self.0.load(Ordering::Acquire)
     }
 
+    /// Lets the loop run again.
+    pub fn wake(&self) {
+        self.0.fetch_add(1, Ordering::Release);
+        let operation = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
+        unsafe { libc::syscall(libc::SYS_futex, self.0.as_ptr(), operation, i32::MAX) };
+    }
+
     /// Returns when the counter or the flow has changed, after the timeout, or on a signal.
     pub fn wait(&self, value: u32, wait_for: WaitFor, timeout: Duration) -> Result<()> {
         #[repr(C)]

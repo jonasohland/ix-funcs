@@ -2,25 +2,25 @@
 
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::mpsc::{Receiver, channel},
     time::{Duration, Instant},
 };
 
 use ix_core::{
-    Availability, Grain, Result, Tick, Validity,
-    follow::{End, FollowLoop, Process, Stats},
+    Availability, Context, Error, Event, Loop, Result, Running, Schedule, Setup, Validity,
+    follow::Stats,
     mxl::Instance,
+    processor::{Info, Processor, Slot, Slots},
     sink::FlowSink,
     source::FlowSource,
-    wait::ThreadCounter,
+    video::{self, Accepts, Location, VideoFormat},
 };
 use serde_json::{Value, json};
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a01";
 const OUTPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a02";
+const OTHER: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a03";
+const MISSING: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a04";
 const GRAIN_PERIOD: Duration = Duration::from_millis(5);
 
 struct Domain(PathBuf);
@@ -51,18 +51,63 @@ fn definition(id: &str) -> Value {
     })
 }
 
+fn format() -> VideoFormat {
+    video::from_definition(&definition(INPUT)).unwrap()
+}
+
+/// Inverts the samples and adds the parameter.
 struct InvertOnCpu;
 
-impl Process for InvertOnCpu {
-    fn start(&mut self, _: Tick, input: &Grain, output: &Grain) -> Result<()> {
-        for offset in 0..input.size {
-            unsafe { *output.data.add(offset) = !*input.data.add(offset) };
+impl Processor<u8, ()> for InvertOnCpu {
+    fn process(&mut self, info: Info<u8, ()>) -> Result<()> {
+        let ([input], [output]) = (info.inputs, info.outputs) else { unreachable!() };
+        for offset in 0..input.layout.size() {
+            unsafe { *output.planes[0].add(offset) = (!*input.planes[0].add(offset)).wrapping_add(*info.params) };
         }
         Ok(())
     }
+}
 
-    fn finished(&mut self) -> Result<bool> {
-        Ok(true)
+fn setup(domain: &Domain) -> Setup<u8> {
+    Setup::new(Context {
+        mxl: Instance::open(&domain.0).unwrap(),
+        name: "test".into(),
+        gpu: None,
+        outputs: vec![("output".into(), OUTPUT.into())],
+    })
+}
+
+struct Function {
+    running: Running<u8>,
+    events: Receiver<Event>,
+}
+
+impl Function {
+    fn start(domain: &Domain) -> Self {
+        let mut setup = setup(domain);
+        let input = setup.video_input("input", Location::Host, Accepts::Only(format())).unwrap();
+        let output = setup.video_output("output", Location::Host, &format()).unwrap();
+        let declaration =
+            Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &u8| (), process: InvertOnCpu };
+        setup.follow(input, declaration).unwrap();
+        let (sender, events) = channel();
+        let running = setup.start(Schedule::constant(0), move |event| sender.send(event).unwrap()).unwrap();
+        Self { running, events }
+    }
+
+    fn connected(domain: &Domain) -> Self {
+        let function = Self::start(domain);
+        function.running.connect("input", INPUT).unwrap();
+        assert_eq!(function.event(), Event::Connected { input: "input".into() });
+        function
+    }
+
+    fn event(&self) -> Event {
+        self.events.recv_timeout(Duration::from_secs(2)).unwrap()
+    }
+
+    fn stop(self) -> Stats {
+        self.running.stop().unwrap().remove(0)
     }
 }
 
@@ -86,44 +131,13 @@ fn first_byte(source: &mut FlowSource, index: u64) -> u8 {
     unsafe { *source.grain(index).unwrap().unwrap().data }
 }
 
-/// Starts a loop on its own thread. The result is a function that stops it.
-fn start_loop(domain: &Domain) -> impl FnOnce() -> Stats {
-    let instance = Instance::open(&domain.0).unwrap();
-    let source = FlowSource::open(instance.clone(), INPUT).unwrap();
-    let sink = FlowSink::create(instance.clone(), &definition(OUTPUT)).unwrap();
-    let mut follow = FollowLoop::new(source, sink, InvertOnCpu, {
-        let instance = instance.clone();
-        move || instance.time()
-    });
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread = std::thread::spawn({
-        let stop = stop.clone();
-        move || {
-            while follow.run_until(&ThreadCounter::default(), &stop).unwrap() == End::InputClosed {
-                let source = loop {
-                    match FlowSource::open(instance.clone(), INPUT) {
-                        Ok(source) => break source,
-                        Err(_) => std::thread::sleep(Duration::from_millis(1)),
-                    }
-                };
-                follow.reconnect(source, |_, _| Ok(())).unwrap();
-            }
-            follow.stats().clone()
-        }
-    });
-    move || {
-        stop.store(true, Ordering::Relaxed);
-        thread.join().unwrap()
-    }
-}
-
 #[test]
 fn processes_each_grain_and_passes_on_lost_ones() {
     let domain = Domain::new("follow");
     let instance = Instance::open(&domain.0).unwrap();
     let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
     write(&mut writer, 1000, 0);
-    let stop = start_loop(&domain);
+    let function = Function::connected(&domain);
     let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
     assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
 
@@ -140,7 +154,7 @@ fn processes_each_grain_and_passes_on_lost_ones() {
         assert_eq!(first_byte(&mut reader, index), !(index as u8));
     }
 
-    let stats = stop();
+    let stats = function.stop();
     assert_eq!((stats.grains, stats.lost, stats.overwritten, stats.dropped), (100, 1, 0, 0));
 }
 
@@ -150,7 +164,7 @@ fn waits_for_the_counter_of_the_flow() {
     let instance = Instance::open(&domain.0).unwrap();
     let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
     write(&mut writer, 1000, 0);
-    let stop = start_loop(&domain);
+    let function = Function::connected(&domain);
     let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
 
     let mut slowest = Duration::ZERO;
@@ -161,7 +175,7 @@ fn waits_for_the_counter_of_the_flow() {
         assert_eq!(wait_for(&mut reader, index), Availability::Ready);
         slowest = slowest.max(start.elapsed());
     }
-    stop();
+    function.stop();
     // Without a wake-up, the loop continues after 100 ms.
     assert!(slowest < Duration::from_millis(50), "{slowest:?}");
 }
@@ -195,13 +209,13 @@ fn starts_with_the_first_grain_of_an_empty_flow() {
     let domain = Domain::new("empty");
     let instance = Instance::open(&domain.0).unwrap();
     let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
-    let stop = start_loop(&domain);
+    let function = Function::connected(&domain);
     let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
     std::thread::sleep(Duration::from_millis(20));
 
     write(&mut writer, 1000, 7);
     assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
-    let stats = stop();
+    let stats = function.stop();
     assert_eq!((stats.grains, stats.lost), (1, 0));
 }
 
@@ -211,17 +225,156 @@ fn continues_after_the_input_was_closed() {
     let instance = Instance::open(&domain.0).unwrap();
     let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
     write(&mut writer, 1000, 1);
-    let stop = start_loop(&domain);
+    let function = Function::connected(&domain);
     let mut reader = FlowSource::open(instance.clone(), OUTPUT).unwrap();
     assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
 
     // Removes the flow.
     drop(writer);
+    assert_eq!(function.event(), Event::Closed { input: "input".into() });
     let mut writer = FlowSink::create(instance, &definition(INPUT)).unwrap();
     write(&mut writer, 1005, 2);
+    function.running.connect("input", INPUT).unwrap();
     assert_eq!(wait_for(&mut reader, 1005), Availability::Ready);
     assert_eq!(first_byte(&mut reader, 1005), !2);
     assert_eq!(reader.check(1003).unwrap(), Availability::Lost);
-    let stats = stop();
+    let stats = function.stop();
     assert_eq!((stats.grains, stats.lost), (2, 0));
+}
+
+#[test]
+fn a_schedule_takes_effect_at_its_time() {
+    let domain = Domain::new("schedule");
+    let instance = Instance::open(&domain.0).unwrap();
+    let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
+    write(&mut writer, 1000, 0);
+    let function = Function::connected(&domain);
+    let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
+    assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
+
+    let time = |index: u64| index * 20_000_000;
+    function.running.set_schedule(Schedule::new(vec![(0, 1), (time(1003), 2), (time(1005) + 1, 3)]).unwrap());
+    for (index, expected) in [(1001, 0), (1002, 0), (1003, 1), (1004, 1), (1005, 1), (1006, 2)] {
+        write(&mut writer, index, 0);
+        assert_eq!(wait_for(&mut reader, index), Availability::Ready);
+        assert_eq!(first_byte(&mut reader, index), expected, "{index}");
+    }
+    function.stop();
+
+    assert!(matches!(Schedule::<u8>::new(vec![]), Err(Error::Setup(_))));
+    assert!(matches!(Schedule::new(vec![(2, 0), (1, 0)]), Err(Error::Setup(_))));
+}
+
+#[test]
+fn an_input_keeps_its_flow_if_a_new_one_is_not_accepted() {
+    let domain = Domain::new("format");
+    let instance = Instance::open(&domain.0).unwrap();
+    let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
+    let mut other = definition(OTHER);
+    other["grain_rate"]["numerator"] = json!(25);
+    let _other = FlowSink::create(instance.clone(), &other).unwrap();
+    let function = Function::connected(&domain);
+
+    assert!(matches!(function.running.connect("input", OTHER), Err(Error::Format(_))));
+    assert!(matches!(function.running.connect("input", MISSING), Err(Error::Mxl(_))));
+    assert!(matches!(function.running.connect("other", INPUT), Err(Error::Setup(_))));
+
+    let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
+    write(&mut writer, 1000, 1);
+    assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
+    function.stop();
+}
+
+#[test]
+fn changes_and_removes_a_connection() {
+    let domain = Domain::new("connect");
+    let instance = Instance::open(&domain.0).unwrap();
+    let mut writer = FlowSink::create(instance.clone(), &definition(INPUT)).unwrap();
+    let mut other = FlowSink::create(instance.clone(), &definition(OTHER)).unwrap();
+    write(&mut writer, 1000, 1);
+    write(&mut other, 1001, 2);
+    let function = Function::connected(&domain);
+    let mut reader = FlowSource::open(instance, OUTPUT).unwrap();
+    assert_eq!(wait_for(&mut reader, 1000), Availability::Ready);
+
+    function.running.connect("input", OTHER).unwrap();
+    assert_eq!(wait_for(&mut reader, 1001), Availability::Ready);
+    assert_eq!(first_byte(&mut reader, 1001), !2);
+
+    function.running.disconnect("input").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    write(&mut other, 1002, 2);
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(reader.check(1002).unwrap(), Availability::Pending);
+    assert_eq!(function.stop().grains, 2);
+}
+
+#[test]
+fn setup_rejects_wrong_declarations() {
+    struct Declared;
+    impl Processor<u8, ()> for Declared {
+        fn slots(&self) -> Option<Slots> {
+            let slot = |name: &str| vec![Slot { name: name.into(), location: Location::Host }];
+            Some(Slots { inputs: slot("fill"), outputs: slot("output") })
+        }
+
+        fn process(&mut self, _: Info<u8, ()>) -> Result<()> {
+            Ok(())
+        }
+    }
+    let message = |error: Option<Error>| match error {
+        Some(Error::Setup(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    let accepts = || Accepts::Only(format());
+    let prepare = |_, _: &u8| ();
+    let domain = Domain::new("setup");
+
+    let mut setup1 = setup(&domain);
+    let input = setup1.video_input("input", Location::Host, accepts()).unwrap();
+    assert!(message(setup1.video_input("input", Location::Host, accepts()).err()).contains("two inputs"));
+    assert!(message(setup1.video_input("gpu", Location::Gpu, accepts()).err()).contains("no GPU"));
+    assert!(message(setup1.video_output("other", Location::Host, &format()).err()).contains("no flow ID"));
+    let output = setup1.video_output("output", Location::Host, &format()).unwrap();
+    let declaration = Loop { inputs: vec![input], outputs: vec![output], prepare, process: Declared };
+    assert!(message(setup1.follow(input, declaration).err()).contains("the processor has"));
+
+    let mut setup2 = setup(&domain);
+    setup2.video_input("input", Location::Host, accepts()).unwrap();
+    assert!(message(setup2.start(Schedule::constant(0), |_| ()).err()).contains("belongs to no loop"));
+    assert!(message(setup(&domain).start(Schedule::constant(0), |_| ()).err()).contains("has no output"));
+
+    let mut setup3 = setup(&domain);
+    let input = setup3.video_input("input", Location::Host, accepts()).unwrap();
+    let output = setup3.video_output("output", Location::Host, &format()).unwrap();
+    let declaration = || Loop { inputs: vec![input], outputs: vec![output], prepare, process: InvertOnCpu };
+    setup3.follow(input, declaration()).unwrap();
+    assert!(message(setup3.follow(input, declaration()).err()).contains("two loops"));
+}
+
+#[test]
+fn an_error_of_a_processor_ends_the_loop() {
+    struct Fails;
+    impl Processor<u8, ()> for Fails {
+        fn process(&mut self, _: Info<u8, ()>) -> Result<()> {
+            Err(Error::Unsupported("test".into()))
+        }
+    }
+    let domain = Domain::new("error");
+    let instance = Instance::open(&domain.0).unwrap();
+    let mut writer = FlowSink::create(instance, &definition(INPUT)).unwrap();
+    write(&mut writer, 1000, 1);
+
+    let mut setup = setup(&domain);
+    let input = setup.video_input("input", Location::Host, Accepts::Only(format())).unwrap();
+    let output = setup.video_output("output", Location::Host, &format()).unwrap();
+    let declaration = Loop { inputs: vec![input], outputs: vec![output], prepare: |_, _: &u8| (), process: Fails };
+    setup.follow(input, declaration).unwrap();
+    let (sender, events) = channel();
+    let running = setup.start(Schedule::constant(0), move |event| sender.send(event).unwrap()).unwrap();
+    running.connect("input", INPUT).unwrap();
+    let timeout = Duration::from_secs(2);
+    assert_eq!(events.recv_timeout(timeout).unwrap(), Event::Connected { input: "input".into() });
+    assert_eq!(events.recv_timeout(timeout).unwrap(), Event::Failed { message: "test".into() });
+    assert!(running.stop().is_err());
 }

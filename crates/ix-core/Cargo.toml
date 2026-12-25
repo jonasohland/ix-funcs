@@ -9,6 +9,7 @@ gpu = ["dep:ix-processor"]
 
 [dependencies]
 ix-processor = { workspace = true, optional = true }
+ix-proto.workspace = true
 libc.workspace = true
 mxl.workspace = true
 mxl-sys.workspace = true

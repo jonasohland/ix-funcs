@@ -10,7 +10,6 @@ ix-logging.workspace = true
 ix-processor.workspace = true
 ix-proto.workspace = true
 prost.workspace = true
-serde_json.workspace = true
 signal-hook.workspace = true
 tracing.workspace = true
 
