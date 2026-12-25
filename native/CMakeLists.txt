@@ -24,7 +24,11 @@ add_library(ix_test STATIC test/log.cpp)
 target_link_libraries(ix_test PRIVATE ix_log)
 target_compile_definitions(ix_test PRIVATE IX_LOG_TARGET="ix_native::test")
 
-add_executable(ix_test_processor_capi test/processor.cpp)
+add_executable(ix_test_processor_capi
+    test/processor/assets.cpp
+    test/processor/main.cpp
+    test/processor/tables.cpp
+)
 target_link_libraries(ix_test_processor_capi PRIVATE ix_capi)
 add_test(NAME processor COMMAND ix_test_processor_capi)
 

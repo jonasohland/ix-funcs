@@ -1,10 +1,11 @@
 #include <ix/capi.h>
 #include <ix/capi/guarded.hpp>
-#include <ix/capi/processor.hpp>
+#include <ix/capi/stream.hpp>
 #include <ix/gpu.hpp>
 
 using ix::capi::guarded;
 using ix::capi::unwrap;
+using ix::capi::wrap;
 
 ix_status ix_gpu_alloc(int32_t gpu, ix_location location, size_t size, void** memory, ix_error* error)
 {
@@ -28,7 +29,7 @@ void ix_gpu_unregister(int32_t gpu, void* memory)
 
 ix_status ix_stream_create(int32_t gpu, ix_stream** stream, ix_error* error)
 {
-    return guarded(error, IX_ERR_GPU, [&] { *stream = reinterpret_cast<ix_stream*>(new ix::Stream{gpu}); });
+    return guarded(error, IX_ERR_GPU, [&] { *stream = wrap(new ix::Stream{gpu}); });
 }
 
 ix_status ix_stream_copy(ix_stream* stream, void* target, void const* source, size_t size, ix_error* error)

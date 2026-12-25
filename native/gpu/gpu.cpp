@@ -57,7 +57,14 @@ namespace ix
     void release(std::int32_t gpu, ix_location location, void* memory) noexcept
     {
         cudaSetDevice(gpu);
-        location == IX_LOCATION_GPU ? cudaFree(memory) : cudaFreeHost(memory);
+        if (location == IX_LOCATION_GPU)
+        {
+            cudaFree(memory);
+        }
+        else
+        {
+            cudaFreeHost(memory);
+        }
     }
 
     void registerMemory(std::int32_t gpu, void* memory, std::size_t size)

@@ -19,28 +19,6 @@ namespace ix
     template<typename T>
     concept HasAssets = requires { T::assets; };
 
-    // Calls the function with the arguments of process that depend on the slots of T.
-    template<typename T, typename Function>
-    constexpr decltype(auto) withOptional(Tables const& tables, Assets const& assets, Function&& function)
-    {
-        if constexpr (HasTables<T> && HasAssets<T>)
-        {
-            return function(tables, assets);
-        }
-        else if constexpr (HasTables<T>)
-        {
-            return function(tables);
-        }
-        else if constexpr (HasAssets<T>)
-        {
-            return function(assets);
-        }
-        else
-        {
-            return function();
-        }
-    }
-
     // Whether process has the additional arguments after the values.
     template<typename T, typename... Optional>
     concept HasProcess = requires(T processor,

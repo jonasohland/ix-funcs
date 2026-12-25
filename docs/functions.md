@@ -2,7 +2,7 @@
 
 Proposal, 2026-12-26. None of these functions is implemented, and their order is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
-`functions/video-invert` is the only function so far. It has one input, one output and a schedule, but no tables or assets. Tables and assets are tested with Rust processors and in `native/test/processor.cpp`, not with a C++ processor on a GPU.
+`functions/video-invert` is the only function so far. It has one input, one output and a schedule, but no tables or assets. Tables and assets are tested with Rust processors and in `native/test/processor`, not with a C++ processor on a GPU.
 
 ## Overview
 
