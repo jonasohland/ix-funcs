@@ -90,7 +90,7 @@ pub fn from_definition(definition: &Value) -> Result<VideoFormat> {
 }
 
 /// The definition of an output flow. `instance` is the name of the group.
-pub(crate) fn to_definition(format: &VideoFormat, flow_id: &str, instance: &str, output: &str) -> Value {
+pub fn to_definition(format: &VideoFormat, flow_id: &str, instance: &str, output: &str) -> Value {
     let plane =
         |name: &str, width: u32| json!({"name": name, "width": width, "height": format.height, "bit_depth": 10});
     let label = format!("{instance} {output}");

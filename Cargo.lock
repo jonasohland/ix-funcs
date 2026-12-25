@@ -1371,7 +1371,7 @@ name = "test-pattern"
 version = "0.1.0"
 dependencies = [
  "ix-core",
- "serde_json",
+ "ix-proto",
 ]
 
 [[package]]

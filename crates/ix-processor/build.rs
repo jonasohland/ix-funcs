@@ -5,7 +5,11 @@ use std::{
 
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..").canonicalize().unwrap();
-    let native = root.join("native");
+    generate(&root.join("native"));
+    link(&root);
+}
+
+fn generate(native: &Path) {
     let header = native.join("capi/include/ix/capi.h");
     println!("cargo:rerun-if-changed={}", header.display());
     println!("cargo:rerun-if-changed={}", native.join("include/ix/types.h").display());
@@ -21,8 +25,6 @@ fn main() {
         .expect("bindgen failed")
         .write_to_file(PathBuf::from(env::var("OUT_DIR").unwrap()).join("capi.rs"))
         .unwrap();
-
-    link(&root);
 }
 
 /// Missing libraries are only an error when a program is built, so that `cargo check` works without them.

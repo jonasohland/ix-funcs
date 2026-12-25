@@ -10,10 +10,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ix_core::{Availability, Grain, Validity, mxl::Instance, sink::FlowSink, source::FlowSource};
-use serde_json::{Value, json};
+use ix_core::{
+    Availability, Grain, Validity,
+    mxl::Instance,
+    sink::FlowSink,
+    source::FlowSource,
+    video::{VideoFormat, to_definition},
+};
+use ix_proto::v1::native::{IX_COLORSPACE_BT709, IX_PIXEL_V210, IX_RANGE_NARROW, IX_TRANSFER_SDR, ix_rational};
 
 const PERIOD: u64 = 20_000_000;
+const FORMAT: VideoFormat = VideoFormat {
+    pixel: IX_PIXEL_V210,
+    width: 1920,
+    height: 1080,
+    rate: ix_rational { numerator: 50, denominator: 1 },
+    colorspace: IX_COLORSPACE_BT709,
+    transfer: IX_TRANSFER_SDR,
+    range: IX_RANGE_NARROW,
+};
 const TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(1);
 
@@ -45,7 +60,7 @@ fn words(grain: &Grain) -> usize {
 }
 
 fn write(instance: Arc<Instance>, flow_id: &str, frames: u64) -> Result<()> {
-    let mut sink = FlowSink::create(instance.clone(), &definition(flow_id))?;
+    let mut sink = FlowSink::create(instance.clone(), &to_definition(&FORMAT, flow_id, "test-pattern", "Video"))?;
     let first = instance.time() / PERIOD + 1;
     for index in first..first + frames {
         sleep(Duration::from_nanos((index * PERIOD).saturating_sub(instance.time())));
@@ -63,48 +78,48 @@ fn write(instance: Arc<Instance>, flow_id: &str, frames: u64) -> Result<()> {
 /// Starts with the first grain that can be read.
 fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, mask: u32) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
-    let mut source = loop {
-        match FlowSource::open(instance.clone(), flow_id) {
-            Ok(source) => break source,
-            Err(_) if Instant::now() < deadline => sleep(POLL),
-            Err(error) => return Err(error.into()),
-        }
-    };
-
-    let mut index = instance.time() / PERIOD;
+    let mut source = open_flow(&instance, flow_id, deadline)?;
+    let first = instance.time() / PERIOD;
     let (mut good, mut bad, mut lost) = (0, 0, 0);
-    while good + bad + lost < frames {
-        match source.check(index)? {
-            Availability::Pending if Instant::now() < deadline => {
-                sleep(POLL);
-                continue;
-            }
+    for index in first.. {
+        if good + bad + lost >= frames {
+            break;
+        }
+        match wait_for(&mut source, index, deadline)? {
             Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
             Availability::Closed => return Err("the flow is closed".into()),
             Availability::Lost => lost += u64::from(good + bad > 0),
             Availability::Ready => {
                 let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
-                let data = grain.data.cast::<u32>().cast_const();
-                let count = words(&grain);
-                let matches =
-                    (0..count).filter(|word| unsafe { data.add(*word).read() } == pattern(index, *word) ^ mask).count();
-                if count > 0 && matches == count { good += 1 } else { bad += 1 }
+                if has_pattern(&grain, mask) { good += 1 } else { bad += 1 }
             }
         }
-        index += 1;
     }
     println!("checked {frames} grains: {good} good, {bad} bad, {lost} lost");
     if good == frames { Ok(()) } else { Err("the flow does not have the expected pattern".into()) }
 }
 
-fn definition(flow_id: &str) -> Value {
-    let plane = |name: &str, width: u32| json!({"name": name, "width": width, "height": 1080, "bit_depth": 10});
-    json!({
-        "description": "test pattern", "id": flow_id, "label": "test pattern", "parents": [],
-        "tags": {"urn:x-nmos:tag:grouphint/v1.0": ["test-pattern:Video"]},
-        "format": "urn:x-nmos:format:video", "media_type": "video/v210",
-        "grain_rate": {"numerator": 50, "denominator": 1},
-        "frame_width": 1920, "frame_height": 1080, "interlace_mode": "progressive", "colorspace": "BT709",
-        "components": [plane("Y", 1920), plane("Cb", 960), plane("Cr", 960)]
-    })
+fn open_flow(instance: &Arc<Instance>, flow_id: &str, deadline: Instant) -> Result<FlowSource> {
+    loop {
+        match FlowSource::open(instance.clone(), flow_id) {
+            Ok(source) => return Ok(source),
+            Err(_) if Instant::now() < deadline => sleep(POLL),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn wait_for(source: &mut FlowSource, index: u64, deadline: Instant) -> Result<Availability> {
+    loop {
+        match source.check(index)? {
+            Availability::Pending if Instant::now() < deadline => sleep(POLL),
+            availability => return Ok(availability),
+        }
+    }
+}
+
+fn has_pattern(grain: &Grain, mask: u32) -> bool {
+    let data = grain.data.cast::<u32>().cast_const();
+    let count = words(grain);
+    count > 0 && (0..count).all(|word| unsafe { data.add(word).read() } == pattern(grain.index, word) ^ mask)
 }

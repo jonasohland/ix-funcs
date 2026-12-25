@@ -44,29 +44,33 @@ pub fn forward_to_tracing() {
     });
 }
 
-// A panic in these functions aborts the process, because they are `extern "C"`.
-
-unsafe extern "C" fn register_site(site: *mut ffi::ix_log_site) {
-    let text =
-        |text: *const c_char| -> &'static str { unsafe { CStr::from_ptr(text) }.to_str().unwrap_or("invalid UTF-8") };
-    let native = unsafe { &*site };
-    let level = match native.level {
+fn level(level: ffi::ix_log_level) -> Level {
+    match level {
         ffi::IX_LOG_LEVEL_ERROR => Level::ERROR,
         ffi::IX_LOG_LEVEL_WARN => Level::WARN,
         ffi::IX_LOG_LEVEL_INFO => Level::INFO,
         ffi::IX_LOG_LEVEL_DEBUG => Level::DEBUG,
         _ => Level::TRACE,
-    };
+    }
+}
 
+unsafe fn text(text: *const c_char) -> &'static str {
+    unsafe { CStr::from_ptr(text) }.to_str().unwrap_or("invalid UTF-8")
+}
+
+// A panic in these functions aborts the process, because they are `extern "C"`.
+
+unsafe extern "C" fn register_site(site: *mut ffi::ix_log_site) {
+    let native = unsafe { &*site };
     let callsite: &'static NativeCallsite = Box::leak(Box::new(NativeCallsite {
         interest: unsafe { AtomicU32::from_ptr(&raw mut (*site).interest) },
         metadata: OnceLock::new(),
     }));
     let metadata = Metadata::new(
         "native event",
-        text(native.target),
-        level,
-        Some(text(native.file)),
+        unsafe { text(native.target) },
+        level(native.level),
+        Some(unsafe { text(native.file) }),
         Some(native.line),
         None,
         FieldSet::new(&["message"], Identifier(callsite)),

@@ -9,9 +9,9 @@ use ix_proto::{
 
 pub use ix_proto::v1::native::ix_video_format as VideoFormat;
 
-pub use self::definition::from_definition;
+pub(crate) use self::definition::same_field;
 use self::definition::{COLORSPACE, RANGE, TRANSFER};
-pub(crate) use self::definition::{same_field, to_definition};
+pub use self::definition::{from_definition, to_definition};
 use crate::{Error, Grain, Result};
 
 /// Checks rules that depend on several fields. `path` is the path of the format in the config.
