@@ -329,3 +329,28 @@ fn rejects_wrong_declarations() {
     let output = mixed.audio_output("output", CHANNELS).unwrap();
     assert!(message(mixed.follow_blocks(input, BLOCK_SIZE, declaration(input, output))).contains("has no audio"));
 }
+
+#[test]
+fn a_rejected_second_loop_does_not_change_the_first_one() {
+    let domain = Domain::new();
+    let mut writer = domain.create_audio_flow(INPUT, CHANNELS, BLOCK_SIZE);
+    let mut setup = setup(&domain);
+    let input = setup.audio_input("input", CHANNELS).unwrap();
+    let output = setup.audio_output("output", CHANNELS).unwrap();
+    let mut follow_blocks = |block_size| {
+        let prepare = |_: Tick, _: &u8, _: &Tables, _: &_| ();
+        let (inputs, outputs) = (vec![input], vec![output]);
+        let declaration = Loop { inputs, outputs, tables: vec![], assets: vec![], prepare, process: Swap };
+        setup.follow_blocks(input, block_size, declaration)
+    };
+    follow_blocks(BLOCK_SIZE).unwrap();
+    let error = follow_blocks(48).unwrap_err();
+    assert!(matches!(&error, Error::Setup(message) if message.contains("belongs to two loops")), "{error:?}");
+
+    let function = Function::new(setup);
+    function.connect();
+    let mut reader = domain.open_audio_flow(OUTPUT, BLOCK_SIZE);
+    write_block(&mut writer, 1000, BLOCK_SIZE);
+    assert!(is_swapped(&read_block(&mut reader, 1000, BLOCK_SIZE), &block(1000, BLOCK_SIZE), FADE_LENGTH));
+    function.stop();
+}

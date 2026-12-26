@@ -11,7 +11,7 @@ pub(crate) use self::follow::LoopParts;
 use crate::{
     Error, Result,
     assets::{AssetDefinition, AssetSender},
-    input::{Connector, Input, audio_input, video_input},
+    input::{Connector, Input, video_input},
     mxl::Instance,
     output::VideoOutput,
     running::{Event, Running},
@@ -38,6 +38,11 @@ pub struct Context {
     pub outputs: Vec<(String, String)>,
 }
 
+enum DeclaredInput {
+    Video(Box<(Input, Connector)>),
+    Audio { channel_count: u32 },
+}
+
 enum DeclaredOutput {
     Video(Box<VideoOutput>),
     /// The flow is created with the loop, because it needs the block size.
@@ -50,11 +55,12 @@ enum DeclaredOutput {
 pub struct Setup<Params> {
     context: Context,
     /// An input or output is taken by its loop.
-    inputs: Vec<Option<Input>>,
+    inputs: Vec<Option<DeclaredInput>>,
+    input_names: Vec<String>,
     outputs: Vec<Option<DeclaredOutput>>,
     output_names: Vec<String>,
     /// With the index of the loop.
-    connectors: Vec<(Connector, Option<usize>)>,
+    connectors: Vec<(Connector, usize)>,
     tables: Vec<Declared<TableDefinition>>,
     assets: Vec<Declared<AssetDefinition>>,
     table_senders: Vec<TableSender>,
@@ -78,6 +84,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Self {
             context,
             inputs: Vec::new(),
+            input_names: Vec::new(),
             outputs: Vec::new(),
             output_names: Vec::new(),
             connectors: Vec::new(),
@@ -105,7 +112,8 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     pub fn video_input(&mut self, name: &str, location: Location, accepts: Accepts) -> Result<InputId> {
         self.check_input_name(name)?;
         let gpu = self.gpu_for(location)?;
-        Ok(self.add_input(video_input(name, location, accepts, gpu)?))
+        let input = video_input(name, accepts, gpu)?;
+        Ok(self.add_input(name, DeclaredInput::Video(Box::new(input))))
     }
 
     /// Declares an input for flows with this number of channels. It belongs to a loop with
@@ -113,19 +121,19 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     pub fn audio_input(&mut self, name: &str, channel_count: u32) -> Result<InputId> {
         self.check_input_name(name)?;
         check_channel_count(name, channel_count)?;
-        Ok(self.add_input(audio_input(name, channel_count)))
+        Ok(self.add_input(name, DeclaredInput::Audio { channel_count }))
     }
 
     fn check_input_name(&self, name: &str) -> Result<()> {
-        if self.connectors.iter().any(|(connector, _)| connector.name == name) {
+        if self.input_names.iter().any(|known| known == name) {
             return error(format!("there are two inputs {name}"));
         }
         Ok(())
     }
 
-    fn add_input(&mut self, (input, connector): (Input, Connector)) -> InputId {
+    fn add_input(&mut self, name: &str, input: DeclaredInput) -> InputId {
         self.inputs.push(Some(input));
-        self.connectors.push((connector, None));
+        self.input_names.push(name.into());
         InputId(self.inputs.len() - 1)
     }
 
@@ -163,8 +171,9 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     }
 
     fn check_complete(&self) -> Result<()> {
-        if let Some(input) = self.inputs.iter().flatten().next() {
-            return error(format!("the input {} belongs to no loop", input.name));
+        let has_loop = |input: &String| self.connectors.iter().any(|(connector, _)| connector.name == *input);
+        if let Some(name) = self.input_names.iter().find(|name| !has_loop(name)) {
+            return error(format!("the input {name} belongs to no loop"));
         }
         if let Some(position) = self.outputs.iter().position(Option::is_some) {
             return error(format!("the output {} belongs to no loop", self.output_names[position]));
@@ -188,13 +197,16 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         events: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Running<Params>> {
         self.check_complete()?;
-        let connectors = self
-            .connectors
-            .into_iter()
-            .map(|(connector, position)| (connector, position.expect("each input belongs to a loop")))
-            .collect();
         let definitions = self.tables.into_iter().map(|table| table.definition).collect();
         let tables = Master::new(definitions, self.table_senders);
-        Running::start(self.context.mxl, connectors, tables, self.asset_senders, self.loops, schedule, Arc::new(events))
+        Running::start(
+            self.context.mxl,
+            self.connectors,
+            tables,
+            self.asset_senders,
+            self.loops,
+            schedule,
+            Arc::new(events),
+        )
     }
 }

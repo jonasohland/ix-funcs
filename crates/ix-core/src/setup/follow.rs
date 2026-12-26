@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use super::{DeclaredOutput, InputId, OutputId, Setup, error};
+use super::{DeclaredInput, DeclaredOutput, InputId, OutputId, Setup, error};
 use crate::{
     AssetId, Assets, Error, Result, TableId, Tables, Tick,
     assets::assets,
     audio::{AudioBuffer, check_block_size},
     follow::{FollowLoop, Resources, Run},
     gpu::Stream,
-    input::{AcceptedFlow, Input},
+    input::{Connector, Input, audio_input},
     output::{AudioOutput, Output},
     processor::{Media, Processor, Slots},
     schedule::ScheduleLink,
@@ -87,7 +87,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         if declaration.outputs.is_empty() {
             return Err(Error::Unsupported("loops without an output are not implemented".into()));
         }
-        let (input, input_media) = self.take_input(*input, block_size)?;
+        let (input, connector, input_media) = self.take_input(*input, block_size)?;
         let (outputs, output_media) = self.take_outputs(&declaration.outputs, block_size)?;
         let table_definitions = self.use_tables(&declaration.tables)?;
         let asset_definitions = self.use_assets(&declaration.assets)?;
@@ -124,7 +124,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             assets,
             mxl,
         };
-        self.connectors[followed.0].1 = Some(self.loops.len());
+        self.connectors.push((connector, self.loops.len()));
         self.loops.push(LoopParts {
             runner: Box::new(FollowLoop::new(declaration.prepare, declaration.process, resources)),
             counter,
@@ -134,21 +134,23 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     }
 
     /// Returns the input and its memory.
-    fn take_input(&mut self, id: InputId, block_size: Option<u32>) -> Result<(Input, Media)> {
-        let accepts = &mut self.connectors[id.0].0.accepts;
-        let media = match (accepts, block_size) {
-            (AcceptedFlow::Video { gpu, .. }, None) => {
-                Media::Video(Frame::empty(if gpu.is_some() { Location::Gpu } else { Location::Host }))
+    fn take_input(&mut self, id: InputId, block_size: Option<u32>) -> Result<(Input, Connector, Media)> {
+        let name = &self.input_names[id.0];
+        match (self.inputs[id.0].take(), block_size) {
+            (Some(DeclaredInput::Video(declared)), None) => {
+                let (input, connector) = *declared;
+                let media = Media::Video(Frame::empty(input.slot().location));
+                Ok((input, connector, media))
             }
-            (AcceptedFlow::Audio { channel_count, block_size }, Some(size)) => {
-                *block_size = size;
-                Media::Audio(AudioBuffer::new(*channel_count, size))
+            (Some(DeclaredInput::Audio { channel_count }), Some(size)) => {
+                let (input, connector) = audio_input(name, channel_count, size);
+                Ok((input, connector, Media::Audio(AudioBuffer::new(channel_count, size))))
             }
-            _ => return wrong_media("input", &self.connectors[id.0].0.name, block_size),
-        };
-        match self.inputs[id.0].take() {
-            Some(input) => Ok((input, media)),
-            None => error(format!("the input {} belongs to two loops", self.connectors[id.0].0.name)),
+            (Some(declared), _) => {
+                self.inputs[id.0] = Some(declared);
+                wrong_media("input", name, block_size)
+            }
+            (None, _) => error(format!("the input {name} belongs to two loops")),
         }
     }
 

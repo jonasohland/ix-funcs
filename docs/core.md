@@ -61,7 +61,7 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 |---|---|
 | `inputs()` | Returns the names of the inputs |
 | `connect(input, flow_id)` | Opens a flow, checks its format and passes it to the loop. It blocks |
-| `request(input, flow_id)`, `pass(input, flow)` | The two parts of `connect`. The first one returns an object that opens the flow on another thread. The second one passes the open flow to the loop and does not block |
+| `request(input, flow_id)`, `pass(flow)` | The two parts of `connect`. The first one returns an object that opens the flow on another thread. The second one passes the open flow to the input of the request and does not block |
 | `disconnect(input)` | Removes the flow from the input. The loop reports when it does not use the flow anymore |
 | `old_flows()` | Returns the flows that the loops do not use anymore. Releasing them can block |
 | `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |

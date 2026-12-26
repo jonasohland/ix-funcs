@@ -158,7 +158,7 @@ impl<F: MediaFunction> Instance<F> {
     }
 
     pub fn handle_opened(&mut self, input: &str, result: ix_core::Result<OpenFlow>) -> Option<Message> {
-        let result = result.and_then(|flow| self.running.pass(input, flow));
+        let result = result.map(|flow| self.running.pass(flow));
         self.connections.handle_attempt(input, result)
     }
 

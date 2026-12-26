@@ -1,11 +1,12 @@
 use std::time::{Duration, Instant};
 
 use ix_core::{
-    Availability, Error, Event, Result, Schedule,
+    Availability, Context, Error, Event, Loop, Result, Schedule, Setup, Tables, Tick,
     mxl::Instance,
     processor::{Info, Processor},
     sink::FlowSink,
     source::{FlowSource, Source},
+    video::{Accepts, Location},
 };
 use ix_testing::{Domain, definition, follow, read, wait_for, write};
 use serde_json::json;
@@ -198,6 +199,51 @@ fn changes_and_removes_a_connection() {
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(reader.check(1002).unwrap(), Availability::Pending);
     assert_eq!(function.stop().grains, 2);
+}
+
+#[test]
+fn an_open_flow_goes_to_the_input_of_its_request() {
+    let domain = Domain::new();
+    let _writers = [domain.create_flow(INPUT), domain.create_flow(OTHER)];
+    let outputs = vec![("first".into(), OUTPUT.into()), ("second".into(), MISSING.into())];
+    let mxl = Instance::open(domain.path()).unwrap();
+    let mut setup = Setup::new(Context { mxl, name: "test".into(), gpu: None, outputs });
+    for name in ["first", "second"] {
+        let input = setup.video_input(name, Location::Host, Accepts::Only(format())).unwrap();
+        let output = setup.video_output(name, Location::Host, &format()).unwrap();
+        let prepare = |_: Tick, _: &u8, _: &Tables, _: &_| ();
+        let (inputs, outputs) = (vec![input], vec![output]);
+        let declaration = Loop { inputs, outputs, tables: vec![], assets: vec![], prepare, process: InvertOnCpu };
+        setup.follow(input, declaration).unwrap();
+    }
+    let function = Function::new(setup);
+    let first = function.running.request("first", INPUT).unwrap().open().unwrap();
+    let second = function.running.request("second", OTHER).unwrap().open().unwrap();
+    function.running.pass(second);
+    assert_eq!(function.event(), Event::Connected { input: "second".into(), flow_id: OTHER.into() });
+    function.running.pass(first);
+    assert_eq!(function.event(), Event::Connected { input: "first".into(), flow_id: INPUT.into() });
+    function.running.stop().unwrap();
+}
+
+#[test]
+fn an_unused_flow_of_a_stopped_instance_releases_all_flows() {
+    const FLOW_OF_THIS_TEST: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a05";
+    let is_mapped = || std::fs::read_to_string("/proc/self/maps").unwrap().contains(FLOW_OF_THIS_TEST);
+    let domain = Domain::new();
+    let writer = domain.create_flow(FLOW_OF_THIS_TEST);
+    let _other = domain.create_flow(OTHER);
+    let function = Function::start(&domain);
+    function.running.connect("input", FLOW_OF_THIS_TEST).unwrap();
+    assert_eq!(function.event(), Event::Connected { input: "input".into(), flow_id: FLOW_OF_THIS_TEST.into() });
+    let unused = function.running.request("input", OTHER).unwrap().open().unwrap();
+
+    drop(writer);
+    assert_eq!(function.event(), Event::Closed { input: "input".into(), flow_id: FLOW_OF_THIS_TEST.into() });
+    function.stop();
+    assert!(is_mapped());
+    unused.release();
+    assert!(!is_mapped());
 }
 
 #[test]

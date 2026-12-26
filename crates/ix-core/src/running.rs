@@ -118,26 +118,25 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     /// Opens the flow and passes it to the loop. This can take 100 ms, and fails if the flow does
     /// not exist or if the input does not accept its format. The input then keeps its current flow.
     pub fn connect(&self, input: &str, flow_id: &str) -> Result<()> {
-        self.pass(input, self.request(input, flow_id)?.open()?)
+        self.pass(self.request(input, flow_id)?.open()?);
+        Ok(())
     }
 
     /// The first part of `connect`, which another thread can do.
     pub fn request(&self, input: &str, flow_id: &str) -> Result<FlowRequest> {
-        Ok(self.connector(input)?.0.request(&self.mxl, flow_id))
+        let (connector, counter) = self.connector(input)?;
+        Ok(connector.request(&self.mxl, flow_id, counter))
     }
 
-    /// The second part of `connect`. It does not block. The flow must come from a request for the same
-    /// input.
-    pub fn pass(&self, input: &str, flow: OpenFlow) -> Result<()> {
-        let (connector, counter) = self.connector(input)?;
-        connector.send(Some(flow), counter);
-        Ok(())
+    /// The second part of `connect`. It does not block.
+    pub fn pass(&self, flow: OpenFlow) {
+        flow.pass();
     }
 
     /// Does not block.
     pub fn disconnect(&self, input: &str) -> Result<()> {
         let (connector, counter) = self.connector(input)?;
-        connector.send(None, counter);
+        connector.disconnect(counter);
         Ok(())
     }
 

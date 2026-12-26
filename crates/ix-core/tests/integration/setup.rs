@@ -82,6 +82,7 @@ fn rejects_a_processor_with_other_slots() {
     let mut setup = setup(&domain);
     let slots = slots(&mut setup);
     assert!(message(try_follow(&mut setup, slots, vec![], Declared)).contains("the processor has"));
+    assert!(message(start(setup)).contains("the input input belongs to no loop"));
 }
 
 #[test]

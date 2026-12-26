@@ -20,7 +20,7 @@ impl Output {
     pub fn slot(&self) -> Slot {
         match self {
             Self::Video(output) => {
-                Slot { name: output.name.clone(), media: MediaKind::Video, location: output.location }
+                Slot { name: output.name.clone(), media: MediaKind::Video, location: output.location() }
             }
             Self::Audio(output) => {
                 Slot { name: output.name.clone(), media: MediaKind::Audio, location: Location::Host }
@@ -100,7 +100,6 @@ struct GpuOutput {
 /// Writes the frames of a loop to a flow. A frame on the GPU is copied into the grain.
 pub(crate) struct VideoOutput {
     name: String,
-    location: Location,
     gpu: Option<GpuOutput>,
     layout: VideoLayout,
     sink: FlowSink,
@@ -130,8 +129,11 @@ impl VideoOutput {
             }),
             None => None,
         };
-        let location = if gpu.is_some() { Location::Gpu } else { Location::Host };
-        Ok(Self { name: name.into(), location, gpu, layout, sink, open: None })
+        Ok(Self { name: name.into(), gpu, layout, sink, open: None })
+    }
+
+    fn location(&self) -> Location {
+        if self.gpu.is_some() { Location::Gpu } else { Location::Host }
     }
 
     /// Opens the grain and returns the memory for the processor.
@@ -143,13 +145,14 @@ impl VideoOutput {
             Some(gpu) => gpu.memory.address().cast(),
             None => grain.data,
         };
-        Ok(Frame::new(self.layout, self.location, data))
+        Ok(Frame::new(self.layout, self.location(), data))
     }
 
     fn download(&mut self, stream: Option<&mut Stream>) -> Result<()> {
-        if let (Some(gpu), Some(grain), Some(stream)) = (&self.gpu, &self.open, stream) {
-            unsafe { stream.copy(gpu.grains.payload(grain).cast(), gpu.memory.address(), self.layout.size()) }?;
-        }
+        let Some(gpu) = &self.gpu else { return Ok(()) };
+        let stream = stream.expect("a loop with slots on the GPU has a stream");
+        let grain = self.open.as_ref().expect("the grain is open until the commit");
+        unsafe { stream.copy(gpu.grains.payload(grain).cast(), gpu.memory.address(), self.layout.size()) }?;
         Ok(())
     }
 
