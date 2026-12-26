@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use super::{
     AssetError,
     buffer::AssetBuffer,
-    definition::{Load, Value},
+    kind::{Load, Value},
 };
 use crate::Result;
 
@@ -20,6 +20,14 @@ pub struct AssetLoader {
 impl AssetLoader {
     pub(super) fn new(sha256: [u8; 32], size: usize, load: Load) -> Self {
         Self { sha256, size, data: AssetBuffer::default(), hash: Sha256::new(), load }
+    }
+
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
     }
 
     /// Adds the next part of the data.

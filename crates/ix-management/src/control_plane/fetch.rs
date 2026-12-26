@@ -1,15 +1,14 @@
-use std::{future::poll_fn, pin::Pin, task::Poll, time::Duration};
+use std::time::Duration;
 
 use ix_control::v1::{FetchRequest, control_client::ControlClient};
 use ix_core::{AssetError, AssetLoader, LoadedAsset};
 use tokio::{
     sync::oneshot,
-    task::JoinHandle,
     time::{Instant, timeout_at},
 };
 use tonic::{Status, transport::Endpoint};
 
-use crate::task::{result, unblock};
+use crate::task::unblock;
 
 /// The longest time between two chunks of an asset.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -17,44 +16,37 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_RATE: u64 = 1 << 20;
 
 /// Is empty if the transfer was cancelled.
-type Transferred = Option<Result<LoadedAsset, AssetError>>;
+pub type Fetched = Option<Result<LoadedAsset, AssetError>>;
 
-/// The transfer of an asset. Dropping it cancels the transfer.
-pub struct Transfer {
-    task: JoinHandle<Transferred>,
-    cancel: Option<oneshot::Sender<()>>,
+/// Gets the data of an asset on a separate connection and loads it.
+pub struct Fetch {
+    pub endpoint: Endpoint,
+    pub request: FetchRequest,
+    pub loader: AssetLoader,
 }
 
-impl Transfer {
-    pub fn start(endpoint: Endpoint, request: FetchRequest, size: u64, loader: AssetLoader) -> Self {
-        let (cancel, cancelled) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let receiver = Receiver { cancelled, end: Instant::now() + longest_time(size) };
-            match fetch(endpoint, request, loader, receiver).await {
-                Ok(asset) => Some(Ok(asset)),
-                Err(End::Error(error)) => Some(Err(error)),
-                Err(End::Cancelled) => None,
-            }
-        });
-        Self { task, cancel: Some(cancel) }
-    }
-
-    pub fn cancel(&mut self) {
-        self.cancel = None;
-    }
-}
-
-/// Waits until one of the transfers has ended, and removes it.
-pub async fn transferred<Key>(transfers: &mut Vec<(Key, Transfer)>) -> (Key, Transferred) {
-    poll_fn(|context| {
-        for index in 0..transfers.len() {
-            if let Poll::Ready(ended) = Pin::new(&mut transfers[index].1.task).poll(context) {
-                return Poll::Ready((transfers.remove(index).0, result(ended)));
-            }
+impl Fetch {
+    pub async fn run(self, cancelled: oneshot::Receiver<()>) -> Fetched {
+        let end = Instant::now() + longest_time(self.loader.size() as u64);
+        match self.load(Receiver { cancelled, end }).await {
+            Ok(asset) => Some(Ok(asset)),
+            Err(End::Error(error)) => Some(Err(error)),
+            Err(End::Cancelled) => None,
         }
-        Poll::Pending
-    })
-    .await
+    }
+
+    async fn load(self, mut receiver: Receiver) -> Result<LoadedAsset, End> {
+        let Self { endpoint, request, mut loader } = self;
+        let call = async {
+            let channel = endpoint.connect().await.map_err(|error| Status::unavailable(error.to_string()))?;
+            ControlClient::new(channel).fetch(request).await
+        };
+        let mut chunks = receiver.receive(call).await?.into_inner();
+        while let Some(chunk) = receiver.receive(chunks.message()).await? {
+            loader = unblock(move || loader.write(&chunk.data).map(|()| loader)).await?;
+        }
+        Ok(unblock(move || loader.finish()).await?)
+    }
 }
 
 fn longest_time(size: u64) -> Duration {
@@ -71,24 +63,6 @@ impl From<AssetError> for End {
     fn from(error: AssetError) -> Self {
         Self::Error(error)
     }
-}
-
-/// Gets the data of an asset on a separate connection and loads it.
-async fn fetch(
-    endpoint: Endpoint,
-    request: FetchRequest,
-    mut loader: AssetLoader,
-    mut receiver: Receiver,
-) -> Result<LoadedAsset, End> {
-    let call = async {
-        let channel = endpoint.connect().await.map_err(|error| Status::unavailable(error.to_string()))?;
-        ControlClient::new(channel).fetch(request).await
-    };
-    let mut chunks = receiver.receive(call).await?.into_inner();
-    while let Some(chunk) = receiver.receive(chunks.message()).await? {
-        loader = unblock(move || loader.write(&chunk.data).map(|()| loader)).await?;
-    }
-    Ok(unblock(move || loader.finish()).await?)
 }
 
 /// Waits for the control plane.

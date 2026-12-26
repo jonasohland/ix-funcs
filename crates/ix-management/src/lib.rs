@@ -44,7 +44,7 @@ fn run_with<F: MediaFunction>(settings: Settings) -> Result<(), Error> {
     // for DNS lookups. All except the first can block for a long time. The threads end when they are not used.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .max_blocking_threads(4 + serve::MAX_TRANSFERS)
+        .max_blocking_threads(4 + control_plane::MAX_TRANSFERS)
         .build()
         .map_err(Error::Runtime)?;
     let result = runtime.block_on(async {

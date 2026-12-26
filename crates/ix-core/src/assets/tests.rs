@@ -12,12 +12,12 @@ const RAW: Asset<Raw<<Rational as ToNative>::Native>> = Asset { id: AssetId(0), 
 const TEXT: Asset<String> = Asset { id: AssetId(1), value: PhantomData };
 
 fn definitions() -> [AssetDefinition; 2] {
+    let raw = AssetKind::raw::<Rational>(Location::Host, |info| info.numerator.into()).unwrap();
     let text =
         |data: &[u8]| String::from_utf8(data.into()).map_err(|error| InvalidField::new("text", error.to_string()));
     [
-        AssetDefinition::raw::<Rational>("raw", Location::Host, 100, Need::Required, |info| info.numerator.into())
-            .unwrap(),
-        AssetDefinition::object("text", 100, Need::Optional, text).unwrap(),
+        AssetDefinition::new("raw", 100, Need::Required, raw).unwrap(),
+        AssetDefinition::new("text", 100, Need::Optional, AssetKind::object(text)).unwrap(),
     ]
 }
 
@@ -29,8 +29,12 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
+fn spec(data: &[u8], info: Option<&Any>) -> AssetSpec {
+    AssetSpec { sha256: sha256(data), size: data.len() as u64, info: info.cloned() }
+}
+
 fn load(definition: &AssetDefinition, data: &[u8], info: Option<&Any>) -> Result<LoadedAsset, AssetError> {
-    let mut loader = definition.loader(sha256(data), data.len() as u64, info).unwrap();
+    let mut loader = definition.loader(&spec(data, info)).unwrap();
     data.chunks(3).try_for_each(|chunk| loader.write(chunk))?;
     loader.finish()
 }
@@ -39,7 +43,7 @@ fn load(definition: &AssetDefinition, data: &[u8], info: Option<&Any>) -> Result
 fn checks_the_description() {
     let [raw, text] = definitions();
     let error = |definition: &AssetDefinition, size, info: Option<Any>| {
-        definition.loader([0; 32], size, info.as_ref()).err().unwrap().to_string()
+        definition.loader(&AssetSpec { sha256: [0; 32], size, info }).err().unwrap().to_string()
     };
     assert_eq!(error(&raw, 101, Some(info(101))), "size: 101 is above the maximum 100 of the slot");
     assert_eq!(error(&raw, 0, Some(info(0))), "size: is 0");
@@ -49,18 +53,15 @@ fn checks_the_description() {
     let incomplete = Any::from_msg(&Rational::default()).unwrap();
     assert_eq!(error(&raw, 10, Some(incomplete)), "info.numerator: is missing");
     assert_eq!(error(&text, 10, Some(info(10))), "info: the slot has no description");
-    assert!(AssetDefinition::message::<Rational>("empty", 0, Need::Optional, |_| Ok(())).is_err());
-    assert!(matches!(
-        AssetDefinition::raw::<Rational>("gpu", Location::Gpu, 1, Need::Optional, |_| 1),
-        Err(Error::Unsupported(_))
-    ));
+    assert!(AssetDefinition::new("empty", 0, Need::Optional, AssetKind::message::<Rational>(|_| Ok(()))).is_err());
+    assert!(matches!(AssetKind::raw::<Rational>(Location::Gpu, |_| 1), Err(Error::Unsupported(_))));
 }
 
 #[test]
 fn checks_the_data() {
     let [_, text] = definitions();
     let failure = |data: &[u8]| {
-        let mut loader = text.loader(sha256(b"four"), 4, None).unwrap();
+        let mut loader = text.loader(&spec(b"four", None)).unwrap();
         match loader.write(data).and_then(|()| loader.finish().map(drop)) {
             Err(AssetError::Failed(reason)) => reason,
             other => panic!("{other:?}"),
@@ -77,17 +78,17 @@ fn checks_the_data() {
 fn passes_assets_to_the_loop() {
     let definitions = definitions().map(Arc::new);
     let own = definitions.iter().enumerate().map(|(id, definition)| (AssetId(id), definition.clone()));
-    let (mut senders, mut assets) = assets(own.collect());
     let counter = ThreadCounter::default();
+    let (mut senders, mut assets) = assets(own.collect(), &counter);
     let mut changes = Vec::new();
     assert!(!assets.ready());
 
     let data: Vec<u8> = (0..100).collect();
     let raw = load(&definitions[0], &data, Some(&info(100))).unwrap();
-    assert_eq!(senders[0].send(Some(raw), &counter), 1);
+    assert_eq!(senders[0].send(Some(raw)), 1);
     assert_eq!(counter.load(), 1);
     for text in ["one", "two"] {
-        senders[1].send(Some(load(&definitions[1], text.as_bytes(), None).unwrap()), &counter);
+        senders[1].send(Some(load(&definitions[1], text.as_bytes(), None).unwrap()));
     }
     assert!(assets.get(TEXT).is_none());
     assets.update(|slot, version| changes.push((slot.to_owned(), version)));
@@ -98,7 +99,7 @@ fn passes_assets_to_the_loop() {
     assert_eq!(raw.data().as_ptr() as usize % 64, 0);
     assert_eq!((assets.get(TEXT).unwrap().as_str(), assets.version(TEXT)), ("two", 2));
 
-    senders[0].send(None, &counter);
+    senders[0].send(None);
     assets.update(|_, _| ());
     assert!(!assets.ready() && assets.get(RAW).is_none());
     assert_eq!(assets.version(RAW), 2);
@@ -108,23 +109,22 @@ fn passes_assets_to_the_loop() {
 #[test]
 fn the_management_layer_frees_an_old_asset() {
     let object = Arc::new(());
-    let definition = AssetDefinition::object("object", 1, Need::Required, {
+    let kind = AssetKind::object({
         let object = object.clone();
         move |_| Ok(object.clone())
     });
-    let definition = Arc::new(definition.unwrap());
-    let (mut senders, mut assets) = assets(vec![(AssetId(0), definition.clone())]);
-    let counter = ThreadCounter::default();
+    let definition = Arc::new(AssetDefinition::new("object", 1, Need::Required, kind).unwrap());
+    let (mut senders, mut assets) = assets(vec![(AssetId(0), definition.clone())], &ThreadCounter::default());
     for _ in 0..2 {
-        senders[0].send(Some(load(&definition, b"1", None).unwrap()), &counter);
+        senders[0].send(Some(load(&definition, b"1", None).unwrap()));
         assets.update(|_, _| ());
     }
     // One is in this test, one in the definition, and two are assets.
     assert_eq!(Arc::strong_count(&object), 4);
     senders[0].collect();
     assert_eq!(Arc::strong_count(&object), 3);
-    senders[0].send(Some(load(&definition, b"1", None).unwrap()), &counter);
-    senders[0].send(None, &counter);
+    senders[0].send(Some(load(&definition, b"1", None).unwrap()));
+    senders[0].send(None);
     assert_eq!(Arc::strong_count(&object), 3);
 }
 
@@ -134,10 +134,11 @@ fn converts_a_message() {
         true => Err(InvalidField::new("numerator", "is below the denominator")),
         false => Ok(()),
     };
-    let definition = Arc::new(AssetDefinition::message::<Rational>("rate", 100, Need::Required, check).unwrap());
-    let (mut senders, mut assets) = assets(vec![(AssetId(0), definition.clone())]);
+    let definition =
+        Arc::new(AssetDefinition::new("rate", 100, Need::Required, AssetKind::message::<Rational>(check)).unwrap());
+    let (mut senders, mut assets) = assets(vec![(AssetId(0), definition.clone())], &ThreadCounter::default());
     let data = Rational { numerator: Some(50), denominator: Some(1) }.encode_to_vec();
-    senders[0].send(Some(load(&definition, &data, None).unwrap()), &ThreadCounter::default());
+    senders[0].send(Some(load(&definition, &data, None).unwrap()));
     assets.update(|_, _| ());
     let rate: Asset<<Rational as ToNative>::Native> = Asset::new(AssetId(0));
     assert_eq!(assets.get(rate).unwrap().numerator, 50);
@@ -165,7 +166,7 @@ fn converts_data_for_a_native_processor() {
         let info = Rational { numerator: Some(data.len() as u32), denominator: Some(2) };
         Ok(Raw::new(info.to_native()?, result))
     };
-    let definition = AssetDefinition::converted("atlas", 100, Need::Required, double).unwrap();
+    let definition = AssetDefinition::new("atlas", 100, Need::Required, AssetKind::converted(double)).unwrap();
     let slot = definition.slot().unwrap();
     assert_eq!((slot.name.as_str(), slot.location), ("atlas", Location::Host));
     assert_eq!((slot.info_size, slot.object_size), (size_of::<Info>(), 0));
@@ -179,7 +180,7 @@ fn converts_data_for_a_native_processor() {
     assert_eq!((native.numerator, native.denominator), (3, 2));
 
     assert!(matches!(load(&definition, &[0], None), Err(AssetError::Rejected(error)) if error.path == "data"));
-    assert_eq!(definition.loader([0; 32], 1, Some(&info(1))).err().unwrap().path, "info");
+    assert_eq!(definition.loader(&spec(b"1", Some(&info(1)))).err().unwrap().path, "info");
 }
 
 #[test]

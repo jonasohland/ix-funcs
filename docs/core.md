@@ -67,10 +67,10 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 | `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |
 | `has_tables()` | Returns whether the function has tables |
 | `update_tables(update)` | Checks the rows of an update and passes them to the loops |
-| `load(slot, sha256, size, info)` | Checks the description of an asset and returns a loader, which gets the data in chunks on another thread |
+| `load(slot, spec)` | Checks the description of an asset and returns a loader, which gets the data in chunks on another thread |
 | `pass_asset(slot, asset)` | Passes a loaded asset to the loop and does not block |
 | `unload(slot)` | Removes the asset from the slot |
-| `is_required(slot)` | Whether the loop of the slot needs an asset before it has ticks |
+| `asset_slots()` | Returns the names of the asset slots, and whether their loops need an asset before they have ticks |
 | `collect_assets()` | Frees the assets that the loops do not use anymore |
 | `stop()` | Ends the loops after their current tick |
 

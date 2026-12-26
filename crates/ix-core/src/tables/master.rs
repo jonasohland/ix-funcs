@@ -13,14 +13,15 @@ use crate::Result;
 pub(crate) struct Master {
     definitions: Vec<Arc<TableDefinition>>,
     contents: Contents,
+    pub(super) senders: Vec<TableSender>,
     /// There was no snapshot yet, or the last one was invalid.
     outdated: bool,
 }
 
 impl Master {
-    pub fn new(definitions: Vec<Arc<TableDefinition>>) -> Self {
+    pub fn new(definitions: Vec<Arc<TableDefinition>>, senders: Vec<TableSender>) -> Self {
         let contents = Contents::new(definitions.iter().map(|definition| &**definition));
-        Self { definitions, contents, outdated: true }
+        Self { definitions, contents, senders, outdated: true }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -29,11 +30,7 @@ impl Master {
 
     /// Checks all rows, changes the tables and passes the new rows to the loops. If a row is invalid,
     /// nothing changes. Before the first snapshot and after an invalid one, updates are ignored.
-    pub fn update<'a>(
-        &mut self,
-        new: TableUpdate,
-        loops: impl Iterator<Item = &'a mut TableSender>,
-    ) -> Result<TableResult, InvalidField> {
+    pub fn update(&mut self, new: TableUpdate) -> Result<TableResult, InvalidField> {
         let snapshot = new.snapshot;
         if self.outdated && !snapshot {
             return Ok(TableResult::Ignored);
@@ -41,15 +38,31 @@ impl Master {
         let update = self.convert(new).inspect_err(|_| self.outdated |= snapshot)?;
         self.outdated = false;
         if snapshot {
-            for (table, definition) in self.contents.tables.iter_mut().zip(&self.definitions) {
-                table.clone_from(&definition.defaults);
-            }
+            self.reset();
         }
         self.contents.apply(&update);
-        for sender in loops {
-            sender.send(&self.definitions, &self.contents, &update, snapshot);
+        for sender in &mut self.senders {
+            if snapshot {
+                sender.send_snapshot(&self.contents);
+            } else {
+                sender.send_update(&self.contents, &update);
+            }
         }
         Ok(TableResult::Applied)
+    }
+
+    fn reset(&mut self) {
+        for (table, definition) in self.contents.tables.iter_mut().zip(&self.definitions) {
+            table.clone_from(&definition.defaults);
+        }
+    }
+
+    pub fn has_old_copies(&self) -> bool {
+        self.senders.iter().any(TableSender::has_old_copies)
+    }
+
+    pub fn collect(&mut self) {
+        self.senders.iter_mut().for_each(TableSender::collect);
     }
 
     fn convert(&self, new: TableUpdate) -> Result<Update, InvalidField> {

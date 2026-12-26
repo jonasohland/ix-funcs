@@ -22,7 +22,7 @@ mod tables;
 pub mod video;
 pub mod wait;
 
-pub use assets::{Asset, AssetBuffer, AssetError, AssetId, AssetLoader, Assets, LoadedAsset, Need, Raw};
+pub use assets::{Asset, AssetBuffer, AssetError, AssetId, AssetLoader, AssetSpec, Assets, LoadedAsset, Need, Raw};
 pub use function::{MediaFunction, NativeParams};
 pub use input::{FlowRequest, OldFlows, OpenFlow};
 pub use running::{Event, Running};

@@ -15,7 +15,7 @@ use std::{marker::PhantomData, sync::Arc};
 pub(crate) use self::reader::RawTable;
 pub use self::reader::Tables;
 pub(crate) use self::{definition::TableDefinition, master::Master, sender::TableSender};
-use crate::{exchange::Exchange, queue::queue};
+use crate::{exchange::Exchange, queue::queue, wait::ThreadCounter};
 
 /// The number of updates that a loop can be behind before it gets a complete copy.
 const QUEUE_LENGTH: usize = 64;
@@ -78,9 +78,11 @@ pub enum TableResult {
     Ignored,
 }
 
-pub(crate) fn tables(definitions: Vec<(TableId, Arc<TableDefinition>)>) -> (TableSender, Tables) {
+pub(crate) fn tables(
+    definitions: Vec<(TableId, Arc<TableDefinition>)>,
+    counter: ThreadCounter,
+) -> (TableSender, Tables) {
     let copies = Arc::<Exchange<contents::TableCopy>>::default();
     let (sender, receiver) = queue(QUEUE_LENGTH);
-    let ids = definitions.iter().map(|(id, _)| *id).collect();
-    (TableSender::new(ids, copies.clone(), sender), Tables::new(definitions, copies, receiver))
+    (TableSender::new(definitions.clone(), copies.clone(), sender, counter), Tables::new(definitions, copies, receiver))
 }

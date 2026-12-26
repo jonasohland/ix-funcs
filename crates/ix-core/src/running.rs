@@ -11,7 +11,7 @@ use std::{
 use ix_proto::InvalidField;
 
 use crate::{
-    AssetLoader, Error, LoadedAsset, Need, Result, TableUpdate,
+    AssetLoader, AssetSpec, Error, LoadedAsset, Need, Result, TableUpdate,
     assets::AssetSender,
     exchange::Object,
     follow::Run,
@@ -20,7 +20,7 @@ use crate::{
     schedule::{Schedule, ScheduleLink},
     setup::LoopParts,
     stats::Stats,
-    tables::{Master, TableDefinition, TableResult, TableSender},
+    tables::{Master, TableResult},
     wait::ThreadCounter,
 };
 
@@ -47,8 +47,6 @@ struct RunningLoop<Params> {
     schedule: Arc<ScheduleLink<Params>>,
     /// The last schedule that was sent to the loop.
     current: Schedule<Params>,
-    tables: TableSender,
-    assets: Vec<AssetSender>,
 }
 
 fn spawn<Params: 'static>(
@@ -74,6 +72,7 @@ pub struct Running<Params> {
     /// With the index of the loop.
     connectors: Vec<(Connector, usize)>,
     tables: Master,
+    assets: Vec<AssetSender>,
     loops: Vec<RunningLoop<Params>>,
     stop: Arc<AtomicBool>,
 }
@@ -82,24 +81,23 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     pub(crate) fn start(
         mxl: Arc<Instance>,
         connectors: Vec<(Connector, usize)>,
-        tables: Vec<Arc<TableDefinition>>,
+        tables: Master,
+        assets: Vec<AssetSender>,
         parts: Vec<LoopParts<Params>>,
         schedule: Schedule<Params>,
         events: Events,
     ) -> Result<Self> {
         let mut running =
-            Self { mxl, connectors, tables: Master::new(tables), loops: Vec::new(), stop: Arc::default() };
-        for (position, part) in parts.into_iter().enumerate() {
-            part.schedule.incoming.send(Object::new(schedule.clone()));
+            Self { mxl, connectors, tables, assets, loops: Vec::with_capacity(parts.len()), stop: Arc::default() };
+        for (position, LoopParts { runner, counter, schedule: link }) in parts.into_iter().enumerate() {
+            link.incoming.send(Object::new(schedule.clone()));
             let name = format!("loop-{position}");
-            let thread = spawn(name, part.runner, part.counter.clone(), running.stop.clone(), events.clone())?;
+            let thread = spawn(name, runner, counter.clone(), running.stop.clone(), events.clone())?;
             running.loops.push(RunningLoop {
                 thread: Some(thread),
-                counter: part.counter,
-                schedule: part.schedule,
+                counter,
+                schedule: link,
                 current: schedule.clone(),
-                tables: part.tables,
-                assets: part.assets,
             });
         }
         Ok(running)
@@ -168,46 +166,31 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     /// invalid, nothing changes. The first update must be a snapshot, and the loops start after it.
     /// Before it and after an invalid snapshot, other updates are ignored.
     pub fn update_tables(&mut self, update: TableUpdate) -> Result<TableResult, InvalidField> {
-        let result = self.tables.update(update, self.loops.iter_mut().map(|running| &mut running.tables));
-        if update.snapshot && result.is_ok() {
-            // A loop can be waiting for its first rows.
-            self.loops.iter().for_each(|running| running.counter.wake());
-        }
-        result
+        self.tables.update(update)
     }
 
     /// Whether `collect_tables` has or will have memory to release.
     pub fn has_old_tables(&self) -> bool {
-        self.loops.iter().any(|running| running.tables.has_old_copies())
+        self.tables.has_old_copies()
     }
 
     /// Releases table copies that the loops have replaced.
     pub fn collect_tables(&mut self) {
-        self.loops.iter_mut().for_each(|running| running.tables.collect());
+        self.tables.collect();
+    }
+
+    /// The names of the asset slots, and whether they must have an asset before their loop has ticks.
+    pub fn asset_slots(&self) -> impl Iterator<Item = (&str, Need)> {
+        self.assets.iter().map(|slot| (slot.definition.name.as_str(), slot.definition.need))
     }
 
     /// Checks the description of an asset and returns an object that loads its data on another thread.
     /// The paths in an error start in the message `Asset`.
-    pub fn load(
-        &self,
-        slot: &str,
-        sha256: [u8; 32],
-        size: u64,
-        info: Option<&prost_types::Any>,
-    ) -> Result<AssetLoader, InvalidField> {
-        let sender = self.asset_sender(slot);
-        let sender =
-            sender.ok_or_else(|| InvalidField::new("slot", format!("the function has no asset slot {slot}")))?;
-        sender.definition.loader(sha256, size, info)
-    }
-
-    fn asset_sender(&self, slot: &str) -> Option<&AssetSender> {
-        self.loops.iter().flat_map(|running| &running.assets).find(|asset| asset.definition.name == slot)
-    }
-
-    /// Whether there is a slot with this name that must have an asset before its loop has ticks.
-    pub fn is_required(&self, slot: &str) -> bool {
-        self.asset_sender(slot).is_some_and(|asset| asset.definition.need == Need::Required)
+    pub fn load(&self, slot: &str, spec: &AssetSpec) -> Result<AssetLoader, InvalidField> {
+        let Some(sender) = self.assets.iter().find(|sender| sender.definition.name == slot) else {
+            return Err(InvalidField::new("slot", format!("the function has no asset slot {slot}")));
+        };
+        sender.definition.loader(spec)
     }
 
     /// Passes an asset to the loop, and returns the version that `Event::Asset` has when the loop uses it.
@@ -223,17 +206,15 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     }
 
     fn send_asset(&mut self, slot: &str, asset: Option<LoadedAsset>) -> Result<u64> {
-        for running in &mut self.loops {
-            if let Some(sender) = running.assets.iter_mut().find(|sender| sender.definition.name == slot) {
-                return Ok(sender.send(asset, &running.counter));
-            }
+        match self.assets.iter_mut().find(|sender| sender.definition.name == slot) {
+            Some(sender) => Ok(sender.send(asset)),
+            None => Err(Error::Setup(format!("there is no asset slot {slot}"))),
         }
-        Err(Error::Setup(format!("there is no asset slot {slot}")))
     }
 
     /// Frees the assets that the loops have replaced. This can take a long time.
     pub fn collect_assets(&self) {
-        self.loops.iter().flat_map(|running| &running.assets).for_each(AssetSender::collect);
+        self.assets.iter().for_each(AssetSender::collect);
     }
 
     /// Ends each loop after its current tick. Returns the statistics of the loops in the order

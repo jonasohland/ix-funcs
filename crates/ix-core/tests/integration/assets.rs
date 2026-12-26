@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ix_core::{
-    Asset, Availability, Event, Need, Raw, Result, Running,
+    Asset, AssetSpec, Availability, Event, Need, Raw, Result, Running,
     processor::{Info, Processor},
     video::Location,
 };
@@ -43,12 +43,14 @@ fn a_loop_waits_for_its_required_assets() {
 
     let load = |running: &Running<u8>, data: &[u8]| {
         let info = prost_types::Any::from_msg(&Pattern { width: Some(data.len() as u32), height: Some(1) }).unwrap();
-        let mut loader = running.load("offset", Sha256::digest(data).into(), data.len() as u64, Some(&info)).unwrap();
+        let spec = AssetSpec { sha256: Sha256::digest(data).into(), size: data.len() as u64, info: Some(info) };
+        let mut loader = running.load("offset", &spec).unwrap();
         loader.write(data).unwrap();
         loader.finish().unwrap()
     };
     let changed = |version| Event::Asset { slot: "offset".into(), version };
-    assert_eq!(function.running.load("x", [0; 32], 1, None).err().unwrap().path, "slot");
+    let spec = AssetSpec { sha256: [0; 32], size: 1, info: None };
+    assert_eq!(function.running.load("x", &spec).err().unwrap().path, "slot");
     let asset = load(&function.running, &[10, 0]);
     assert_eq!(function.running.pass_asset("offset", asset).unwrap(), 1);
     assert_eq!(function.event(), changed(1));

@@ -4,10 +4,10 @@ use std::{
 };
 
 #[cfg(feature = "gpu")]
-use super::definition::RawAsset;
+use super::native::RawAsset;
 use super::{
     Asset, AssetDefinition, AssetId, LoadedAsset, Need,
-    definition::{Value, downcast},
+    kind::{Value, downcast},
 };
 use crate::{
     exchange::{Exchange, Object},
@@ -25,15 +25,16 @@ pub(crate) struct AssetSender {
     pub definition: Arc<AssetDefinition>,
     exchange: Arc<Exchange<Content>>,
     version: u64,
+    counter: ThreadCounter,
 }
 
 impl AssetSender {
     /// Passes an asset to the loop, or removes the current one. Returns the new version of the slot.
-    pub fn send(&mut self, asset: Option<LoadedAsset>, counter: &ThreadCounter) -> u64 {
+    pub fn send(&mut self, asset: Option<LoadedAsset>) -> u64 {
         self.version += 1;
         let content = Content { version: self.version, value: asset.map(|asset| asset.0) };
         drop(self.exchange.send(Object::new(content)));
-        counter.wake();
+        self.counter.wake();
         self.version
     }
 
@@ -52,12 +53,20 @@ struct Slot {
 /// The assets of a loop. They only change between two ticks.
 pub struct Assets(Vec<Slot>);
 
-pub(crate) fn assets(definitions: Vec<(AssetId, Arc<AssetDefinition>)>) -> (Vec<AssetSender>, Assets) {
+pub(crate) fn assets(
+    definitions: Vec<(AssetId, Arc<AssetDefinition>)>,
+    counter: &ThreadCounter,
+) -> (Vec<AssetSender>, Assets) {
     let (senders, slots) = definitions
         .into_iter()
         .map(|(id, definition)| {
             let exchange = Arc::<Exchange<Content>>::default();
-            let sender = AssetSender { definition: definition.clone(), exchange: exchange.clone(), version: 0 };
+            let sender = AssetSender {
+                definition: definition.clone(),
+                exchange: exchange.clone(),
+                version: 0,
+                counter: counter.clone(),
+            };
             (sender, Slot { id, definition, current: Object::new(Content { version: 0, value: None }), exchange })
         })
         .unzip();

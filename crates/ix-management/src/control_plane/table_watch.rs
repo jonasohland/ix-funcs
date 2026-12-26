@@ -7,45 +7,73 @@ use ix_control::v1::{TableUpdate, WatchRequest, control_client::ControlClient};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tonic::{Status, Streaming, transport::Channel};
 
+use super::{Connection, ControlPlane};
 use crate::backoff::Backoff;
 
 /// The number of table updates that are applied before other events are handled.
 const MAX_UPDATES: usize = 16;
 
-/// Gets the table updates of one instance. Dropping it ends the call.
-pub struct Watch {
+/// An instance that needs table updates.
+pub struct TableUser {
+    /// Is different for each instance of the process.
+    pub number: u64,
+    pub name: String,
+    /// The last state that was applied.
+    pub revision: u64,
+}
+
+/// Gets the table updates of the current instance on the current connection.
+#[derive(Default)]
+pub struct TableWatch(Option<Call>);
+
+/// Dropping it ends the call.
+struct Call {
+    connection: u64,
+    instance: u64,
     /// Each update is complete, also if it was sent in several messages.
     updates: mpsc::Receiver<TableUpdate>,
     revision: Arc<AtomicU64>,
     task: JoinHandle<()>,
 }
 
-impl Drop for Watch {
+impl Drop for Call {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
-impl Watch {
-    pub fn start(client: ControlClient<Channel>, request: WatchRequest) -> Self {
-        let (sender, updates) = mpsc::channel(16);
-        let revision = Arc::new(AtomicU64::new(request.revision));
-        let task = tokio::spawn(run(client, request, revision.clone(), sender));
-        Self { updates, revision, task }
+impl TableWatch {
+    /// A new instance needs a new call, because it can have other tables.
+    pub fn set_user(&mut self, control_plane: &ControlPlane, user: Option<TableUser>) {
+        let (Some(connection), Some(user)) = (control_plane.connection(), user) else {
+            self.0 = None;
+            return;
+        };
+        match &self.0 {
+            Some(call) if (call.connection, call.instance) == (connection.number, user.number) => {
+                call.revision.store(user.revision, Ordering::Relaxed);
+            }
+            _ => self.0 = Some(Call::start(control_plane.identity(), connection, user)),
+        }
     }
 
-    /// Changes the revision for the next call.
-    pub fn set_revision(&self, revision: u64) {
-        self.revision.store(revision, Ordering::Relaxed);
+    /// Waits for at least one update.
+    pub async fn next_updates(&mut self) -> Option<Vec<TableUpdate>> {
+        let Some(call) = &mut self.0 else { return std::future::pending().await };
+        let mut updates = vec![call.updates.recv().await?];
+        updates.extend(std::iter::from_fn(|| call.updates.try_recv().ok()).take(MAX_UPDATES - 1));
+        Some(updates)
     }
 }
 
-/// Waits for at least one update.
-pub async fn next_updates(watch: &mut Option<(u64, Watch)>) -> Option<Vec<TableUpdate>> {
-    let Some((_, watch)) = watch else { return std::future::pending().await };
-    let mut updates = vec![watch.updates.recv().await?];
-    updates.extend(std::iter::from_fn(|| watch.updates.try_recv().ok()).take(MAX_UPDATES - 1));
-    Some(updates)
+impl Call {
+    fn start(identity: &str, connection: &Connection, user: TableUser) -> Self {
+        let request = WatchRequest { identity: identity.into(), instance: user.name, revision: user.revision };
+        let (sender, updates) = mpsc::channel(16);
+        let revision = Arc::new(AtomicU64::new(user.revision));
+        let task = tokio::spawn(run(connection.client.clone(), request, revision.clone(), sender));
+        Self { connection: connection.number, instance: user.number, updates, revision, task }
+    }
 }
 
 /// Calls again each time the stream ends.

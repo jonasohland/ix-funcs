@@ -2,7 +2,9 @@
 
 mod buffer;
 mod definition;
+mod kind;
 mod loader;
+mod native;
 mod slot;
 #[cfg(test)]
 mod tests;
@@ -12,15 +14,16 @@ use std::marker::PhantomData;
 use ix_proto::InvalidField;
 
 #[cfg(feature = "gpu")]
-pub(crate) use self::definition::RawAsset;
+pub(crate) use self::native::RawAsset;
 pub use self::{
     buffer::AssetBuffer,
-    definition::Raw,
     loader::{AssetLoader, LoadedAsset},
+    native::Raw,
     slot::Assets,
 };
 pub(crate) use self::{
     definition::AssetDefinition,
+    kind::AssetKind,
     slot::{AssetSender, assets},
 };
 
@@ -58,6 +61,14 @@ pub enum Need {
     /// The loop has no ticks while the slot is empty.
     Required,
     Optional,
+}
+
+/// Identifies the data of an asset and its description.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetSpec {
+    pub sha256: [u8; 32],
+    pub size: u64,
+    pub info: Option<prost_types::Any>,
 }
 
 /// Why an asset could not be loaded.

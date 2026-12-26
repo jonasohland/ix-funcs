@@ -1,18 +1,21 @@
 use ix_control::v1::{self, Connection, Instance, OutputFlow, ScheduledParams};
-use ix_core::{MediaFunction, NativeParams, Running, Schedule};
+use ix_core::{AssetSpec, MediaFunction, NativeParams, Running, Schedule};
 use ix_proto::{InvalidField, ToNative, unpack};
-
-use super::assets::Asset;
 
 /// A state that has been checked.
 pub struct Desired<F: MediaFunction> {
     pub revision: u64,
-    pub name: String,
-    pub outputs: Vec<OutputFlow>,
-    pub config: F::Config,
+    pub spec: InstanceSpec<F::Config>,
     pub native: NativeConfig<F>,
     pub schedule: Schedule<NativeParams<F>>,
     pub slots: Slots,
+}
+
+#[derive(PartialEq)]
+pub struct InstanceSpec<Config> {
+    pub name: String,
+    pub outputs: Vec<OutputFlow>,
+    pub config: Config,
 }
 
 type NativeConfig<F> = <<F as MediaFunction>::Config as ToNative>::Native;
@@ -21,7 +24,7 @@ type NativeConfig<F> = <<F as MediaFunction>::Config as ToNative>::Native;
 pub struct Slots {
     pub connections: Vec<Connection>,
     /// With their slots.
-    pub assets: Vec<(String, Asset)>,
+    pub assets: Vec<(String, AssetSpec)>,
 }
 
 impl Slots {
@@ -32,8 +35,8 @@ impl Slots {
                 return Err(InvalidField::new(format!("connections[{index}].input"), reason));
             }
         }
-        for (index, (slot, asset)) in self.assets.iter().enumerate() {
-            asset.loader(running, slot).map_err(|error| error.within(&format!("assets[{index}]")))?;
+        for (index, (slot, spec)) in self.assets.iter().enumerate() {
+            running.load(slot, spec).map_err(|error| error.within(&format!("assets[{index}]")))?;
         }
         Ok(())
     }
@@ -51,9 +54,7 @@ impl<F: MediaFunction> Desired<F> {
         let schedule = check_schedule::<F>(&native, &instance.schedule)?;
         Ok(Self {
             revision,
-            name: instance.name,
-            outputs: instance.outputs,
-            config,
+            spec: InstanceSpec { name: instance.name, outputs: instance.outputs, config },
             native,
             schedule,
             slots: Slots { connections: instance.connections, assets },
@@ -88,7 +89,7 @@ fn check_unique<'a>(
     Ok(())
 }
 
-fn check_assets(assets: Vec<v1::Asset>) -> Result<Vec<(String, Asset)>, InvalidField> {
+fn check_assets(assets: Vec<v1::Asset>) -> Result<Vec<(String, AssetSpec)>, InvalidField> {
     let check = |(index, asset): (usize, v1::Asset)| {
         let sha256 = asset.sha256.try_into().map_err(|wrong: Vec<u8>| {
             InvalidField::new(format!("assets[{index}].sha256"), format!("has {} bytes instead of 32", wrong.len()))
@@ -96,7 +97,7 @@ fn check_assets(assets: Vec<v1::Asset>) -> Result<Vec<(String, Asset)>, InvalidF
         if asset.size == 0 {
             return Err(InvalidField::new(format!("assets[{index}].size"), "is 0"));
         }
-        Ok((asset.slot, Asset { sha256, size: asset.size, info: asset.info }))
+        Ok((asset.slot, AssetSpec { sha256, size: asset.size, info: asset.info }))
     };
     assets.into_iter().enumerate().map(check).collect()
 }
@@ -117,7 +118,6 @@ fn check_schedule<F: MediaFunction>(
 
 #[cfg(test)]
 mod tests {
-
     use ix_testing::{Invert, format, proto};
 
     use super::*;
@@ -137,7 +137,7 @@ mod tests {
                 }],
                 assets: Vec::new(),
             };
-            Desired::<Invert>::check(1, instance).map(|desired| desired.outputs).unwrap()
+            Desired::<Invert>::check(1, instance).map(|desired| desired.spec.outputs).unwrap()
         };
         assert_eq!(outputs(["fill", "key"]), outputs(["key", "fill"]));
     }

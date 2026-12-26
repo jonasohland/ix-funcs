@@ -8,6 +8,7 @@ use super::{
 use crate::{
     exchange::{Exchange, Object},
     queue::Sender,
+    wait::ThreadCounter,
 };
 
 /// The loop copies the rows of an update, so larger updates are sent as a complete copy.
@@ -16,9 +17,10 @@ pub const MAX_UPDATE_ROWS: usize = 256;
 /// Passes updates to one loop.
 pub(crate) struct TableSender {
     /// The tables of the loop.
-    ids: Vec<TableId>,
+    definitions: Vec<(TableId, Arc<TableDefinition>)>,
     pub(super) copies: Arc<Exchange<TableCopy>>,
     updates: Sender<Update>,
+    counter: ThreadCounter,
     /// The number of the last update in the newest copy.
     last_copy: u64,
     /// The number of copies that the loop has not returned.
@@ -26,33 +28,43 @@ pub(crate) struct TableSender {
 }
 
 impl TableSender {
-    pub(super) fn new(ids: Vec<TableId>, copies: Arc<Exchange<TableCopy>>, updates: Sender<Update>) -> Self {
-        Self { ids, copies, updates, last_copy: 0, copy_count: 0 }
+    pub(super) fn new(
+        definitions: Vec<(TableId, Arc<TableDefinition>)>,
+        copies: Arc<Exchange<TableCopy>>,
+        updates: Sender<Update>,
+        counter: ThreadCounter,
+    ) -> Self {
+        Self { definitions, copies, updates, counter, last_copy: 0, copy_count: 0 }
     }
 
-    pub(super) fn send(
-        &mut self,
-        definitions: &[Arc<TableDefinition>],
-        contents: &Contents,
-        update: &Update,
-        snapshot: bool,
-    ) {
-        if self.ids.is_empty() {
+    pub(super) fn send_snapshot(&mut self, contents: &Contents) {
+        if self.definitions.is_empty() {
+            return;
+        }
+        self.send_copy(contents, self.new_changes(true));
+        // The loop can be waiting for its first rows.
+        self.counter.wake();
+    }
+
+    pub(super) fn send_update(&mut self, contents: &Contents, update: &Update) {
+        if self.definitions.is_empty() {
             return;
         }
         let rows = self.own_rows(update);
-        if !snapshot && (self.queue_rows(update, &rows) || self.change_last_copy(update, &rows)) {
+        if self.queue_rows(update, &rows) || self.change_last_copy(update, &rows) {
             return;
         }
-        let mut changed: Vec<Changed> = self.ids.iter().map(|id| Changed::new(&definitions[id.0], snapshot)).collect();
-        if !snapshot {
-            rows.iter().for_each(|row| changed[row.table].push(row.index));
-        }
+        let mut changed = self.new_changes(false);
+        rows.iter().for_each(|row| changed[row.table].push(row.index));
         self.send_copy(contents, changed);
     }
 
+    fn new_changes(&self, all: bool) -> Vec<Changed> {
+        self.definitions.iter().map(|(_, definition)| Changed::new(definition, all)).collect()
+    }
+
     fn own_rows(&self, update: &Update) -> Vec<UpdatedRow> {
-        let position = |table: usize| self.ids.iter().position(|id| id.0 == table);
+        let position = |table: usize| self.definitions.iter().position(|(id, _)| id.0 == table);
         update.rows.iter().filter_map(|row| Some(UpdatedRow { table: position(row.table)?, ..*row })).collect()
     }
 
@@ -87,7 +99,7 @@ impl TableSender {
     }
 
     fn send_copy(&mut self, contents: &Contents, changed: Vec<Changed>) {
-        let tables = self.ids.iter().map(|id| contents.tables[id.0].clone()).collect();
+        let tables = self.definitions.iter().map(|(id, _)| contents.tables[id.0].clone()).collect();
         let contents = Contents { version: contents.version, sequence: contents.sequence, tables };
         let sequence = contents.sequence;
         self.collect();

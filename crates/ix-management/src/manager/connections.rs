@@ -8,14 +8,15 @@ use std::{
 use ix_control::v1::{Connection, InputStatus, function_message::Message, input_status::State};
 use ix_core::Running;
 
+use super::status::Status;
+
 /// The time between two attempts to open a flow.
 const RETRY: Duration = Duration::from_millis(100);
 
 /// A desired connection of an input.
 struct Link {
     flow_id: String,
-    state: State,
-    error: String,
+    status: Status<State>,
     /// The flow is open and belongs to the loop.
     open: bool,
     /// The time of the next attempt to open the flow.
@@ -24,15 +25,15 @@ struct Link {
 
 impl Link {
     fn new(flow_id: String) -> Self {
-        Self { flow_id, state: State::Opening, error: String::new(), open: false, next_attempt: Instant::now() }
+        Self { flow_id, status: Status::new(State::Opening), open: false, next_attempt: Instant::now() }
     }
 
     fn message(&self, input: &str) -> Message {
         Message::Input(InputStatus {
             input: input.into(),
             flow_id: self.flow_id.clone(),
-            state: self.state.into(),
-            error: self.error.clone(),
+            state: self.status.state.into(),
+            error: self.status.error.clone(),
         })
     }
 }
@@ -99,22 +100,18 @@ impl Connections {
             ix_core::Error::Format(_) => State::NotAccepted,
             _ => State::Opening,
         };
-        let error = error.to_string();
         link.next_attempt = Instant::now() + RETRY;
-        if (link.state, &link.error) == (state, &error) {
+        if !link.status.fail(state, &error) {
             return None;
         }
         tracing::info!("cannot open the flow {} for the input {input}: {error}", link.flow_id);
-        link.state = state;
-        link.error = error;
         Some(link.message(input))
     }
 
     pub fn handle_connected(&mut self, input: &str, flow_id: &str) -> Option<Message> {
         let link = self.open_link(input, flow_id)?;
         tracing::info!("the input {input} is connected to the flow {flow_id}");
-        link.state = State::Connected;
-        link.error.clear();
+        link.status = Status::new(State::Connected);
         Some(link.message(input))
     }
 

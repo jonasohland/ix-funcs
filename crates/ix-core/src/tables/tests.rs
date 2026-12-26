@@ -47,7 +47,6 @@ fn encode(value: u32) -> Vec<u8> {
 
 struct Setup {
     master: Master,
-    sender: TableSender,
     tables: Tables,
 }
 
@@ -55,8 +54,8 @@ impl Setup {
     fn new(row_count: u32) -> Self {
         let definitions = definitions(row_count);
         let own = definitions.iter().enumerate().map(|(id, definition)| (TableId(id), definition.clone()));
-        let (sender, tables) = tables(own.collect());
-        Self { master: Master::new(definitions), sender, tables }
+        let (sender, tables) = tables(own.collect(), ThreadCounter::default());
+        Self { master: Master::new(definitions, vec![sender]), tables }
     }
 
     fn try_update(
@@ -69,7 +68,7 @@ impl Setup {
         let rows: Vec<TableRow> =
             rows.iter().zip(&values).map(|(&(table, index, _), value)| TableRow { table, index, value }).collect();
         let update = TableUpdate { version, time: 0, snapshot, rows: &rows };
-        self.master.update(update, [&mut self.sender].into_iter())
+        self.master.update(update)
     }
 
     fn update(&mut self, version: u64, snapshot: bool, rows: &[(&str, u32, u32)]) {
@@ -126,11 +125,7 @@ fn an_invalid_row_changes_nothing() {
     assert_eq!(setup.try_update(0, false, &[]).unwrap_err().to_string(), "version: is 0");
     let row = TableRow { table: "a", index: 0, value: &[0xff] };
     assert_eq!(
-        setup
-            .master
-            .update(TableUpdate { version: 2, time: 0, snapshot: false, rows: &[row] }, [].into_iter())
-            .unwrap_err()
-            .path,
+        setup.master.update(TableUpdate { version: 2, time: 0, snapshot: false, rows: &[row] }).unwrap_err().path,
         "a[0]"
     );
 
@@ -165,10 +160,11 @@ fn updates_of_a_loop_without_ticks_change_the_same_copy() {
     for version in 2..=500 {
         setup.update(version, false, &[("a", version as u32, 1)]);
         if version > 1 + QUEUE_LENGTH as u64 {
-            let copy = setup.sender.copies.take().unwrap();
+            let copies = &setup.master.senders[0].copies;
+            let copy = copies.take().unwrap();
             let current = copy.contents.tables[0].as_ptr::<u8>();
             assert_eq!(*address.get_or_insert(current), current);
-            setup.sender.copies.send(copy);
+            copies.send(copy);
         }
     }
     setup.tables.update();
@@ -179,9 +175,9 @@ fn updates_of_a_loop_without_ticks_change_the_same_copy() {
     assert_eq!(setup.tables.changed(B), Some(&[][..]));
     assert_eq!(setup.values(A).iter().filter(|value| **value == 1).count(), 499);
 
-    assert!(setup.sender.has_old_copies());
-    setup.sender.collect();
-    assert!(!setup.sender.has_old_copies());
+    assert!(setup.master.has_old_copies());
+    setup.master.collect();
+    assert!(!setup.master.has_old_copies());
 }
 
 #[test]
@@ -217,7 +213,7 @@ fn is_ready_after_the_first_snapshot() {
     setup.tables.update();
     assert_eq!((setup.tables.version(), setup.tables.changed(A)), (3, None));
 
-    let (_, mut empty) = tables(Vec::new());
+    let (_, mut empty) = tables(Vec::new(), ThreadCounter::default());
     assert!(empty.ready());
 }
 
@@ -226,7 +222,7 @@ fn rejects_a_time() {
     let mut setup = Setup::new(3);
     setup.update(1, true, &[]);
     let update = TableUpdate { version: 2, time: 5, snapshot: false, rows: &[] };
-    let error = setup.master.update(update, [&mut setup.sender].into_iter()).unwrap_err();
+    let error = setup.master.update(update).unwrap_err();
     assert_eq!(error.path, "time");
 }
 
@@ -267,12 +263,12 @@ fn large_updates_are_complete() {
 #[test]
 fn a_loop_only_has_its_own_tables() {
     let definitions = definitions(2);
-    let (mut sender, mut tables) = tables(vec![(B.id, definitions[1].clone())]);
-    let mut master = Master::new(definitions);
+    let (sender, mut tables) = tables(vec![(B.id, definitions[1].clone())], ThreadCounter::default());
+    let mut master = Master::new(definitions, vec![sender]);
     for (version, table) in [(1, "a"), (2, "b"), (3, "a")] {
         let row = TableRow { table, index: 1, value: &encode(version as u32) };
         let update = TableUpdate { version, time: 0, snapshot: version == 1, rows: &[row] };
-        master.update(update, [&mut sender].into_iter()).unwrap();
+        master.update(update).unwrap();
     }
     tables.update();
     assert_eq!((tables.version(), tables.rows(B)[1].value), (3, 2));
@@ -297,7 +293,7 @@ fn checks_each_row() {
 #[test]
 fn works_with_two_threads() {
     const LAST: u64 = 50_000;
-    let Setup { mut master, mut sender, mut tables } = Setup::new(4);
+    let Setup { mut master, mut tables } = Setup::new(4);
     let reader = std::thread::spawn(move || {
         let mut last = 0;
         while last < LAST {
@@ -320,7 +316,7 @@ fn works_with_two_threads() {
         let row = |table| TableRow { table, index: (version % 4) as u32, value: &value };
         let rows = [row("a"), row("b")];
         let update = TableUpdate { version, time: 0, snapshot: version == 1, rows: &rows };
-        master.update(update, [&mut sender].into_iter()).unwrap();
+        master.update(update).unwrap();
     }
     reader.join().unwrap();
 }
