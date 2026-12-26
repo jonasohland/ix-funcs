@@ -257,6 +257,8 @@ The first version can work without TLS in tests. TLS is added before a control p
 
 `ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 
+`ix-function-testing` runs a media function in the process of the test, with `mock-control-plane`. Its functions send states, table updates and assets, and check the answers. The tests of the media functions use it. The tests of `ix-management` only use its functions that build messages, because they test the protocol and need control over the connection. The crate is separate from `ix-testing`, because the tests of `ix-core` use `ix-testing` and must not depend on `ix-management`.
+
 ### Output flows
 
 The control plane assigns the IDs of all output flows and the name of the instance. Both are part of the desired state. The function builds the rest of the flow definition from its configured format. The group hint contains the instance name, as MXL requires.
@@ -282,6 +284,7 @@ crates/
   ix-codegen/         generator, as a library and a command
   ix-codegen-tests/   generated code for the tests of the generator
   ix-proto/           shared messages and the conversion to C structs
+  ix-function-testing/ runs a media function with the mock in tests
   ix-testing/         helpers for tests
   mock-control-plane/ control plane for tests, as a library and a command
   test-pattern/       writes and checks a flow in tests

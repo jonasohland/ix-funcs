@@ -73,13 +73,12 @@ dependencies = [
  "ix-codegen",
  "ix-control",
  "ix-core",
+ "ix-function-testing",
  "ix-management",
  "ix-processor",
  "ix-proto",
  "ix-testing",
- "mock-control-plane",
  "prost",
- "prost-types",
  "tokio",
 ]
 
@@ -639,6 +638,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ix-function-testing"
+version = "0.1.0"
+dependencies = [
+ "ix-control",
+ "ix-core",
+ "ix-management",
+ "ix-testing",
+ "mock-control-plane",
+ "prost",
+ "prost-types",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "ix-logging"
 version = "0.1.0"
 dependencies = [
@@ -652,13 +666,13 @@ version = "0.1.0"
 dependencies = [
  "ix-control",
  "ix-core",
+ "ix-function-testing",
  "ix-logging",
  "ix-proto",
  "ix-testing",
  "mock-control-plane",
  "prost",
  "prost-types",
- "sha2",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -1805,13 +1819,11 @@ dependencies = [
  "ix-codegen",
  "ix-control",
  "ix-core",
+ "ix-function-testing",
  "ix-management",
  "ix-proto",
  "ix-testing",
- "mock-control-plane",
  "prost",
- "prost-types",
- "sha2",
  "tokio",
 ]
 

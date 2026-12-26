@@ -11,15 +11,14 @@ use ix_control::v1::{
     result::Outcome,
 };
 use ix_core::source::Source;
+use ix_function_testing::{asset, to_any};
 use ix_testing::{Domain, proto, read, write};
 use mock_control_plane::{ControlPlane, Fetch, Session};
 use tokio::time::timeout;
 use tonic::Status;
 
 use crate::{
-    common::{
-        INPUT, OUTPUT, accept, apply, asset, expect_applied, expect_input, instance, receive, start, text, to_any,
-    },
+    common::{INPUT, OUTPUT, accept, apply, expect_applied, expect_input, instance, receive, start, text},
     functions::WithAssets,
 };
 

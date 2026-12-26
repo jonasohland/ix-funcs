@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ix_control::v1::{
-    Instance, Row, TableStatus, TableUpdate,
+    Instance, TableStatus, TableUpdate,
     function_message::Message,
     input_status::State,
     table_status::{
@@ -10,9 +10,9 @@ use ix_control::v1::{
     },
 };
 use ix_core::source::Source;
+use ix_function_testing::row;
 use ix_testing::{Domain, proto, read, write};
 use mock_control_plane::{ControlPlane, Session, Watch};
-use prost::Message as _;
 use tokio::time::timeout;
 
 use crate::{
@@ -21,14 +21,8 @@ use crate::{
 };
 
 pub fn update(version: u64, snapshot: bool, rows: &[(u32, u32)]) -> TableUpdate {
-    let rows = rows
-        .iter()
-        .map(|&(index, value)| Row {
-            table: "offsets".into(),
-            index,
-            value: proto::Offset { value: Some(value) }.encode_to_vec(),
-        })
-        .collect();
+    let rows =
+        rows.iter().map(|&(index, value)| row("offsets", index, &proto::Offset { value: Some(value) })).collect();
     TableUpdate { version, time: 0, snapshot, more: false, rows }
 }
 

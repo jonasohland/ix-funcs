@@ -15,6 +15,7 @@ ix-av = { path = "crates/ix-av" }
 ix-codegen = { path = "crates/ix-codegen" }
 ix-control = { path = "crates/ix-control" }
 ix-core = { path = "crates/ix-core" }
+ix-function-testing = { path = "crates/ix-function-testing" }
 ix-logging = { path = "crates/ix-logging" }
 ix-management = { path = "crates/ix-management" }
 ix-proto = { path = "crates/ix-proto" }

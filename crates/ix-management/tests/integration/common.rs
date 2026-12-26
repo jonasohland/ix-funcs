@@ -5,10 +5,10 @@ use ix_control::v1::{
     function_message::Message, input_status::State, result::Outcome,
 };
 use ix_core::MediaFunction;
+use ix_function_testing::{asset, scheduled_params, to_any};
 use ix_management::{Error, Settings, serve};
 use ix_testing::{Domain, format, proto};
 use mock_control_plane::{ControlPlane, Session};
-use sha2::{Digest, Sha256};
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 pub const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1b01";
@@ -43,12 +43,7 @@ pub fn settings(domain: &Domain, control_plane: String) -> Settings {
 }
 
 pub fn params(time: u64, offset: u32) -> ScheduledParams {
-    let params = proto::Params { offset: Some(offset) };
-    ScheduledParams { time, params: Some(to_any(&params)) }
-}
-
-pub fn to_any<M: prost::Name>(message: &M) -> prost_types::Any {
-    prost_types::Any::from_msg(message).unwrap()
+    scheduled_params(time, &proto::Params { offset: Some(offset) })
 }
 
 pub fn instance() -> Instance {
@@ -97,10 +92,6 @@ pub async fn expect_input(session: &mut Session, flow_id: &str, state: State) ->
             return status;
         }
     }
-}
-
-pub fn asset(slot: &str, data: &[u8]) -> Asset {
-    Asset { slot: slot.into(), sha256: Sha256::digest(data).to_vec(), size: data.len() as u64, info: None }
 }
 
 pub fn text(data: &str) -> Asset {

@@ -16,7 +16,6 @@ ix-codegen = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 ix-control.workspace = true
+ix-function-testing.workspace = true
 ix-testing.workspace = true
-mock-control-plane.workspace = true
-prost-types.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

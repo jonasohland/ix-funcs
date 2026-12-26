@@ -1,22 +1,13 @@
 //! Runs the function with a control plane and compares its output with calculated samples.
 
-use std::time::Duration;
-
-use ix_control::v1::{
-    Connection, DesiredState, Instance, OutputFlow, Result as Applied, Row, ScheduledParams, TableStatus, TableUpdate,
-    function_message::Message, input_status, result::Outcome, table_status,
-};
+use ix_control::v1::{Connection, Instance, OutputFlow, Row, ScheduledParams, result::Outcome, table_status};
 use ix_core::{
     Availability,
     audio::{AudioBuffer, AudioSink, AudioSource},
     source::Source,
 };
-use ix_management::{Settings, serve};
+use ix_function_testing::{FunctionTest, Watch, row, scheduled_params, to_any};
 use ix_testing::{Domain, wait_for};
-use mock_control_plane::{ControlPlane, Session, Watch};
-use prost::{Message as _, Name};
-use prost_types::Any;
-use tokio::time::timeout;
 
 use crate::{
     AudioMatrix,
@@ -30,12 +21,8 @@ const BLOCK_SIZE: u32 = 480;
 const PERIOD: u64 = 10_000_000;
 const FIRST: u64 = 1000;
 
-fn any<M: Name>(message: &M) -> Any {
-    Any::from_msg(message).unwrap()
-}
-
 fn params(time: u64, mute: bool) -> ScheduledParams {
-    ScheduledParams { time, params: Some(any(&Params { mute: Some(mute), mute_ramp_ms: Some(0) })) }
+    scheduled_params(time, &Params { mute: Some(mute), mute_ramp_ms: Some(0) })
 }
 
 fn instance(channels: u32, schedule: Vec<ScheduledParams>) -> Instance {
@@ -43,7 +30,7 @@ fn instance(channels: u32, schedule: Vec<ScheduledParams>) -> Instance {
     Instance {
         name: "matrix".into(),
         outputs: vec![OutputFlow { output: "output".into(), flow_id: OUTPUT.into() }],
-        config: Some(any(&config)),
+        config: Some(to_any(&config)),
         connections: vec![Connection { input: "input".into(), flow_id: INPUT.into() }],
         schedule,
         assets: vec![],
@@ -51,78 +38,11 @@ fn instance(channels: u32, schedule: Vec<ScheduledParams>) -> Instance {
 }
 
 fn crosspoint(index: u32, gain: f32, ramp_ms: u32) -> Row {
-    let value = Crosspoint { gain: Some(gain), ramp_ms: Some(ramp_ms) }.encode_to_vec();
-    Row { table: "crosspoints".into(), index, value }
+    row("crosspoints", index, &Crosspoint { gain: Some(gain), ramp_ms: Some(ramp_ms) })
 }
 
 fn output(index: u32, gain: f32, mute: bool) -> Row {
-    let value = Output { gain: Some(gain), mute: Some(mute), ramp_ms: Some(0) }.encode_to_vec();
-    Row { table: "outputs".into(), index, value }
-}
-
-async fn within<T>(future: impl Future<Output = T>) -> T {
-    timeout(Duration::from_secs(10), future).await.expect("the function answers in time")
-}
-
-struct Test {
-    control_plane: ControlPlane,
-    session: Session,
-    function: tokio::task::JoinHandle<Result<(), ix_management::Error>>,
-}
-
-impl Drop for Test {
-    fn drop(&mut self) {
-        self.function.abort();
-    }
-}
-
-impl Test {
-    async fn start(domain: &Domain) -> Self {
-        let control_plane = ControlPlane::start("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let settings = Settings {
-            control_plane: format!("http://{}", control_plane.address()),
-            identity: "matrix-0".into(),
-            domain: domain.path().into(),
-            gpu: None,
-        };
-        let function = tokio::spawn(serve::<AudioMatrix>(settings, std::future::pending()));
-        let session = within(control_plane.accept()).await;
-        Self { control_plane, session, function }
-    }
-
-    async fn receive<T>(&mut self, select: impl Fn(Message) -> Option<T>) -> T {
-        within(async {
-            loop {
-                if let Some(value) = select(self.session.receive().await.expect("the function is connected")) {
-                    return value;
-                }
-            }
-        })
-        .await
-    }
-
-    async fn apply(&mut self, instance: Instance) -> Applied {
-        self.session.send(DesiredState { revision: 1, instance: Some(instance) }).await.unwrap();
-        self.receive(|message| match message {
-            Message::Result(result) => Some(result),
-            _ => None,
-        })
-        .await
-    }
-
-    async fn update(&mut self, watch: &Watch, version: u64, snapshot: bool, rows: Vec<Row>) -> TableStatus {
-        watch.send(TableUpdate { version, time: 0, snapshot, more: false, rows }).await.unwrap();
-        self.receive(|message| match message {
-            Message::Tables(status) if status.version == version => Some(status),
-            _ => None,
-        })
-        .await
-    }
-
-    async fn expect_update(&mut self, watch: &Watch, version: u64, snapshot: bool, rows: Vec<Row>) {
-        let status = self.update(watch, version, snapshot, rows).await;
-        assert_eq!(status.state(), table_status::State::Applied, "{status:?}");
-    }
+    row("outputs", index, &Output { gain: Some(gain), mute: Some(mute), ramp_ms: Some(0) })
 }
 
 /// Integers, so that sums with gains such as 0.5 are exact.
@@ -167,17 +87,17 @@ impl Audio {
 }
 
 /// Starts the function with this snapshot and processes the first block, in which the input fades in.
-async fn start(domain: &Domain, channels: u32, schedule: Vec<ScheduledParams>, rows: Vec<Row>) -> (Test, Watch, Audio) {
+async fn start(
+    domain: &Domain,
+    channels: u32,
+    schedule: Vec<ScheduledParams>,
+    rows: Vec<Row>,
+) -> (FunctionTest, Watch, Audio) {
     let input = domain.create_audio_flow(INPUT, channels, BLOCK_SIZE);
-    let mut test = Test::start(domain).await;
-    let result = test.apply(instance(channels, schedule)).await;
-    assert_eq!(result.outcome(), Outcome::Applied, "{result:?}");
-    test.receive(|message| match message {
-        Message::Input(status) => (status.state() == input_status::State::Connected).then_some(()),
-        _ => None,
-    })
-    .await;
-    let watch = within(test.control_plane.accept_watch()).await;
+    let mut test = FunctionTest::start::<AudioMatrix>(domain).await;
+    test.expect_applied(1, instance(channels, schedule)).await;
+    test.expect_connected_input().await;
+    let watch = test.accept_watch().await;
     let output = domain.open_audio_flow(OUTPUT, BLOCK_SIZE);
     assert_eq!(output.newest().unwrap(), None);
     test.expect_update(&watch, 1, true, rows).await;
@@ -271,9 +191,9 @@ async fn mutes_at_the_time_in_the_schedule() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rejects_wrong_values() {
     let domain = Domain::new();
-    let mut test = Test::start(&domain).await;
+    let mut test = FunctionTest::start::<AudioMatrix>(&domain).await;
     let config = Config { inputs: Some(2), outputs: Some(2), block_size: Some(100) };
-    let result = test.apply(Instance { config: Some(any(&config)), ..instance(2, vec![params(0, false)]) }).await;
+    let result = test.apply(1, Instance { config: Some(to_any(&config)), ..instance(2, vec![params(0, false)]) }).await;
     assert_eq!(result.outcome(), Outcome::Rejected);
     assert_eq!(result.error, "config.block_size: must be a multiple of 48 up to 2400");
     drop(test);

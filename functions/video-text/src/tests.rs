@@ -3,26 +3,21 @@
 use std::time::Duration;
 
 use ix_control::v1::{
-    Asset, AssetStatus, Bundle, Connection, DesiredState, File, Instance, OutputFlow, Result as Applied, Row,
-    ScheduledParams, TableStatus, TableUpdate, asset_status, function_message::Message, input_status, result::Outcome,
+    Asset, Bundle, Connection, File, Instance, OutputFlow, Row, ScheduledParams, asset_status, result::Outcome,
     table_status,
 };
 use ix_core::{
     Availability,
     source::{FlowSource, Source as _},
 };
-use ix_management::{Settings, serve};
+use ix_function_testing::{FunctionTest, asset, row, scheduled_params, to_any};
 use ix_proto::v1::Color;
 use ix_testing::{
     Domain,
     font::{Rect, font},
     format, wait_for, write,
 };
-use mock_control_plane::{ControlPlane, Fetch, Session, Watch};
-use prost::{Message as _, Name};
-use prost_types::Any;
-use sha2::{Digest, Sha256};
-use tokio::time::timeout;
+use prost::Message as _;
 
 use crate::{
     VideoText,
@@ -118,146 +113,24 @@ fn expect_picture(output: &mut FlowSource, index: u64, expected: &Picture) {
     }
 }
 
-fn any<M: Name>(message: &M) -> Any {
-    Any::from_msg(message).unwrap()
-}
-
-fn params(time: u64, params: &Params) -> ScheduledParams {
-    ScheduledParams { time, params: Some(any(params)) }
-}
-
-fn asset(slot: &str, data: &[u8]) -> Asset {
-    Asset { slot: slot.into(), sha256: Sha256::digest(data).to_vec(), size: data.len() as u64, info: None }
-}
-
 fn instance(schedule: Vec<ScheduledParams>, assets: Vec<Asset>) -> Instance {
     let config = Config { format: Some(format()), field_count: Some(4), font_sizes: vec![16, 32] };
     Instance {
         name: "text".into(),
         outputs: vec![OutputFlow { output: "output".into(), flow_id: OUTPUT.into() }],
-        config: Some(any(&config)),
+        config: Some(to_any(&config)),
         connections: vec![Connection { input: "input".into(), flow_id: INPUT.into() }],
         schedule,
         assets,
     }
 }
 
-struct Test {
-    control_plane: ControlPlane,
-    session: Session,
-    /// Requests for assets that were not answered yet.
-    fetches: Vec<Fetch>,
-    function: tokio::task::JoinHandle<Result<(), ix_management::Error>>,
-}
-
-impl Drop for Test {
-    fn drop(&mut self) {
-        self.function.abort();
-    }
-}
-
-async fn within<T>(future: impl Future<Output = T>) -> T {
-    timeout(Duration::from_secs(10), future).await.expect("the function answers in time")
-}
-
-impl Test {
-    async fn start(domain: &Domain) -> Self {
-        let control_plane = ControlPlane::start("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let settings = Settings {
-            control_plane: format!("http://{}", control_plane.address()),
-            identity: "text-0".into(),
-            domain: domain.path().into(),
-            gpu: None,
-        };
-        let function = tokio::spawn(serve::<VideoText>(settings, std::future::pending()));
-        let session = within(control_plane.accept()).await;
-        Self { control_plane, session, fetches: Vec::new(), function }
-    }
-
-    /// Returns the first message for which `select` returns a value.
-    async fn receive<T>(&mut self, select: impl Fn(Message) -> Option<T>) -> T {
-        within(async {
-            loop {
-                if let Some(value) = select(self.session.receive().await.expect("the function is connected")) {
-                    return value;
-                }
-            }
-        })
-        .await
-    }
-
-    async fn apply(&mut self, revision: u64, instance: Instance) -> Applied {
-        self.session.send(DesiredState { revision, instance: Some(instance) }).await.unwrap();
-        self.receive(|message| match message {
-            Message::Result(result) if result.revision == revision => Some(result),
-            _ => None,
-        })
-        .await
-    }
-
-    async fn expect_applied(&mut self, revision: u64, instance: Instance) {
-        let result = self.apply(revision, instance).await;
-        assert_eq!(result.outcome(), Outcome::Applied, "{result:?}");
-    }
-
-    async fn connected(&mut self) {
-        self.receive(|message| match message {
-            Message::Input(status) => (status.state() == input_status::State::Connected).then_some(()),
-            _ => None,
-        })
-        .await;
-    }
-
-    /// Waits until the function requests the data. It can request several assets in any order.
-    async fn accept_fetch(&mut self, sha256: &[u8]) -> Fetch {
-        loop {
-            if let Some(index) = self.fetches.iter().position(|fetch| fetch.request.sha256 == sha256) {
-                return self.fetches.remove(index);
-            }
-            self.fetches.push(within(self.control_plane.accept_fetch()).await);
-        }
-    }
-
-    /// Sends the data when the function requests it, and returns the last state of the asset.
-    async fn load(&mut self, slot: &str, data: &[u8]) -> AssetStatus {
-        let sha256 = Sha256::digest(data).to_vec();
-        self.accept_fetch(&sha256).await.send_all(data).await.unwrap();
-        self.receive(|message| match message {
-            Message::Asset(status)
-                if status.slot == slot && status.sha256 == sha256 && status.state() != asset_status::State::Loading =>
-            {
-                Some(status)
-            }
-            _ => None,
-        })
-        .await
-    }
-
-    async fn expect_loaded(&mut self, slot: &str, data: &[u8]) {
-        let status = self.load(slot, data).await;
-        assert_eq!(status.state(), asset_status::State::Active, "{status:?}");
-    }
-
-    async fn update(&mut self, watch: &Watch, version: u64, fields: &[(u32, Field)]) -> TableStatus {
-        let row =
-            |(index, field): &(u32, Field)| Row { table: "fields".into(), index: *index, value: field.encode_to_vec() };
-        let rows = fields.iter().map(row).collect();
-        watch.send(TableUpdate { version, time: 0, snapshot: version == 1, more: false, rows }).await.unwrap();
-        self.receive(|message| match message {
-            Message::Tables(status) if status.version == version => Some(status),
-            _ => None,
-        })
-        .await
-    }
-
-    async fn expect_update(&mut self, watch: &Watch, version: u64, fields: &[(u32, Field)]) {
-        let status = self.update(watch, version, fields).await;
-        assert_eq!(status.state(), table_status::State::Applied, "{status:?}");
-    }
-}
-
 fn field(text: &str, x: i32, y: i32) -> Field {
     Field { text: Some(text.into()), x: Some(x), y: Some(y), ..Field::default() }
+}
+
+fn rows(fields: &[(u32, Field)]) -> Vec<Row> {
+    fields.iter().map(|(index, field)| row("fields", *index, field)).collect()
 }
 
 fn red(opacity: f32) -> Option<Color> {
@@ -276,16 +149,16 @@ fn rejects_wrong_fonts() {
 async fn draws_fields() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
-    let mut test = Test::start(&domain).await;
+    let mut test = FunctionTest::start::<VideoText>(&domain).await;
     let font = test_font();
-    test.expect_applied(1, instance(vec![params(0, &Params::default())], vec![asset("font", &font)])).await;
-    test.connected().await;
-    let watch = within(test.control_plane.accept_watch()).await;
+    test.expect_applied(1, instance(vec![scheduled_params(0, &Params::default())], vec![asset("font", &font)])).await;
+    test.expect_connected_input().await;
+    let watch = test.accept_watch().await;
     write(&mut input, FIRST, BACKGROUND);
     let mut output = domain.open_flow(OUTPUT);
 
     // There is no output before the snapshot and the font.
-    test.expect_update(&watch, 1, &[(0, field("ab?a", 10, 20))]).await;
+    test.expect_update(&watch, 1, true, rows(&[(0, field("ab?a", 10, 20))])).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(output.newest().unwrap(), None);
     test.expect_loaded("font", &font).await;
@@ -295,8 +168,13 @@ async fn draws_fields() {
     // One update changes several fields. The pixels outside of the picture are cut off.
     let right = Field { align: Some(Align::Right.into()), color: red(1.0), ..field("a\nab", 90, 20) };
     let center = Field { align: Some(Align::Center.into()), size_index: Some(1), color: red(0.5), ..field("a", 0, 46) };
-    test.expect_update(&watch, 2, &[(0, Field::default()), (1, right.clone()), (2, center), (3, field("aa", 81, 5))])
-        .await;
+    test.expect_update(
+        &watch,
+        2,
+        false,
+        rows(&[(0, Field::default()), (1, right.clone()), (2, center), (3, field("aa", 81, 5))]),
+    )
+    .await;
     write(&mut input, FIRST + 1, BACKGROUND);
     let expected = Picture::background()
         .with(&[(83, 10, 6, 10), (78, 26, 6, 10), (85, 33, 5, 6)], RED, 1.0)
@@ -305,7 +183,9 @@ async fn draws_fields() {
     expect_picture(&mut output, FIRST + 1, &expected);
 
     // The config has two sizes. No row of the update is used.
-    let status = test.update(&watch, 3, &[(1, field("a", 0, 0)), (2, Field { size_index: Some(2), ..right })]).await;
+    let status = test
+        .update(&watch, 3, false, rows(&[(1, field("a", 0, 0)), (2, Field { size_index: Some(2), ..right })]))
+        .await;
     assert_eq!(status.state(), table_status::State::Rejected);
     assert_eq!(status.error, "fields[2].size_index: the config has 2 font sizes");
     write(&mut input, FIRST + 2, BACKGROUND);
@@ -313,10 +193,10 @@ async fn draws_fields() {
 
     // Another font replaces the first one.
     let other = bundle(&[ix_testing::font::font(&[('a', B)])]);
-    test.expect_applied(2, instance(vec![params(0, &Params::default())], vec![asset("font", &other)])).await;
+    test.expect_applied(2, instance(vec![scheduled_params(0, &Params::default())], vec![asset("font", &other)])).await;
     test.expect_loaded("font", &other).await;
-    let rows = [(0, field("ab", 10, 20)), (1, Field::default()), (2, Field::default()), (3, Field::default())];
-    test.expect_update(&watch, 4, &rows).await;
+    let cleared = [(0, field("ab", 10, 20)), (1, Field::default()), (2, Field::default()), (3, Field::default())];
+    test.expect_update(&watch, 4, false, rows(&cleared)).await;
     write(&mut input, FIRST + 3, BACKGROUND);
     expect_picture(&mut output, FIRST + 3, &Picture::background().with(&[(10, 17, 5, 6)], WHITE, 1.0));
 }
@@ -325,7 +205,7 @@ async fn draws_fields() {
 async fn shows_cues_and_the_clock_at_their_times() {
     let domain = Domain::new();
     let mut input = domain.create_flow(INPUT);
-    let mut test = Test::start(&domain).await;
+    let mut test = FunctionTest::start::<VideoText>(&domain).await;
     let font = test_font();
     let cue = |start, end, text: &str| Cue { start_ms: Some(start), end_ms: Some(end), text: Some(text.into()) };
     let cues = CueSheet { cues: vec![cue(20, 60, "a\r\nb"), cue(60, 80, "bb")] }.encode_to_vec();
@@ -333,12 +213,18 @@ async fn shows_cues_and_the_clock_at_their_times() {
     // The first grain has the time 20 s, so the clock shows 01:00:20.
     let shown = Params { cues: Some(style), clock_offset_s: Some(3600), ..Params::default() };
     let hidden = Params { visible: Some(false), ..shown };
-    let schedule = vec![params(0, &shown), params((FIRST + 5) * PERIOD, &hidden)];
+    let schedule = vec![scheduled_params(0, &shown), scheduled_params((FIRST + 5) * PERIOD, &hidden)];
     let assets = vec![asset("font", &font), asset("cues", &cues)];
     test.expect_applied(1, instance(schedule, assets)).await;
-    test.connected().await;
-    let watch = within(test.control_plane.accept_watch()).await;
-    test.expect_update(&watch, 1, &[(3, Field { source: Some(Source::Clock.into()), ..field("a", 0, 12) })]).await;
+    test.expect_connected_input().await;
+    let watch = test.accept_watch().await;
+    test.expect_update(
+        &watch,
+        1,
+        true,
+        rows(&[(3, Field { source: Some(Source::Clock.into()), ..field("a", 0, 12) })]),
+    )
+    .await;
     test.expect_loaded("font", &font).await;
     test.expect_loaded("cues", &cues).await;
 
@@ -361,14 +247,14 @@ async fn shows_cues_and_the_clock_at_their_times() {
 async fn accepts_the_largest_cue_sheet() {
     let domain = Domain::new();
     let _input = domain.create_flow(INPUT);
-    let mut test = Test::start(&domain).await;
+    let mut test = FunctionTest::start::<VideoText>(&domain).await;
     let cue = |index| Cue { start_ms: Some(index), end_ms: Some(index + 1), text: Some("a".repeat(255)) };
     let cues = CueSheet { cues: (0..1000).map(cue).collect() }.encode_to_vec();
-    test.expect_applied(1, instance(vec![params(0, &Params::default())], vec![asset("cues", &cues)])).await;
+    test.expect_applied(1, instance(vec![scheduled_params(0, &Params::default())], vec![asset("cues", &cues)])).await;
     test.expect_loaded("cues", &cues).await;
 
     let wrong = CueSheet { cues: vec![cue(5), cue(5)] }.encode_to_vec();
-    test.expect_applied(2, instance(vec![params(0, &Params::default())], vec![asset("cues", &wrong)])).await;
+    test.expect_applied(2, instance(vec![scheduled_params(0, &Params::default())], vec![asset("cues", &wrong)])).await;
     let status = test.load("cues", &wrong).await;
     assert_eq!(status.state(), asset_status::State::Rejected);
     assert_eq!(status.error, "cues[1].start_ms: is before the end of the previous cue");
@@ -377,14 +263,14 @@ async fn accepts_the_largest_cue_sheet() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rejects_wrong_sizes() {
     let domain = Domain::new();
-    let mut test = Test::start(&domain).await;
+    let mut test = FunctionTest::start::<VideoText>(&domain).await;
     let style = CueStyle { size_index: Some(2), ..CueStyle::default() };
     let wrong = Params { cues: Some(style), ..Params::default() };
-    let result = test.apply(1, instance(vec![params(0, &wrong)], vec![])).await;
+    let result = test.apply(1, instance(vec![scheduled_params(0, &wrong)], vec![])).await;
     assert_eq!(result.outcome(), Outcome::Rejected);
     assert_eq!(result.error, "schedule[0].params.cues.size_index: the config has 2 font sizes");
 
     let config = Config { format: Some(format()), ..Config::default() };
-    let result = test.apply(2, Instance { config: Some(any(&config)), ..instance(vec![], vec![]) }).await;
+    let result = test.apply(2, Instance { config: Some(to_any(&config)), ..instance(vec![], vec![]) }).await;
     assert_eq!((result.outcome(), &*result.error), (Outcome::Rejected, "config.font_sizes: is empty"));
 }

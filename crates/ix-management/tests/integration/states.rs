@@ -1,10 +1,11 @@
 use ix_control::v1::{Asset, Instance, input_status::State, result::Outcome};
+use ix_function_testing::to_any;
 use ix_proto::v1::{Colorspace, Range, VideoFormat};
 use ix_testing::{Domain, Invert, format, proto, read, write};
 use mock_control_plane::state_from_json;
 
 use crate::{
-    common::{INPUT, OTHER, OUTPUT, apply, expect_applied, expect_input, instance, params, start, text, to_any},
+    common::{INPUT, OTHER, OUTPUT, apply, expect_applied, expect_input, instance, params, start, text},
     functions::Checked,
 };
 

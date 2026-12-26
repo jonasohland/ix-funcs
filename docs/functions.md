@@ -76,7 +76,7 @@ These things are not implemented:
 
 The median time for a 1080p grain with 16 fields and two lines of subtitles was 0.5 ms on the aarch64 development machine, from the commit of the input to the commit of the output. DejaVu Sans with three sizes was loaded in about 0.1 s.
 
-Test: `cargo test -p video-text` runs the function with the library of `mock-control-plane` and `ix-testing`. The glyphs of the test font are filled rectangles on whole pixels, so the test calculates the expected output and compares all samples. There is no test in pods.
+Test: `cargo test -p video-text` runs the function with `ix-function-testing` and `ix-testing`. The glyphs of the test font are filled rectangles on whole pixels, so the test calculates the expected output and compares all samples. There is no test in pods.
 
 ### audio-matrix
 
@@ -107,7 +107,7 @@ Audio levels need the status of a processor, which does not exist yet.
 Tests:
 
 - `native/test/audio` compares the inner loops with simple calculations and tests the ramps.
-- `cargo test -p audio-matrix` runs the function with the library of `mock-control-plane` and `ix-testing`. With integer samples and gains such as 0.25 and 0.5, the sums are exact, so the test compares all samples. There is no test in pods.
+- `cargo test -p audio-matrix` runs the function with `ix-function-testing` and `ix-testing`. With integer samples and gains such as 0.25 and 0.5, the sums are exact, so the test compares all samples. There is no test in pods.
 
 ### video-scale
 
