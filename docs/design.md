@@ -53,7 +53,7 @@ These things change at runtime:
 - Parameters, the rows of tables, and assets. See "Data from the control plane".
 - The flow connected to an input, if the input accepts the format of the new flow. Each input declares its accepted formats and a maximum size, and its buffers are allocated for that maximum. A mixer accepts one format, a multiviewer accepts many.
 
-Processing steps are C++ libraries in `native/av` that several processors can use. A step gets input buffers, output buffers and parameters. It does not know about MXL, gRPC or what triggers it, so it can be tested offline.
+Processing steps that several processors can use are C++ libraries in `native/av`, or Rust code in `crates/ix-av` for processors in Rust that run on the CPU. A step gets input buffers, output buffers and parameters. It does not know about MXL, gRPC or what triggers it, so it can be tested offline.
 
 ### Buffers and GPU memory
 
@@ -272,6 +272,7 @@ Cargo.toml  CMakeLists.txt  CMakePresets.json  flake.nix
 proto/ix/             control service, shared messages, options for the generator
 crates/
   ix-core/            loops, inputs, outputs, sources, sinks, MXL
+  ix-av/              video code shared by the processors in Rust
   ix-management/      connection to the control plane, desired state, metrics
   ix-processor/       Rust side of the C API
   ix-logging/         log output of a media function
@@ -287,7 +288,7 @@ native/
   capi/               C functions between Rust and C++
   log/                log macros for C++
   gpu/                CUDA helper
-  av/                 audio and video code shared by the processors
+  av/                 audio and video code shared by the processors in C++
 functions/
   video-mixer/
     proto/            config and parameters, and a separate file for internal values

@@ -77,7 +77,10 @@
             inherit (self.packages.${system}) ix-native;
           };
           video-lut-image = image pkgs self.packages.${system}.video-lut;
-          video-text = rustPackage { name = "video-text"; };
+          video-text = rustPackage {
+            name = "video-text";
+            tests = [ "ix-av" ];
+          };
           video-text-image = image pkgs self.packages.${system}.video-text;
           mock-control-plane = rustPackage { name = "mock-control-plane"; };
           mock-control-plane-image = image pkgs self.packages.${system}.mock-control-plane;

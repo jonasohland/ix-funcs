@@ -64,6 +64,8 @@ The processor is in Rust, because a C++ processor does not get the objects of `a
 
 When a font is loaded, all its characters are drawn in all sizes with the crate `ab_glyph`, so that the loop does not draw outlines or allocate memory. The glyphs have at most 256 MiB, and a font that needs more is rejected. A font for Chinese or Japanese must therefore be reduced to the characters that are needed, or used with small sizes. A character is drawn with the first font in the bundle that has it. The first font also has the glyph for unknown characters.
 
+The code for v210, colors, fonts and lines of text is in `crates/ix-av`, so that other functions can use it.
+
 The processor copies the input to the output and then blends each line of text. The coverage of Cb and Cr is the average of three pixels with the weights 1, 2 and 1. The color is R'G'B' with the transfer characteristic of the video.
 
 These things are not implemented:

@@ -33,18 +33,10 @@ message CueStyle {
   optional uint64 start = 1 [(ix.default) = "0"];
   // The position in `font_sizes`.
   optional uint32 size_index = 2 [(ix.default) = "0", (ix.max) = 7];
-  Color color = 3;
+  ix.v1.Color color = 3;
   // The number of pixels between the baseline of the last line and the lower edge of the picture. The
   // lines are centered horizontally.
   optional uint32 bottom = 4 [(ix.default) = "100", (ix.max) = 16384];
-}
-
-// R'G'B' with the transfer characteristic of the video. 0 is black and 1 is the nominal white.
-message Color {
-  optional float red = 1 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
-  optional float green = 2 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
-  optional float blue = 3 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
-  optional float opacity = 4 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
 }
 
 enum Source {
@@ -77,7 +69,7 @@ message Field {
   optional Align align = 4 [(ix.default) = "ALIGN_LEFT"];
   // The position in `font_sizes`.
   optional uint32 size_index = 5 [(ix.default) = "0", (ix.max) = 7];
-  Color color = 6;
+  ix.v1.Color color = 6;
   optional Source source = 7 [(ix.default) = "SOURCE_TEXT"];
 }
 

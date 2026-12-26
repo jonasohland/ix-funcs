@@ -1,6 +1,9 @@
-//! Used by the code that `ix-codegen` generates.
+//! Used by the code that `ix-codegen` generates, except for `text`, which reads a string of a C struct.
 
-use std::{ffi::c_char, fmt::Display};
+use std::{
+    ffi::{CStr, c_char},
+    fmt::Display,
+};
 
 pub use crate::InvalidField;
 
@@ -82,6 +85,12 @@ pub fn string<const N: usize>(value: &str, native: &mut [c_char; N], name: &str)
     }
     native.iter_mut().zip(value.bytes()).for_each(|(target, byte)| *target = byte as c_char);
     Ok(())
+}
+
+/// The string in an array that `string` has written.
+pub fn text(native: &[c_char]) -> &str {
+    let bytes = unsafe { std::slice::from_raw_parts(native.as_ptr().cast(), native.len()) };
+    CStr::from_bytes_until_nul(bytes).ok().and_then(|text| text.to_str().ok()).unwrap_or_default()
 }
 
 pub fn bytes<const N: usize>(value: Option<&[u8]>, native: &mut [u8; N], name: &str) -> Result<u32> {

@@ -3,12 +3,20 @@
 use std::collections::HashMap;
 
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
-use ix_control::v1::Bundle;
-use ix_proto::InvalidField;
-use prost::Message;
 
 /// The maximum number of pixels of all glyphs.
 const MAX_PIXELS: usize = 256 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FontError {
+    #[error("there is no font")]
+    Empty,
+    /// The position of the wrong file.
+    #[error("the file {0} is not a TrueType or OpenType font")]
+    Format(usize),
+    #[error("the glyphs have more than {MAX_PIXELS} pixels in all sizes")]
+    TooLarge,
+}
 
 pub struct Fonts {
     /// The positions of the characters in `FontSize::glyphs`. 0 is the glyph for all other characters.
@@ -37,18 +45,15 @@ pub struct Glyph {
 }
 
 impl Fonts {
-    /// The files of the bundle are fonts. A character is drawn with the first font that has it. The first
-    /// font also has the glyph for unknown characters and the distance between two lines.
-    pub fn from_bundle(data: &[u8], sizes: &[u32]) -> Result<Self, InvalidField> {
-        let bundle = Bundle::decode(data).map_err(|error| InvalidField::new("data", error.to_string()))?;
-        let mut fonts = Vec::with_capacity(bundle.files.len());
-        for (index, file) in bundle.files.into_iter().enumerate() {
-            let font = FontVec::try_from_vec(file.data).ok().filter(|font| font.units_per_em().is_some()).ok_or_else(
-                || InvalidField::new(format!("files[{index}].data"), "is not a TrueType or OpenType font"),
-            )?;
-            fonts.push(font);
+    /// A character is drawn with the first font that has it. The first font also has the glyph for
+    /// unknown characters and the distance between two lines. A size is that of the em square in pixels.
+    pub fn new(files: impl IntoIterator<Item = Vec<u8>>, sizes: &[u32]) -> Result<Self, FontError> {
+        let mut fonts = Vec::new();
+        for (index, data) in files.into_iter().enumerate() {
+            let font = FontVec::try_from_vec(data).ok().filter(|font| font.units_per_em().is_some());
+            fonts.push(font.ok_or(FontError::Format(index))?);
         }
-        let Some(first) = fonts.first() else { return Err(InvalidField::new("files", "is empty")) };
+        let first = fonts.first().ok_or(FontError::Empty)?;
 
         let mut glyphs = vec![(first, GlyphId(0))];
         let mut positions = HashMap::new();
@@ -79,6 +84,7 @@ impl Fonts {
         Ok(Self { positions, sizes: drawn, coverage })
     }
 
+    /// `index` is the position in the sizes that `new` got.
     pub fn size(&self, index: u32) -> &FontSize {
         &self.sizes[index as usize]
     }
@@ -99,7 +105,7 @@ fn scale(font: &FontVec, size: u32) -> PxScale {
     PxScale::from(size as f32 * font.height_unscaled() / units_per_em)
 }
 
-fn draw(font: &FontVec, id: GlyphId, size: u32, coverage: &mut Vec<u8>) -> Result<Glyph, InvalidField> {
+fn draw(font: &FontVec, id: GlyphId, size: u32, coverage: &mut Vec<u8>) -> Result<Glyph, FontError> {
     let scale = scale(font, size);
     let advance = font.as_scaled(scale).h_advance(id);
     // A space has no outline.
@@ -110,8 +116,7 @@ fn draw(font: &FontVec, id: GlyphId, size: u32, coverage: &mut Vec<u8>) -> Resul
     let (width, height) = (bounds.width() as usize, bounds.height() as usize);
     let offset = coverage.len();
     if width.saturating_mul(height) > MAX_PIXELS - offset {
-        let reason = format!("the glyphs have more than {MAX_PIXELS} pixels in all sizes");
-        return Err(InvalidField::new("files", reason));
+        return Err(FontError::TooLarge);
     }
     coverage.resize(offset + width * height, 0);
     let pixels = &mut coverage[offset..];
@@ -121,16 +126,16 @@ fn draw(font: &FontVec, id: GlyphId, size: u32, coverage: &mut Vec<u8>) -> Resul
 
 #[cfg(test)]
 mod tests {
+    use ix_testing::font::{Rect, font};
+
     use super::*;
-    use crate::test_font::{Rect, bundle, font};
 
     const WIDE: Rect = Rect { advance: 16, left: 2, bottom: -2, width: 8, height: 10 };
     const TALL: Rect = Rect { advance: 8, left: 0, bottom: 0, width: 4, height: 12 };
 
     #[test]
     fn draws_the_glyphs_in_all_sizes() {
-        let fonts = Fonts::from_bundle(&bundle(&[font(&[('a', WIDE)]), font(&[('a', TALL), ('b', TALL)])]), &[16, 32]);
-        let fonts = fonts.unwrap();
+        let fonts = Fonts::new([font(&[('a', WIDE)]), font(&[('a', TALL), ('b', TALL)])], &[16, 32]).unwrap();
         for (index, factor) in [(0, 1), (1, 2)] {
             let size = fonts.size(index);
             assert_eq!(size.line_height, 16 * factor);
@@ -146,9 +151,8 @@ mod tests {
 
     #[test]
     fn rejects_wrong_fonts() {
-        let error = |data: &[u8]| Fonts::from_bundle(data, &[16]).err().unwrap().path;
-        assert_eq!(error(&[0xff]), "data");
-        assert_eq!(error(&bundle(&[])), "files");
-        assert_eq!(error(&bundle(&[font(&[('a', WIDE)]), b"text".to_vec()])), "files[1].data");
+        let error = |files: &[Vec<u8>]| Fonts::new(files.to_vec(), &[16]).err();
+        assert_eq!(error(&[]), Some(FontError::Empty));
+        assert_eq!(error(&[font(&[('a', WIDE)]), b"text".to_vec()]), Some(FontError::Format(1)));
     }
 }

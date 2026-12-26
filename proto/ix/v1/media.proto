@@ -54,3 +54,13 @@ message VideoFormat {
   optional Transfer transfer = 6 [(ix.default) = "TRANSFER_SDR"];
   optional Range range = 7 [(ix.default) = "RANGE_NARROW"];
 }
+
+// R'G'B' with the transfer characteristic of the video. 0 is black and 1 is the nominal white.
+message Color {
+  option (ix.native) = true;
+
+  optional float red = 1 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  optional float green = 2 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  optional float blue = 3 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  optional float opacity = 4 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+}

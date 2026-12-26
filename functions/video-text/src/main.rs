@@ -2,23 +2,22 @@
 
 mod content;
 mod draw;
-mod font;
-mod picture;
-#[cfg(test)]
-mod test_font;
 #[cfg(test)]
 mod tests;
 
 use std::process::ExitCode;
 
+use ix_av::{FontError, Fonts};
+use ix_control::v1::Bundle;
 use ix_core::{
     Loop, MediaFunction, Need, Result, Setup,
     video::{Accepts, Location, check_format},
 };
 use ix_proto::InvalidField;
+use prost::Message;
 use proto::native::{ix_video_text_config, ix_video_text_params};
 
-use crate::{content::Content, draw::DrawText, font::Fonts};
+use crate::{content::Content, draw::DrawText};
 
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/ix.video_text.v1.rs"));
@@ -34,6 +33,17 @@ fn check_size_index(index: u32, count: u32, path: &str) -> Result<(), InvalidFie
         return Ok(());
     }
     Err(InvalidField::new(path, format!("the config has {count} font sizes")))
+}
+
+/// The files of the bundle are fonts.
+fn load_fonts(data: &[u8], sizes: &[u32]) -> Result<Fonts, InvalidField> {
+    let bundle = Bundle::decode(data).map_err(|error| InvalidField::new("data", error.to_string()))?;
+    Fonts::new(bundle.files.into_iter().map(|file| file.data), sizes).map_err(|error| match error {
+        FontError::Format(index) => {
+            InvalidField::new(format!("files[{index}].data"), "is not a TrueType or OpenType font")
+        }
+        error => InvalidField::new("files", error.to_string()),
+    })
 }
 
 impl MediaFunction for VideoText {
@@ -63,8 +73,7 @@ impl MediaFunction for VideoText {
             check_size_index(field.size_index, size_count, "size_index")
         })?;
         let sizes = config.font_sizes[..size_count as usize].to_vec();
-        let font =
-            setup.asset_object("font", MAX_FONT_SIZE, Need::Required, move |data| Fonts::from_bundle(data, &sizes))?;
+        let font = setup.asset_object("font", MAX_FONT_SIZE, Need::Required, move |data| load_fonts(data, &sizes))?;
         let cues =
             setup.asset_message::<proto::CueSheet>("cues", MAX_CUES_SIZE, Need::Optional, content::check_cues)?;
 
@@ -76,7 +85,7 @@ impl MediaFunction for VideoText {
                 tables: vec![fields.id()],
                 assets: vec![font.id(), cues.id()],
                 prepare: move |tick, params: &_, _: &_, assets: &_| Content::new(tick, params, assets, cues),
-                process: DrawText::new(&config.format, fields, font, cues),
+                process: DrawText::new(&config.format, fields, font, cues)?,
             },
         )
     }

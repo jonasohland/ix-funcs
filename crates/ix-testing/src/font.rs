@@ -1,9 +1,6 @@
 //! TrueType fonts whose glyphs are filled rectangles. One em has 16 units, so the edges are on whole
 //! pixels if the size is a multiple of 16.
 
-use ix_control::v1::{Bundle, File};
-use prost::Message;
-
 const UNITS_PER_EM: u16 = 16;
 const ASCENT: i16 = 12;
 const DESCENT: i16 = -4;
@@ -16,11 +13,6 @@ pub struct Rect {
     pub bottom: i16,
     pub width: i16,
     pub height: i16,
-}
-
-pub fn bundle(fonts: &[Vec<u8>]) -> Vec<u8> {
-    let file = |(index, data): (usize, &Vec<u8>)| File { path: format!("{index}.ttf"), data: data.clone() };
-    Bundle { files: fonts.iter().enumerate().map(file).collect() }.encode_to_vec()
 }
 
 #[derive(Default)]

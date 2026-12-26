@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-ab_glyph.workspace = true
+ix-av.workspace = true
 ix-control.workspace = true
 ix-core.workspace = true
 ix-management.workspace = true

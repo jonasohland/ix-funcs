@@ -1,7 +1,8 @@
-//! Helpers for tests: a temporary MXL domain with small flows, and a media function without a GPU.
+//! Helpers for tests: a temporary MXL domain with small flows, fonts, and a media function without a GPU.
 
 mod domain;
 mod flow;
+pub mod font;
 mod function;
 
 pub use domain::Domain;

@@ -3,12 +3,18 @@
 use std::time::Duration;
 
 use ix_control::v1::{
-    Asset, AssetStatus, Connection, DesiredState, Instance, OutputFlow, Result as Applied, Row, ScheduledParams,
-    TableStatus, TableUpdate, asset_status, function_message::Message, input_status, result::Outcome, table_status,
+    Asset, AssetStatus, Bundle, Connection, DesiredState, File, Instance, OutputFlow, Result as Applied, Row,
+    ScheduledParams, TableStatus, TableUpdate, asset_status, function_message::Message, input_status, result::Outcome,
+    table_status,
 };
 use ix_core::{Availability, source::FlowSource};
 use ix_management::{Settings, serve};
-use ix_testing::{Domain, format, wait_for, write};
+use ix_proto::v1::Color;
+use ix_testing::{
+    Domain,
+    font::{Rect, font},
+    format, wait_for, write,
+};
 use mock_control_plane::{ControlPlane, Session, Watch};
 use prost::{Message as _, Name};
 use prost_types::Any;
@@ -17,8 +23,7 @@ use tokio::time::timeout;
 
 use crate::{
     VideoText,
-    proto::{Align, Color, Config, Cue, CueSheet, CueStyle, Field, Params, Source},
-    test_font::{Rect, bundle, font},
+    proto::{Align, Config, Cue, CueSheet, CueStyle, Field, Params, Source},
 };
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1b01";
@@ -38,6 +43,11 @@ const RED: [u32; 3] = [250, 409, 960];
 const A: Rect = Rect { advance: 8, left: 1, bottom: 0, width: 6, height: 10 };
 const B: Rect = Rect { advance: 5, left: 0, bottom: -3, width: 5, height: 6 };
 const DIGIT: Rect = Rect { advance: 3, left: 0, bottom: 0, width: 2, height: 4 };
+
+fn bundle(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let file = |(index, data): (usize, &Vec<u8>)| File { path: format!("{index}.ttf"), data: data.clone() };
+    Bundle { files: fonts.iter().enumerate().map(file).collect() }.encode_to_vec()
+}
 
 fn test_font() -> Vec<u8> {
     let mut glyphs: Vec<(char, Rect)> = ('0'..='9').zip(1..).map(|(c, height)| (c, Rect { height, ..DIGIT })).collect();
@@ -239,6 +249,14 @@ fn red(opacity: f32) -> Option<Color> {
     Some(Color { red: Some(1.0), green: Some(0.0), blue: Some(0.0), opacity: Some(opacity) })
 }
 
+#[test]
+fn rejects_wrong_fonts() {
+    let error = |data: &[u8]| crate::load_fonts(data, &[16]).err().unwrap().path;
+    assert_eq!(error(&[0xff]), "data");
+    assert_eq!(error(&bundle(&[])), "files");
+    assert_eq!(error(&bundle(&[font(&[('a', A)]), b"text".to_vec()])), "files[1].data");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn draws_fields() {
     let domain = Domain::new();
@@ -279,7 +297,7 @@ async fn draws_fields() {
     expect_picture(&mut output, FIRST + 2, &expected);
 
     // Another font replaces the first one.
-    let other = bundle(&[crate::test_font::font(&[('a', B)])]);
+    let other = bundle(&[ix_testing::font::font(&[('a', B)])]);
     test.expect_applied(2, instance(vec![params(0, &Params::default())], vec![asset("font", &other)])).await;
     test.expect_loaded("font", &other).await;
     let rows = [(0, field("ab", 10, 20)), (1, Field::default()), (2, Field::default()), (3, Field::default())];
