@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, data and assets on the GPU. `functions/video-invert`, `functions/video-lut` and `functions/audio-matrix` use them. `video-lut` has assets, and `audio-matrix` has audio and tables and runs on the CPU. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, data and assets on the GPU. `functions/video-invert`, `functions/video-lut`, `functions/audio-matrix` and `functions/video-scale` use them. `video-lut` has assets, and `audio-matrix` has audio and tables and runs on the CPU. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 

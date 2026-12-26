@@ -1812,6 +1812,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "video-scale"
+version = "0.1.0"
+dependencies = [
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-processor",
+ "ix-proto",
+ "ix-testing",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "video-text"
 version = "0.1.0"
 dependencies = [

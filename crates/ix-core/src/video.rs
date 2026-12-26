@@ -89,17 +89,29 @@ impl Frame {
     }
 }
 
-/// The formats that an input accepts. `UpTo` accepts each rate and color space. The memory of the input is allocated for the largest one.
+/// The formats that an input accepts. The memory of the input is allocated for the largest one.
 #[derive(Clone, Debug)]
 pub enum Accepts {
     Only(VideoFormat),
-    UpTo { pixels: Vec<u32>, width: u32, height: u32 },
+    /// Each size up to the one of this format. The other fields must be the same.
+    Within(VideoFormat),
+    /// Each size up to this one, with each rate and color.
+    UpTo {
+        pixels: Vec<u32>,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Accepts {
     pub(crate) fn check(&self, format: &VideoFormat) -> Result<()> {
         let accepted = match self {
             Self::Only(only) => same(only, format),
+            Self::Within(largest) => {
+                let VideoFormat { width, height, .. } = *format;
+                let fits = width <= largest.width && height <= largest.height;
+                fits && same(&VideoFormat { width, height, ..*largest }, format)
+            }
             Self::UpTo { pixels, width, height } => {
                 pixels.contains(&format.pixel) && format.width <= *width && format.height <= *height
             }
@@ -122,7 +134,7 @@ impl Accepts {
 
     pub(crate) fn max_size(&self) -> Result<usize> {
         match self {
-            Self::Only(format) => {
+            Self::Only(format) | Self::Within(format) => {
                 check_format(format, "format").map_err(|error| Error::Format(error.to_string()))?;
                 Ok(VideoLayout::new(format)?.size())
             }
@@ -171,5 +183,19 @@ mod tests {
         assert!(accepts.check(&format(IX_COLORSPACE_BT709, IX_TRANSFER_HLG, IX_RANGE_NARROW)).is_err());
         assert!(accepts.check(&format(IX_COLORSPACE_BT709, IX_TRANSFER_SDR, IX_RANGE_FULL)).is_err());
         assert!(check_format(&format(IX_COLORSPACE_BT2100, IX_TRANSFER_PQ, IX_RANGE_FULLPROTECT), "format").is_err());
+    }
+
+    #[test]
+    fn an_input_accepts_smaller_sizes_with_the_same_rate_and_color() {
+        let largest = format(IX_COLORSPACE_BT709, IX_TRANSFER_SDR, IX_RANGE_NARROW);
+        let accepts = Accepts::Within(largest);
+        let is_accepted = |format: VideoFormat| accepts.check(&format).is_ok();
+        assert!(is_accepted(largest));
+        assert!(is_accepted(VideoFormat { width: 1280, height: 720, ..largest }));
+        assert!(!is_accepted(VideoFormat { width: 1922, height: 720, ..largest }));
+        assert!(!is_accepted(VideoFormat { width: 1280, height: 1081, ..largest }));
+        assert!(!is_accepted(VideoFormat { rate: ix_rational { numerator: 25, denominator: 1 }, ..largest }));
+        assert!(!is_accepted(VideoFormat { transfer: IX_TRANSFER_HLG, ..largest }));
+        assert_eq!(accepts.max_size().unwrap(), VideoLayout::new(&largest).unwrap().size());
     }
 }

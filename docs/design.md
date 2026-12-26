@@ -293,7 +293,7 @@ native/
   capi/               C functions between Rust and C++
   log/                log macros for C++
   gpu/                CUDA helper
-  av/                 audio and video code shared by the processors in C++. The audio code does not need CUDA
+  av/                 audio and video code shared by the processors in C++. The audio code and the video code for the CPU do not need CUDA
 functions/
   video-mixer/
     proto/            config and parameters, and a separate file for internal values

@@ -1,6 +1,6 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. `video-lut`, `video-text` and `audio-matrix` are implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. `video-lut`, `video-text`, `audio-matrix` and `video-scale` are implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
 `functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are tested with `video-text`, `audio-matrix` and `native/test/processor`, but not with a processor on a GPU.
 
@@ -13,15 +13,15 @@ The order is the recommended one.
 | `video-lut` | Applies a 3D LUT on the GPU | Raw assets in C++, required and optional slots, scheduled change between two assets | Nothing, it is implemented |
 | `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Nothing, it is implemented |
 | `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Nothing, it is implemented |
-| `video-scale` | Makes two smaller versions of a source on the GPU | Input with several formats, several outputs | A limit for the grain rate in `Accepts::UpTo` |
+| `video-scale` | Makes two smaller versions of a source on the CPU | Input with several sizes, several outputs | Nothing, it is implemented |
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | `timeline`, loops with several inputs |
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | The same as `video-mixer`, and `Select::Latest` |
 
-`video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` can wait until the multiviewer needs its scaler.
+`video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` is the first function with several outputs and the first C++ processor for video without a GPU.
 
 ## Functions
 
-The messages are sketches, except those of `video-lut`, `video-text` and `audio-matrix`. Field numbers, limits and defaults are left out.
+The messages are sketches, except those of `video-lut`, `video-text`, `audio-matrix` and `video-scale`. Field numbers, limits and defaults are left out.
 
 ### video-lut
 
@@ -113,14 +113,36 @@ Tests:
 
 Makes two smaller versions of a source for previews, proxies and multiviewers.
 
-- Input and outputs: `input` accepts formats up to 2160p. The outputs are `large` and `small`. All are on the GPU. The number of outputs is fixed, because the slots of a C++ processor are constants.
-- Config: `{uint32 max_width; uint32 max_height; Rational rate; Size large; Size small}`. `check` tests the sizes.
-- Parameters: `{Rect crop}`.
+- Input and outputs: `input`, `large` and `small`, all on the host. The number of outputs is fixed, because the slots of a C++ processor are constants.
+- Config: `{VideoFormat input; Size large; Size small}`. `input` is the largest input. A flow can be smaller, but its rate and color must be the same, because the outputs also have them. The sizes are at least 16 × 16 and not larger than `input`, and the widths are even.
+- Parameters: `{Rect crop {x; y; width; height}}`, as fractions of the input. Both outputs show this part, stretched to their sizes. The default is the complete picture.
 - Tables and assets: none.
 
-This function tests the connection to a flow with another size, and the status `STATE_NOT_ACCEPTED` for an input that accepts several formats. The scaler is a new step in `native/av`, which the multiviewer also uses.
+The complete definitions are in `video_scale.proto`. The input uses `Accepts::Within`. A flow with another rate or color, or a larger one, gets the status `STATE_NOT_ACCEPTED`.
 
-Test: scaling by 2:1 and 4:1 with an integer box filter is compared with a calculation on the CPU in `test-pattern`.
+The function runs on the CPU. The multiviewer needs a scaler on the GPU, which does not exist yet. It can use `FilterBank` for the weights.
+
+The filter is Lanczos with three lobes, which is wider if the output is smaller than the input. The weights have 14 bits. Samples outside of the crop are not used. The chroma of 4:2:2 has the positions of the even pixels, in the input and in the output. A picture that is not scaled keeps its samples, except those that are outside of the limits of the range.
+
+The scaler is in `native/av/picture_scaler.cpp`. Both outputs use the same buffer with the last lines of the input. The vertical filter is the first one, so that the slower horizontal filter only has the lines of the output.
+
+The inner loops are in `ScalerKernels`. There are versions for AVX-512 with VNNI, for AVX2 and a portable one, and all have the same results. The processor selects the fastest one that the CPU supports when it is created, and writes its name to the log.
+
+Median time for both outputs with 1/2 and 1/4 of the width and height, without the function around the scaler, on one thread:
+
+| Input | Kernels | `ixdev0`, Xeon Gold 5318Y | `ixdev-gpu0`, Xeon w5-2465X |
+|---|---|---|---|
+| 1080p | AVX-512 | 3.1 ms | 2.4 ms |
+| 1080p | AVX2 | 3.9 ms | 3.0 ms |
+| 2160p | AVX-512 | 12.6 ms | 10.2 ms |
+| 2160p | AVX2 | 15.4 ms | 13.1 ms |
+
+The first tick with a new crop or input size also calculates the weights. On `ixdev0` this takes 1.4 ms for 1080p and 2.8 ms for 2160p. A crop that moves in each grain needs this time for each grain.
+
+Tests:
+
+- `native/test/video` compares the scaler with a calculation in double precision, with a tolerance of one code value, and the results of the kernels with those of the portable ones. The development machine is aarch64 and only has the portable kernels, so this test must also run on an x86_64 machine.
+- `cargo test -p video-scale` runs the function with `ix-function-testing` and `ix-testing`. It tests both outputs, a crop in the schedule, and flows with other sizes and rates. There is no test in pods.
 
 ### video-mixer
 
@@ -187,7 +209,7 @@ These gaps were found by reading the code, not with tests.
 
 Needed for one of the functions:
 
-- `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. `video-scale` needs a limit for the rate.
+- `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. A `follow` loop must therefore use `Accepts::Only` or `Accepts::Within`, but `Setup` does not check this.
 - The `mock-control-plane` program sends only default rows for tables, so it cannot show the fields of `video-text`, and `audio-matrix` is silent with it. The library can send all rows. `test-pattern` has only 1080p50.
 - A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. `video-lut` copies the input without a LUT, but the control plane does not get a message about it.
 

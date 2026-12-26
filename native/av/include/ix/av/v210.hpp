@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#include <cuda_runtime.h>
+#include <ix/av/host_device.hpp>
 
 namespace ix::av {
 // Six pixels in 4:2:2, which v210 stores in four words. Each word has three
@@ -17,7 +17,7 @@ struct V210Group {
   std::uint32_t cr[PIXELS / 2];
 };
 
-__host__ __device__ inline V210Group unpackV210(std::uint32_t const *words) {
+IX_HOST_DEVICE inline V210Group unpackV210(std::uint32_t const *words) {
   auto const sample = [words](std::uint32_t word, std::uint32_t position) {
     return (words[word] >> (10 * position)) & 0x3ffU;
   };
@@ -30,8 +30,8 @@ __host__ __device__ inline V210Group unpackV210(std::uint32_t const *words) {
 }
 
 // The samples must not be above 1023.
-__host__ __device__ inline void packV210(V210Group const &group,
-                                         std::uint32_t *words) {
+IX_HOST_DEVICE inline void packV210(V210Group const &group,
+                                    std::uint32_t *words) {
   auto const word = [](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     return a | (b << 10) | (c << 20);
   };

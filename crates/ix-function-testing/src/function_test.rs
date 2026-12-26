@@ -71,8 +71,13 @@ impl FunctionTest {
     }
 
     pub async fn expect_connected_input(&mut self) {
+        self.expect_input(input_status::State::Connected).await;
+    }
+
+    /// Waits until an input has this state.
+    pub async fn expect_input(&mut self, state: input_status::State) {
         self.receive(|message| match message {
-            Message::Input(status) => (status.state() == input_status::State::Connected).then_some(()),
+            Message::Input(status) => (status.state() == state).then_some(()),
             _ => None,
         })
         .await;

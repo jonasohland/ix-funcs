@@ -1,0 +1,71 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include <ix/av/aligned.hpp>
+
+namespace ix::av {
+// The samples of the input that a scaled row or column is calculated from.
+struct FilterSource {
+  // The position of the first output sample in the input. 0 is the center of
+  // the first input sample.
+  double start;
+  // The distance between two output samples.
+  double step;
+  // The first and last input sample that can be used. Positions outside have
+  // the value of the closest one.
+  std::uint32_t first;
+  std::uint32_t last;
+};
+
+// The weights of a Lanczos filter with three lobes for one dimension. All
+// memory is allocated in the constructor.
+class FilterBank {
+public:
+  // The sum of the weights of an output sample is 1 << WEIGHT_BITS.
+  static constexpr std::int32_t WEIGHT_BITS = 14;
+  // The weights of each output sample are filled up with zeros to a multiple of
+  // this.
+  static constexpr std::uint32_t TAP_GRANULARITY = 16;
+  // The number of output samples is filled up to a multiple of this, with
+  // samples whose weights are 0.
+  static constexpr std::uint32_t OUTPUT_GRANULARITY = 8;
+
+  FilterBank(std::uint32_t maxInputSize, std::uint32_t outputSize);
+
+  // The source has at most the maximum size.
+  void update(FilterSource const &source);
+
+  std::uint32_t outputSize() const { return _outputSize; }
+
+  std::uint32_t paddedOutputSize() const {
+    return static_cast<std::uint32_t>(_starts.size());
+  }
+
+  std::uint32_t maxTaps() const { return _maxTaps; }
+
+  // The number of input samples for each output sample.
+  std::uint32_t taps() const { return _taps; }
+
+  std::uint32_t paddedTaps() const { return _paddedTaps; }
+
+  // The first input sample. It does not decrease with the index.
+  std::uint32_t start(std::uint32_t index) const { return _starts[index]; }
+
+  std::int16_t const *weights(std::uint32_t index) const {
+    return _weights.data() + std::size_t{index} * _paddedTaps;
+  }
+
+private:
+  std::uint32_t _outputSize;
+  std::uint32_t _maxTaps;
+  std::uint32_t _taps = 0;
+  std::uint32_t _paddedTaps = 0;
+  std::vector<std::uint32_t> _starts;
+  AlignedVector<std::int16_t> _weights;
+  // The weights of one output sample.
+  std::vector<double> _exact;
+};
+} // namespace ix::av

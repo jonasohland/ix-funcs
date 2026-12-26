@@ -17,6 +17,17 @@ target_compile_definitions(ix_av PRIVATE IX_LOG_TARGET="ix_native::av")
 add_library(ix_audio STATIC av/mix.cpp)
 target_include_directories(ix_audio PUBLIC av/include)
 
+# Video code for the CPU, which does not need CUDA.
+add_library(ix_video STATIC
+    av/filter_bank.cpp
+    av/picture_scaler.cpp
+    av/scaler_kernels.cpp
+    av/scaler_kernels_avx2.cpp
+    av/scaler_kernels_avx512.cpp
+)
+target_include_directories(ix_video PUBLIC include av/include)
+target_link_libraries(ix_video PUBLIC ix_proto)
+
 # The boundary to Rust. Only libraries whose name ends with _capi link to these, so other
 # C++ code cannot include its headers.
 add_library(ix_capi STATIC capi/log.cpp)
@@ -49,4 +60,8 @@ add_executable(ix_test_audio test/audio/main.cpp)
 target_link_libraries(ix_test_audio PRIVATE ix_audio)
 add_test(NAME audio COMMAND ix_test_audio)
 
-install(TARGETS ix_log ix_gpu ix_av ix_audio ix_capi ix_capi_gpu ix_test ARCHIVE DESTINATION lib)
+add_executable(ix_test_video test/video/main.cpp)
+target_link_libraries(ix_test_video PRIVATE ix_video)
+add_test(NAME video COMMAND ix_test_video)
+
+install(TARGETS ix_log ix_gpu ix_av ix_audio ix_video ix_capi ix_capi_gpu ix_test ARCHIVE DESTINATION lib)

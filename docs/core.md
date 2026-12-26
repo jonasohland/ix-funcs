@@ -2,7 +2,7 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut`, `functions/video-scale` and `functions/video-text` use it.
 
 These parts do not exist yet: asset slots on the GPU, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
@@ -284,7 +284,7 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 |---|---|---|
 | Kind | Video, audio, data or clip | |
 | Location | `Host` or `Gpu`, for video and clips. Audio and data are always in host memory | |
-| `accepts` | `Only`: one format, including the grain rate. `UpTo`: pixel formats and a maximum size, with any grain rate | None, must be set |
+| `accepts` | `Only`: one format, including the grain rate. `Within`: the same, but the size can be smaller. `UpTo`: pixel formats and a maximum size, with any grain rate | None, must be set |
 | `select` | `At`: the grain at the output time. `Latest`: the newest grain | `At` |
 | `before`, `after` | Number of additional grains around the position | 0 |
 
@@ -296,7 +296,7 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 | `transfer` | `transfer_characteristic` | SDR, HLG, PQ | SDR |
 | `range` | `component_range` | NARROW, FULL, FULLPROTECT | NARROW |
 
-FULLPROTECT is not allowed with BT2100. A flow without one of the attributes has the default, also when an output continues an existing flow. An input with `Only` does not accept a flow with another color. An input with `UpTo` accepts all of them, but the processor does not get the color of a frame yet.
+FULLPROTECT is not allowed with BT2100. A flow without one of the attributes has the default, also when an output continues an existing flow. An input with `Only` or `Within` does not accept a flow with another color. An input with `UpTo` accepts all of them, but the processor does not get the color of a frame yet.
 
 Memory is allocated for the maximum of `accepts`. The accepted formats can come from the configuration of the instance.
 

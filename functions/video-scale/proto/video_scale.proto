@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package ix.video_scale.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  // The largest input. A flow can be smaller, but it has the same rate and color. The outputs also
+  // have this rate and color.
+  ix.v1.VideoFormat input = 1;
+  // The outputs `large` and `small`. They are not larger than the largest input.
+  Size large = 2;
+  Size small = 3;
+}
+
+message Size {
+  option (ix.native) = true;
+
+  // Is even.
+  optional uint32 width = 1 [(ix.min) = 16, (ix.max) = 16384];
+  optional uint32 height = 2 [(ix.min) = 16, (ix.max) = 16384];
+}
+
+message Params {
+  option (ix.native) = true;
+
+  // The part of the input that both outputs show. It is stretched to their sizes.
+  Rect crop = 1;
+}
+
+// Fractions of the width and height of a picture. The rectangle is inside of the picture.
+message Rect {
+  option (ix.native) = true;
+
+  optional float x = 1 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  optional float y = 2 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  optional float width = 3 [(ix.default) = "1", (ix.min) = 0.01, (ix.max) = 1];
+  optional float height = 4 [(ix.default) = "1", (ix.min) = 0.01, (ix.max) = 1];
+}
