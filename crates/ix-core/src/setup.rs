@@ -173,7 +173,8 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     }
 
     /// A slot for objects that `load` creates from the data. `load` is called on another thread than the
-    /// loop, so it can take a long time and allocate memory. A processor in C++ does not get the object.
+    /// loop, so it can take a long time and allocate memory. A processor in C++ does not get the object, see
+    /// `asset_converted`.
     pub fn asset_object<T: Send + 'static>(
         &mut self,
         name: &str,
@@ -182,6 +183,20 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         load: impl Fn(&[u8]) -> Result<T, InvalidField> + Send + Sync + 'static,
     ) -> Result<Asset<T>> {
         self.add_asset(AssetDefinition::object(name, max_size, need, load)?)
+    }
+
+    /// A slot for data that `load` converts for a processor in C++, for example a font to a glyph atlas.
+    /// `Info` is a generated C struct, which describes the converted data. The processor declares the slot
+    /// like one for raw data. `max_size` is the limit for the data from the control plane, so `load` must
+    /// limit the size of its result. It is called on the same thread as for `asset_object`.
+    pub fn asset_converted<Info: Copy + Send + 'static>(
+        &mut self,
+        name: &str,
+        max_size: usize,
+        need: Need,
+        load: impl Fn(&[u8]) -> Result<Raw<Info>, InvalidField> + Send + Sync + 'static,
+    ) -> Result<Asset<Raw<Info>>> {
+        self.add_asset(AssetDefinition::converted(name, max_size, need, load)?)
     }
 
     /// A slot for encoded messages of the type `M`, which are converted to the C struct. `check` checks

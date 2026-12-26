@@ -1,6 +1,9 @@
 //! The desired assets of an instance.
 
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 use ix_control::v1::{AssetStatus, asset_status::State, function_message::Message};
 use ix_core::{AssetError, AssetLoader, Running};
@@ -30,6 +33,8 @@ impl Asset {
 /// The desired asset of a slot.
 struct DesiredAsset {
     asset: Asset,
+    /// The loop has no ticks while the slot is empty.
+    required: bool,
     state: State,
     error: String,
     /// Is empty if the data is being loaded or is not needed.
@@ -39,11 +44,12 @@ struct DesiredAsset {
 }
 
 impl DesiredAsset {
-    fn new(asset: Asset, passed: Option<&PassedAsset>) -> Self {
+    fn new(asset: Asset, required: bool, passed: Option<&PassedAsset>) -> Self {
         let passed = passed.filter(|passed| passed.asset == asset);
         let is_active = passed.is_some_and(|passed| passed.active);
         Self {
             asset,
+            required,
             state: if is_active { State::Active } else { State::Loading },
             error: String::new(),
             next_attempt: passed.is_none().then(Instant::now),
@@ -57,6 +63,7 @@ impl DesiredAsset {
             sha256: self.asset.sha256.into(),
             state: self.state.into(),
             error: self.error.clone(),
+            required: self.required,
         })
     }
 }
@@ -73,6 +80,9 @@ struct PassedAsset {
 pub struct Assets {
     desired: BTreeMap<String, DesiredAsset>,
     passed: BTreeMap<String, PassedAsset>,
+    /// The slots with a transfer. There is only one for each slot, so that an older asset cannot replace a
+    /// newer one.
+    transfers: BTreeSet<String>,
 }
 
 impl Assets {
@@ -87,7 +97,7 @@ impl Assets {
         for (slot, asset) in assets {
             let unchanged = old.remove(&slot).filter(|desired| desired.asset == asset);
             let desired = unchanged.unwrap_or_else(|| {
-                let desired = DesiredAsset::new(asset, self.passed.get(&slot));
+                let desired = DesiredAsset::new(asset, running.is_required(&slot), self.passed.get(&slot));
                 messages.push(desired.message(&slot));
                 desired
             });
@@ -115,15 +125,26 @@ impl Assets {
     }
 
     pub fn next_attempt(&self) -> Option<Instant> {
-        self.desired.values().filter_map(|desired| desired.next_attempt).min()
+        let waiting = self.desired.iter().filter(|(slot, _)| !self.transfers.contains(*slot));
+        waiting.filter_map(|(_, desired)| desired.next_attempt).min()
     }
 
-    pub fn start_attempt(&mut self) -> Option<(String, Asset)> {
-        let waiting = self.desired.iter_mut().filter(|(_, desired)| desired.next_attempt.is_some());
-        // The asset that has waited for the longest time, so that a missing one does not delay others.
-        let (slot, desired) = waiting.min_by_key(|(_, desired)| desired.next_attempt)?;
+    /// `end_transfer` must be called when the transfer has ended.
+    pub fn start_transfer(&mut self) -> Option<(String, Asset)> {
+        let now = Instant::now();
+        let waiting = self.desired.iter_mut().filter(|(slot, desired)| {
+            !self.transfers.contains(*slot) && desired.next_attempt.is_some_and(|time| time <= now)
+        });
+        // Required assets first, because there is no output without them. Then the one that has waited for
+        // the longest time.
+        let (slot, desired) = waiting.min_by_key(|(_, desired)| (!desired.required, desired.next_attempt))?;
         desired.next_attempt = None;
+        self.transfers.insert(slot.clone());
         Some((slot.clone(), desired.asset.clone()))
+    }
+
+    pub fn end_transfer(&mut self, slot: &str) {
+        self.transfers.remove(slot);
     }
 
     pub fn needs_any(&self, slot: &str) -> bool {
@@ -166,5 +187,34 @@ impl Assets {
         desired.state = State::Active;
         desired.error.clear();
         Some(desired.message(slot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_required_assets_first_and_one_transfer_for_each_slot() {
+        let asset = |value| Asset { sha256: [value; 32], size: 1, info: None };
+        let mut assets = Assets::default();
+        for (slot, required) in [("a", false), ("b", true), ("c", false)] {
+            assets.desired.insert(slot.into(), DesiredAsset::new(asset(0), required, None));
+        }
+        let start = |assets: &mut Assets| assets.start_transfer().map(|(slot, _)| slot);
+        assert_eq!([(); 4].map(|()| start(&mut assets)), [Some("b".into()), Some("a".into()), Some("c".into()), None]);
+
+        // The next asset of the slot waits for the end of the transfer.
+        assets.desired.insert("b".into(), DesiredAsset::new(asset(1), true, None));
+        assert_eq!((assets.next_attempt(), start(&mut assets)), (None, None));
+        assets.end_transfer("b");
+        assert!(assets.next_attempt().is_some());
+        assert_eq!(start(&mut assets), Some("b".into()));
+
+        // A failed asset waits for its next attempt.
+        assets.end_transfer("b");
+        assets.handle_attempt("b".into(), asset(1), Err(AssetError::Failed("test".into())));
+        assert!(assets.next_attempt().is_some());
+        assert_eq!(start(&mut assets), None);
     }
 }

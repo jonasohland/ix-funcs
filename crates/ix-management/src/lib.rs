@@ -40,11 +40,11 @@ pub fn run<F: MediaFunction>() -> ExitCode {
 }
 
 fn run_with<F: MediaFunction>(settings: Settings) -> Result<(), Error> {
-    // One thread for the manager, one for opening flows, one for loading assets, and two for DNS
-    // lookups. All except the first can block for a long time. The threads end when they are not used.
+    // One thread for the manager, one for opening flows, one for each transfer of an asset, and two
+    // for DNS lookups. All except the first can block for a long time. The threads end when they are not used.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .max_blocking_threads(5)
+        .max_blocking_threads(4 + serve::MAX_TRANSFERS)
         .build()
         .map_err(Error::Runtime)?;
     let result = runtime.block_on(async {

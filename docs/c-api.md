@@ -474,7 +474,7 @@ auto const* zones = assets.object<ix_grade_zones>(1); // null if the slot is emp
 if (assets.version(0) != copiedVersion) { ... }
 ```
 
-`assetSlot` is for raw data with a description, and `objectSlot` for the C struct of a message. Slots that Rust declares with `asset_object` are not passed to C++.
+`assetSlot` is for data with a description, which Rust declares with `asset` or `asset_converted`, and `objectSlot` for the C struct of a message. Slots that Rust declares with `asset_object` are not passed to C++.
 
 The concept `ix::Processor` checks the members of the class at compile time. `video<ix::Gpu>` checks in debug builds that the slot is declared with this location. The class can be tested without Rust and without the C functions.
 

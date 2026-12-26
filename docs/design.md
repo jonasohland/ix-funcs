@@ -225,7 +225,7 @@ The loading of an asset is not part of the result of a revision. The function re
 - A failed transfer or a wrong hash is "failed". The function tries again, first after 100 ms and then with longer delays up to 5 seconds.
 - Data that the function cannot use is "rejected". The function does not try again, because the result would be the same.
 
-The function loads one asset at a time. If one has failed, the others are loaded before its next attempt. A transfer fails if no data is received for 10 seconds, so one that has stopped delays the others for this time. If the desired state gets another asset for the slot during a transfer, the function finishes the transfer and activates the asset, and then fetches the newest one. Otherwise, frequent changes could prevent any asset from becoming active. The control plane therefore completes a transfer that has started. It does not keep other replaced data. If the function requests it, the call fails, and the function continues with the newest state. If the slot is no longer in the desired state, or if the desired state has the asset again that the slot still has, the function cancels the transfer.
+The function loads up to four assets at the same time, and starts with those of required slots. Each slot has at most one transfer, so that an older asset cannot replace a newer one. A transfer fails if no data is received for 10 seconds, or if it takes longer than 10 seconds plus 1 second for each MiB. If the desired state gets another asset for the slot during a transfer, the function finishes the transfer and activates the asset, and then fetches the newest one. Otherwise, frequent changes could prevent any asset from becoming active. The control plane therefore completes a transfer that has started. It does not keep other replaced data. If the function requests it, the call fails, and the function continues with the newest state. If the slot is no longer in the desired state, or if the desired state has the asset again that the slot still has, the function cancels the transfer.
 
 Each `Fetch` has its own connection to the control plane, so that a large transfer does not delay parameters and table rows.
 
@@ -233,9 +233,11 @@ The function defines the format of the data. Large arrays, such as LUTs and imag
 
 A change at an exact time needs two slots and a parameter that selects one of them. The control plane schedules the parameter when both assets are active.
 
+A status that is received before the result of the newest state can belong to an earlier state. The control plane therefore uses the statuses of the assets only after this result. The function sends all changes that a state causes before its result.
+
 ### Messages from the function
 
-The function sends the registration, the results, and the states of the inputs, tables and assets on the stream of `Attach`. After a new connection, it sends the states of all inputs and assets again. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
+The function sends the registration, the results, and the states of the inputs, tables and assets on the stream of `Attach`. After a new connection, it sends the states of all inputs and assets again. If the control plane does not read the messages and 4096 of them are waiting, the function connects again, so that the control plane does not miss a change. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
 
 ### Lost connection
 

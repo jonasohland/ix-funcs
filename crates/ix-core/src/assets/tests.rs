@@ -149,3 +149,43 @@ fn converts_a_message() {
     let error = load(&definition, &wrong, None).err().unwrap();
     assert_eq!(error.to_string(), "numerator: is below the denominator");
 }
+
+#[test]
+fn converts_data_for_a_native_processor() {
+    type Info = <Rational as ToNative>::Native;
+    // Each byte becomes two.
+    let double = |data: &[u8]| {
+        if data[0] == 0 {
+            return Err(InvalidField::new("data", "starts with 0"));
+        }
+        let mut result = AssetBuffer::zeroed(data.len() * 2);
+        for (index, byte) in data.iter().enumerate() {
+            result.bytes_mut()[index * 2 + 1] = *byte;
+        }
+        let info = Rational { numerator: Some(data.len() as u32), denominator: Some(2) };
+        Ok(Raw::new(info.to_native()?, result))
+    };
+    let definition = AssetDefinition::converted("atlas", 100, Need::Required, double).unwrap();
+    let slot = definition.slot().unwrap();
+    assert_eq!((slot.name.as_str(), slot.location), ("atlas", Location::Host));
+    assert_eq!((slot.info_size, slot.object_size), (size_of::<Info>(), 0));
+
+    let LoadedAsset(value) = load(&definition, &[1, 2, 3], None).unwrap();
+    let raw = (definition.native.as_ref().unwrap().view)(&value, 7);
+    assert_eq!((raw.size, raw.version, raw.data as usize % 64), (6, 7, 0));
+    let data = unsafe { std::slice::from_raw_parts(raw.data.cast::<u8>(), raw.size) };
+    assert_eq!(data, [0, 1, 0, 2, 0, 3]);
+    let native = unsafe { &*raw.info.cast::<Info>() };
+    assert_eq!((native.numerator, native.denominator), (3, 2));
+
+    assert!(matches!(load(&definition, &[0], None), Err(AssetError::Rejected(error)) if error.path == "data"));
+    assert_eq!(definition.loader([0; 32], 1, Some(&info(1))).err().unwrap().path, "info");
+}
+
+#[test]
+fn copies_data_to_an_aligned_buffer() {
+    let data: Vec<u8> = (0..100).collect();
+    let buffer = AssetBuffer::from(&data[1..]);
+    assert_eq!((buffer.bytes(), buffer.bytes().as_ptr() as usize % 64), (&data[1..], 0));
+    assert!(AssetBuffer::zeroed(0).bytes().is_empty());
+}

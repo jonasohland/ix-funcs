@@ -6,16 +6,20 @@ use std::{
 use ix_proto::{InvalidField, ToNative, unpack};
 use prost::{Message, Name};
 
-use super::{AssetLoader, Need, buffer::Buffer};
+use super::{AssetLoader, Need, buffer::AssetBuffer};
 use crate::{Error, Result, processor::AssetSlot, video::Location};
 
-/// An asset without a conversion. `Info` is the C struct of its description.
+/// Data with a description, which a processor in C++ can use. `Info` is the C struct of the description.
 pub struct Raw<Info> {
     pub info: Info,
-    data: Buffer,
+    data: AssetBuffer,
 }
 
 impl<Info> Raw<Info> {
+    pub fn new(info: Info, data: AssetBuffer) -> Self {
+        Self { info, data }
+    }
+
     /// The address is a multiple of 64.
     pub fn data(&self) -> &[u8] {
         self.data.bytes()
@@ -23,7 +27,7 @@ impl<Info> Raw<Info> {
 }
 
 pub type Value = Box<dyn Any + Send>;
-pub type Load = Box<dyn FnOnce(Buffer) -> Result<Value, InvalidField> + Send>;
+pub type Load = Box<dyn FnOnce(AssetBuffer) -> Result<Value, InvalidField> + Send>;
 
 type Prepare = dyn Fn(Option<&prost_types::Any>, usize) -> Result<Load, InvalidField> + Send + Sync;
 
@@ -48,7 +52,7 @@ pub(crate) struct AssetDefinition {
     pub name: String,
     pub(super) value_type: TypeId,
     max_size: usize,
-    pub(super) need: Need,
+    pub need: Need,
     /// Checks the description and the size, and returns the conversion of the data.
     prepare: Box<Prepare>,
     /// Is empty if a processor in C++ cannot use the assets.
@@ -59,6 +63,18 @@ pub(super) struct Native {
     slot: AssetSlot,
     #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub view: fn(&Value, u64) -> RawAsset,
+}
+
+impl Native {
+    /// For assets of the type `Raw<Info>`.
+    fn raw<Info: 'static>(name: &str, location: Location) -> Self {
+        let slot = AssetSlot { name: name.into(), location, info_size: size_of::<Info>(), object_size: 0 };
+        let view = |value: &Value, version| {
+            let raw = downcast::<Raw<Info>>(value);
+            RawAsset { info: address(&raw.info), data: raw.data().as_ptr().cast(), size: raw.data().len(), version }
+        };
+        Self { slot, view }
+    }
 }
 
 impl AssetDefinition {
@@ -95,11 +111,6 @@ impl AssetDefinition {
         if location == Location::Gpu {
             return Err(Error::Unsupported("asset slots on the GPU are not implemented".into()));
         }
-        let slot = AssetSlot { name: name.into(), location, info_size: size_of::<M::Native>(), object_size: 0 };
-        let view = |value: &Value, version| {
-            let raw = downcast::<Raw<M::Native>>(value);
-            RawAsset { info: address(&raw.info), data: raw.data().as_ptr().cast(), size: raw.data().len(), version }
-        };
         let prepare = move |info: Option<&prost_types::Any>, actual: usize| {
             let (_, info) = unpack::<M>(info, "info")?;
             let expected = size(&info);
@@ -109,7 +120,17 @@ impl AssetDefinition {
             }
             Ok(Box::new(move |data| Ok(Box::new(Raw { info, data }) as Value)) as Load)
         };
-        Self::new::<Raw<M::Native>>(name, max_size, need, prepare, Some(Native { slot, view }))
+        Self::new::<Raw<M::Native>>(name, max_size, need, prepare, Some(Native::raw::<M::Native>(name, location)))
+    }
+
+    pub fn converted<Info: Copy + Send + 'static>(
+        name: &str,
+        max_size: usize,
+        need: Need,
+        load: impl Fn(&[u8]) -> Result<Raw<Info>, InvalidField> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let native = Some(Native::raw::<Info>(name, Location::Host));
+        Ok(Self { native, ..Self::object(name, max_size, need, load)? })
     }
 
     pub fn object<T: Send + 'static>(
@@ -133,7 +154,7 @@ impl AssetDefinition {
                 return Err(InvalidField::new("info", "the slot has no description"));
             }
             let load = load.clone();
-            Ok(Box::new(move |data: Buffer| Ok(load(data.bytes())? as Value)) as Load)
+            Ok(Box::new(move |data: AssetBuffer| Ok(load(data.bytes())? as Value)) as Load)
         };
         Self::new::<T>(name, max_size, need, prepare, None)
     }

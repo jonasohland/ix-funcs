@@ -15,7 +15,7 @@ use ix_testing::{
     font::{Rect, font},
     format, wait_for, write,
 };
-use mock_control_plane::{ControlPlane, Session, Watch};
+use mock_control_plane::{ControlPlane, Fetch, Session, Watch};
 use prost::{Message as _, Name};
 use prost_types::Any;
 use sha2::{Digest, Sha256};
@@ -142,6 +142,8 @@ fn instance(schedule: Vec<ScheduledParams>, assets: Vec<Asset>) -> Instance {
 struct Test {
     control_plane: ControlPlane,
     session: Session,
+    /// Requests for assets that were not answered yet.
+    fetches: Vec<Fetch>,
     function: tokio::task::JoinHandle<Result<(), ix_management::Error>>,
 }
 
@@ -166,7 +168,7 @@ impl Test {
         };
         let function = tokio::spawn(serve::<VideoText>(settings, std::future::pending()));
         let session = within(control_plane.accept()).await;
-        Self { control_plane, session, function }
+        Self { control_plane, session, fetches: Vec::new(), function }
     }
 
     /// Returns the first message for which `select` returns a value.
@@ -203,10 +205,20 @@ impl Test {
         .await;
     }
 
-    /// Sends the data that the function requests next, and returns the last state of the asset.
+    /// Waits until the function requests the data. It can request several assets in any order.
+    async fn accept_fetch(&mut self, sha256: &[u8]) -> Fetch {
+        loop {
+            if let Some(index) = self.fetches.iter().position(|fetch| fetch.request.sha256 == sha256) {
+                return self.fetches.remove(index);
+            }
+            self.fetches.push(within(self.control_plane.accept_fetch()).await);
+        }
+    }
+
+    /// Sends the data when the function requests it, and returns the last state of the asset.
     async fn load(&mut self, slot: &str, data: &[u8]) -> AssetStatus {
-        within(self.control_plane.accept_fetch()).await.send_all(data).await.unwrap();
         let sha256 = Sha256::digest(data).to_vec();
+        self.accept_fetch(&sha256).await.send_all(data).await.unwrap();
         self.receive(|message| match message {
             Message::Asset(status)
                 if status.slot == slot && status.sha256 == sha256 && status.state() != asset_status::State::Loading =>

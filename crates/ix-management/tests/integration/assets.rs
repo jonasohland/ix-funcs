@@ -88,7 +88,7 @@ async fn loads_assets() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(output.newest().unwrap(), None);
     accept_fetch(&control_plane, &large).await.send_all(&data).await.unwrap();
-    expect_asset(&mut session, &large, Active).await;
+    assert!(expect_asset(&mut session, &large, Active).await.required);
     assert_eq!(read(&mut output, 1000), Some(6));
 
     // Another state does not load the asset again, and the loop runs during a transfer.
@@ -98,7 +98,7 @@ async fn loads_assets() {
     write(&mut input, 1001, 1);
     assert_eq!(read(&mut output, 1001), Some(6));
     fetch.send_all(b"abc").await.unwrap();
-    expect_asset(&mut session, &text("abc"), Active).await;
+    assert!(!expect_asset(&mut session, &text("abc"), Active).await.required);
     write(&mut input, 1002, 1);
     assert_eq!(read(&mut output, 1002), Some(9));
 
@@ -219,6 +219,25 @@ async fn completes_a_transfer_if_the_asset_is_replaced() {
     // The process does not wait for a transfer.
     expect_applied(&mut session, 10, with_assets(&[&two])).await;
     let _fetch = accept_fetch(&control_plane, &two).await;
+    function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_transfer_does_not_delay_others() {
+    let domain = Domain::new();
+    let _input = domain.create_flow(INPUT);
+    let (control_plane, function, mut session) = start::<WithAssets>(&domain).await;
+    let (stopped, other) = (text("abc"), pattern(&[1]));
+    apply_assets(&mut session, 1, with_assets(&[&stopped])).await;
+    let fetch = accept_fetch(&control_plane, &stopped).await;
+    let start = Instant::now();
+    apply_assets(&mut session, 2, with_assets(&[&stopped, &other])).await;
+    accept_fetch(&control_plane, &other).await.send_all(&[1]).await.unwrap();
+    expect_asset(&mut session, &other, Active).await;
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    fetch.send_all(b"abc").await.unwrap();
+    expect_asset(&mut session, &stopped, Active).await;
     function.stop().await;
 }
 

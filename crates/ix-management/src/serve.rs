@@ -7,11 +7,13 @@ use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 use crate::{
     Error, Settings,
-    control_plane::{ControlPlane, Transfer, endpoint, next_updates},
+    control_plane::{ControlPlane, Transfer, endpoint, next_updates, transferred},
     manager::{AssetKey, Manager, Opened},
     task::{finished, interval, reached, unblock},
 };
 
+/// The number of assets that are loaded at the same time.
+pub const MAX_TRANSFERS: usize = 4;
 /// The shortest time between two reports of applied table updates.
 const TABLE_STATUS_PERIOD: Duration = Duration::from_millis(100);
 /// The time to finish the opening of a flow before the process ends.
@@ -23,14 +25,15 @@ const COLLECT_PERIOD: Duration = Duration::from_secs(1);
 pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Output = ()>) -> Result<(), Error> {
     let endpoint = endpoint(&settings.control_plane)?;
     let mxl = Mxl::open(&settings.domain)?;
-    let (event_sender, mut events) = mpsc::channel(64);
+    // Each event is the result of a call of the manager or of a closed flow, so the queue stays short.
+    let (event_sender, mut events) = mpsc::unbounded_channel();
     let mut manager = Manager::<F>::new(mxl, settings.gpu, event_sender);
     let mut control_plane = ControlPlane::connect(endpoint, settings.identity, F::NAME, F::VERSION);
     // These timers continue during other events, so that frequent events do not delay them.
     let mut table_status = interval(TABLE_STATUS_PERIOD);
     let mut collect = interval(COLLECT_PERIOD);
     let mut flow_job: Option<JoinHandle<Option<Opened>>> = None;
-    let mut asset_job: Option<(AssetKey, Transfer)> = None;
+    let mut transfers: Vec<(AssetKey, Transfer)> = Vec::with_capacity(MAX_TRANSFERS);
     tokio::pin!(stop);
 
     let result = loop {
@@ -62,16 +65,14 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
                 let job = manager.next_flow_job();
                 flow_job = Some(tokio::task::spawn_blocking(move || job.run()));
             }
-            result = finished(asset_job.as_mut().map(|(_, transfer)| &mut transfer.task)) => {
-                if let (Some((key, _)), Some(result)) = (asset_job.take(), result) {
-                    manager = blocking(manager, move |manager| manager.handle_loaded(key, result)).await;
-                }
+            (key, result) = transferred(&mut transfers) => {
+                manager = blocking(manager, move |manager| manager.handle_loaded(key, result)).await;
             }
-            () = reached(manager.next_asset_time()), if asset_job.is_none() => {
-                asset_job = manager.next_asset().map(|(key, loader)| {
-                    let transfer = control_plane.fetch(key.asset.sha256, loader);
-                    (key, transfer)
-                });
+            () = reached(manager.next_asset_time()), if transfers.len() < MAX_TRANSFERS => {
+                if let Some((key, loader)) = manager.next_asset() {
+                    let transfer = control_plane.fetch(key.asset.sha256, key.asset.size, loader);
+                    transfers.push((key, transfer));
+                }
             }
             _ = table_status.tick(), if manager.has_table_status() => manager.report_tables(),
             _ = collect.tick(), if manager.has_old_tables() => manager.collect_tables(),
@@ -82,10 +83,10 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
             }
         }
         control_plane.watch_tables(manager.table_user());
-        if let Some((key, transfer)) = &mut asset_job
-            && !manager.needs_asset(key)
-        {
-            transfer.cancel();
+        for (key, transfer) in &mut transfers {
+            if !manager.needs_asset(key) {
+                transfer.cancel();
+            }
         }
         control_plane.send(manager.take_messages());
     };

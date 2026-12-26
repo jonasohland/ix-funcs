@@ -113,7 +113,7 @@ impl From<ix_core::Error> for Failure {
 pub struct Manager<F: MediaFunction> {
     mxl: Arc<Mxl>,
     gpu: Option<i32>,
-    events: mpsc::Sender<Event>,
+    events: mpsc::UnboundedSender<Event>,
     active: Option<Active<F>>,
     /// The number of instances that were created.
     count: u64,
@@ -127,7 +127,7 @@ pub struct Manager<F: MediaFunction> {
 }
 
 impl<F: MediaFunction> Manager<F> {
-    pub fn new(mxl: Arc<Mxl>, gpu: Option<i32>, events: mpsc::Sender<Event>) -> Self {
+    pub fn new(mxl: Arc<Mxl>, gpu: Option<i32>, events: mpsc::UnboundedSender<Event>) -> Self {
         Self {
             mxl,
             gpu,
@@ -208,9 +208,8 @@ impl<F: MediaFunction> Manager<F> {
         F::setup(&desired.native, &mut setup)?;
         let events = self.events.clone();
         let mut running = setup.start(desired.schedule, move |event| {
-            if events.try_send(event).is_err() {
-                tracing::warn!("an event is lost, because the queue is full");
-            }
+            // This only fails when the process ends.
+            let _ = events.send(event);
         })?;
         // The inputs and asset slots are only known now.
         desired.slots.check(&running).map_err(|error| Failure::Failed(error.to_string()))?;
@@ -312,13 +311,15 @@ impl<F: MediaFunction> Manager<F> {
         self.active.as_ref()?.assets.next_attempt()
     }
 
-    /// Returns the next asset that must be loaded. Must only be called if no other one is being loaded.
+    /// Returns the next asset that must be loaded. `handle_loaded` must be called when its transfer has
+    /// ended.
     pub fn next_asset(&mut self) -> Option<(AssetKey, AssetLoader)> {
         let active = self.active.as_mut()?;
-        let (slot, asset) = active.assets.start_attempt()?;
+        let (slot, asset) = active.assets.start_transfer()?;
         match asset.loader(&active.running, &slot) {
             Ok(loader) => Some((AssetKey { instance: active.number, slot, asset }, loader)),
             Err(error) => {
+                active.assets.end_transfer(&slot);
                 tracing::error!("cannot load the asset {slot}: {error}");
                 None
             }
@@ -331,13 +332,14 @@ impl<F: MediaFunction> Manager<F> {
         self.active.as_ref().is_some_and(|active| active.number == key.instance && active.assets.needs_any(&key.slot))
     }
 
-    /// Passes a loaded asset to its loop if it is still needed.
-    pub fn handle_loaded(&mut self, key: AssetKey, result: Result<LoadedAsset, AssetError>) {
-        if !self.needs_asset(&key) {
-            return;
-        }
-        let Some(active) = &mut self.active else { return };
-        let AssetKey { slot, asset, .. } = key;
+    /// Passes a loaded asset to its loop if it is still needed. The result is empty if the transfer was
+    /// cancelled.
+    pub fn handle_loaded(&mut self, key: AssetKey, result: Option<Result<LoadedAsset, AssetError>>) {
+        let is_needed = self.needs_asset(&key);
+        let AssetKey { instance, slot, asset } = key;
+        let Some(active) = self.active.as_mut().filter(|active| active.number == instance) else { return };
+        active.assets.end_transfer(&slot);
+        let Some(result) = result.filter(|_| is_needed) else { return };
         let result = result.and_then(|loaded| {
             active.running.pass_asset(&slot, loaded).map_err(|error| AssetError::Failed(error.to_string()))
         });

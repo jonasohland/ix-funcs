@@ -13,14 +13,15 @@ use ix_proto::InvalidField;
 
 #[cfg(feature = "gpu")]
 pub(crate) use self::definition::RawAsset;
-pub(crate) use self::{
-    definition::AssetDefinition,
-    slot::{AssetSender, assets},
-};
 pub use self::{
+    buffer::AssetBuffer,
     definition::Raw,
     loader::{AssetLoader, LoadedAsset},
     slot::Assets,
+};
+pub(crate) use self::{
+    definition::AssetDefinition,
+    slot::{AssetSender, assets},
 };
 
 /// Refers to an asset slot of the same `Setup`.

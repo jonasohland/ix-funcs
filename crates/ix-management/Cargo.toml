@@ -21,4 +21,4 @@ tracing.workspace = true
 ix-testing.workspace = true
 mock-control-plane.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

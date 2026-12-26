@@ -1,7 +1,4 @@
-use std::{
-    process,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::Duration;
 
 use ix_control::v1::{
     DesiredState, FunctionMessage, Registration, control_client::ControlClient, function_message::Message,
@@ -18,6 +15,9 @@ use crate::{Error, backoff::Backoff};
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// Finds a connection that is lost without a message from the network.
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
+/// The number of messages that can wait until the control plane reads them. It is far above the number
+/// of inputs and asset slots, because the report to a new connection must fit.
+pub const MAX_MESSAGES: usize = 4096;
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -43,15 +43,7 @@ pub fn endpoint(address: &str) -> Result<Endpoint, Error> {
 }
 
 /// Connects again each time the connection ends.
-pub async fn run(
-    endpoint: Endpoint,
-    identity: String,
-    function: &str,
-    version: &str,
-    incoming: mpsc::Sender<Incoming>,
-) {
-    let registration =
-        Registration { identity, function: function.into(), version: version.into(), process_id: process_id() };
+pub async fn run(endpoint: Endpoint, registration: Registration, incoming: mpsc::Sender<Incoming>) {
     let mut backoff = Backoff::new();
     loop {
         match attach(&endpoint, &registration).await {
@@ -71,15 +63,9 @@ pub async fn run(
     }
 }
 
-/// Containers can all have the process ID 1, so the ID also has the start time.
-fn process_id() -> String {
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    format!("{:x}-{started:x}", process::id())
-}
-
 async fn attach(endpoint: &Endpoint, registration: &Registration) -> Result<(Incoming, Streaming<DesiredState>)> {
     let mut client = ControlClient::new(endpoint.connect().await?);
-    let (sender, receiver) = mpsc::channel(256);
+    let (sender, receiver) = mpsc::channel(MAX_MESSAGES);
     sender.try_send(Message::Registration(registration.clone()).into())?;
     let states = client.attach(ReceiverStream::new(receiver)).await?.into_inner();
     Ok((Incoming::Attached(sender, client), states))

@@ -16,7 +16,8 @@ struct AssetSlot {
   std::size_t objectSize;
 };
 
-// Raw data. Info is the generated struct of its description.
+// Raw data, or data that Rust has converted. Info is the generated struct of
+// its description.
 template <typename Info>
 constexpr AssetSlot assetSlot(char const *name, ix_location location) {
   return {name, location, sizeof(Info), 0};

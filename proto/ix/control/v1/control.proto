@@ -44,17 +44,21 @@ service Control {
   rpc Watch(WatchRequest) returns (stream TableUpdate);
 
   // Returns the data of an asset. The function calls it for each asset in the desired state that it
-  // does not have, on a separate connection. There can be several calls at the same time. The status is
-  // NOT_FOUND if the control plane does not have the data. If a call fails, the function reports
-  // STATE_FAILED and calls again, first after 100 ms and then with longer delays up to 5 seconds. A
-  // failed asset does not delay the others. A call also fails if the function gets no data for 10
-  // seconds.
+  // does not have, on a separate connection. The status is NOT_FOUND if the control plane does not have
+  // the data. If a call fails, the function reports STATE_FAILED and calls again, first after 100 ms and
+  // then with longer delays up to 5 seconds.
+  //
+  // The function has at most 4 calls at the same time, and one for each slot. It starts with the assets
+  // of required slots. A call also fails if the function gets no data for 10 seconds, or if it takes
+  // longer than 10 seconds plus 1 second for each MiB of the size.
   //
   // The control plane completes a transfer that has started, also if the asset is no longer in the
   // desired state. It does not have to keep other data that is not in the desired state.
   rpc Fetch(FetchRequest) returns (stream Chunk);
 }
 
+// The control plane must read the messages also while it sends. If 4096 of them are waiting, the function
+// ends the connection and connects again, so that no change of a state is missed.
 message FunctionMessage {
   oneof message {
     Registration registration = 1;
@@ -216,8 +220,7 @@ message Row {
 
 // Applied updates are reported at most 10 times per second, with the version of the newest one. A
 // rejected update is reported at once, after the newest one that was applied before it. The versions
-// in the messages of one connection are therefore in ascending order. Messages can be lost if the
-// control plane does not read them.
+// in the messages of one connection are therefore in ascending order.
 message TableStatus {
   enum State {
     STATE_UNSPECIFIED = 0;
@@ -273,6 +276,12 @@ message Chunk {
 // Is sent when the state changes, and for each asset when the function connects. Only the assets in the
 // newest desired state are reported. An older one that was still being loaded can become active without
 // a status.
+//
+// The function sends all changes that a state causes before the Result of this state. A status that is
+// received before the Result can belong to an earlier state, also if it has the same hash, because `info`
+// can be different. The control plane therefore uses the statuses only after the newest state has the
+// result APPLIED. The last status of each slot is then the one of the asset in this state. An asset that
+// is not changed by the state gets no new status.
 message AssetStatus {
   enum State {
     STATE_UNSPECIFIED = 0;
@@ -291,6 +300,9 @@ message AssetStatus {
   bytes sha256 = 2;
   State state = 3;
   string error = 4;
+  // The instance has no output while this slot is empty. A required slot that is not in the desired state
+  // has no status.
+  bool required = 5;
 }
 
 // The data of an asset that consists of several files, for example fonts or an HTML graphic.

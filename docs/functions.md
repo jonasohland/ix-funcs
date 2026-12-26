@@ -126,7 +126,7 @@ Shows up to 16 sources with labels and tally. `core.md` has more details in the 
 - Config: the format of the output and the largest size of an input.
 - Parameters: the `Layout` from `c-api.md`.
 - Tables: `tiles` with `{string label; tally; alarm}`.
-- Assets: an optional background picture and a glyph atlas. Both are raw data, because a C++ processor cannot use a font from `asset_object`.
+- Assets: an optional background picture and a glyph atlas. The picture is raw data. The control plane sends a font, and `asset_converted` creates the atlas from it with the code in `crates/ix-av`, which needs a function for this.
 
 Level meters also need audio. For a background picture in 2160p, asset slots on the GPU are useful.
 

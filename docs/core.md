@@ -70,6 +70,7 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 | `load(slot, sha256, size, info)` | Checks the description of an asset and returns a loader, which gets the data in chunks on another thread |
 | `pass_asset(slot, asset)` | Passes a loaded asset to the loop and does not block |
 | `unload(slot)` | Removes the asset from the slot |
+| `is_required(slot)` | Whether the loop of the slot needs an asset before it has ticks |
 | `collect_assets()` | Frees the assets that the loops do not use anymore |
 | `stop()` | Ends the loops after their current tick |
 
@@ -141,17 +142,19 @@ The loop takes a new copy first and then reads the queue. The management layer n
 
 ### Assets
 
-There are three kinds of asset slots:
+There are four kinds of asset slots:
 
 ```rust
 let lut = setup.asset::<proto::Lut>("lut", Location::Host, MAX_LUT_SIZE, Need::Required, |lut| lut_size(lut))?;
 let zones = setup.asset_message::<proto::Zones>("zones", MAX_ZONES_SIZE, Need::Optional, |zones| check_zones(zones))?;
+let atlas = setup.asset_converted("font", MAX_FONT_SIZE, Need::Required, |data| draw_atlas(data))?;
 let cues = setup.asset_object("cues", MAX_CUES_SIZE, Need::Optional, CueSheet::load)?;
 ```
 
 | Kind | Content | Processor in C++ |
 |---|---|---|
 | `asset` | The bytes from the control plane, and the C struct of their description | Yes |
+| `asset_converted` | Bytes and a C struct that a function of the media function creates from the bytes of the control plane | Yes |
 | `asset_message` | The C struct of an encoded message | Yes |
 | `asset_object` | A Rust value that a function of the media function creates from the bytes | No |
 
@@ -163,7 +166,9 @@ The last argument of `asset` returns the number of bytes that the data must have
 
 The last argument of `asset_message` checks rules across several fields, as for a table. The struct is allocated on the heap, so it can be large.
 
-The function for an object slot runs in a blocking task of the management layer, so it can take a long time and allocate memory. It checks the data, and its error has the path of the wrong field.
+`asset_converted` is for data that a processor in C++ cannot read itself, for example a font. The function calculates the size of the result, creates an `AssetBuffer` with it, and returns `Raw::new(info, buffer)`. The message of the C struct is not sent by the control plane, so it can be in a separate `.proto` file. The slot has no description in the desired state. The maximum size of the slot does not limit the result, so the function must do this.
+
+The function for a converted or an object slot runs in a blocking task of the management layer, so it can take a long time and allocate memory. It checks the data, and its error has the path of the wrong field.
 
 The loader calculates the hash while it gets the data. If the size and the hash are correct, it converts the data. The management layer then passes the asset to the loop in the same way as a new connection. The loop switches to it when no tick is in progress, also if its input is not connected. It passes the old asset back to the management layer, which frees it. An asset is active when the loop has switched to it.
 
@@ -559,7 +564,7 @@ If an input gets a different flow, the new one is opened before the old one is r
 
 ## Events, status and errors
 
-An event is something that must not be missed, such as a lost grain, a closed flow or a finished transition. A loop writes events into a bounded queue to the management layer. If the queue is full, the event is dropped and counted. Repeated events of the same type and slot are combined: the loop sends the first one at once, and then at most one per second with the count.
+An event is something that must not be missed, such as a lost grain, a closed flow or a finished transition. A loop writes events into a queue to the management layer. The queue has no limit, because a lost event would leave a wrong state. It stays short, because the management layer causes most events itself. Events that can occur in each tick do not exist yet and must be combined. Repeated events of the same type and slot are combined: the loop sends the first one at once, and then at most one per second with the count.
 
 Status is a value where only the newest one matters, such as an audio level or the position of a transition. After the commit, the loop copies the status of the processor to a place where the management layer reads it when it sends status or metrics. There is no queue.
 

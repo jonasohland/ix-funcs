@@ -11,7 +11,7 @@ use std::{
 use ix_proto::InvalidField;
 
 use crate::{
-    AssetLoader, Error, LoadedAsset, Result, TableUpdate,
+    AssetLoader, Error, LoadedAsset, Need, Result, TableUpdate,
     assets::AssetSender,
     exchange::Object,
     follow::Run,
@@ -195,10 +195,19 @@ impl<Params: Clone + Send + 'static> Running<Params> {
         size: u64,
         info: Option<&prost_types::Any>,
     ) -> Result<AssetLoader, InvalidField> {
-        let sender = self.loops.iter().flat_map(|running| &running.assets).find(|asset| asset.definition.name == slot);
+        let sender = self.asset_sender(slot);
         let sender =
             sender.ok_or_else(|| InvalidField::new("slot", format!("the function has no asset slot {slot}")))?;
         sender.definition.loader(sha256, size, info)
+    }
+
+    fn asset_sender(&self, slot: &str) -> Option<&AssetSender> {
+        self.loops.iter().flat_map(|running| &running.assets).find(|asset| asset.definition.name == slot)
+    }
+
+    /// Whether there is a slot with this name that must have an asset before its loop has ticks.
+    pub fn is_required(&self, slot: &str) -> bool {
+        self.asset_sender(slot).is_some_and(|asset| asset.definition.need == Need::Required)
     }
 
     /// Passes an asset to the loop, and returns the version that `Event::Asset` has when the loop uses it.
