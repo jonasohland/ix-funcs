@@ -24,6 +24,13 @@ namespace ix
             std::atomic_ref{*wake}.fetch_add(1, std::memory_order_release);
             ::syscall(SYS_futex, wake, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
         }
+
+        std::int32_t currentGpu()
+        {
+            auto gpu = 0;
+            checkCuda(cudaGetDevice(&gpu), "cudaGetDevice");
+            return gpu;
+        }
     }
 
     void checkCuda(cudaError_t status, char const* what)
@@ -77,6 +84,17 @@ namespace ix
     {
         cudaSetDevice(gpu);
         cudaHostUnregister(memory);
+    }
+
+    GpuMemory::GpuMemory(std::size_t size)
+        : _gpu{currentGpu()}
+        , _size{size}
+        , _data{allocate(_gpu, IX_LOCATION_GPU, size)}
+    {}
+
+    GpuMemory::~GpuMemory()
+    {
+        release(_gpu, IX_LOCATION_GPU, _data);
     }
 
     Stream::Stream(std::int32_t gpu)

@@ -1,0 +1,187 @@
+# Template for run.sh, which replaces the names between @ characters.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: video-lut-@NODE@
+  labels:
+    app.kubernetes.io/name: video-lut-test
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/hostname: @NODE@
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: domain
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+    - name: luts
+      configMap:
+        name: video-lut-test
+  # Kubernetes sends SIGTERM to these containers when the others have ended.
+  initContainers:
+    - name: control-plane
+      image: @CONTROL_PLANE_IMAGE@
+      # The image is imported into containerd on the node. There is no registry.
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args:
+        - 127.0.0.1:50051
+        - --assets=/luts
+        # The second LUT is loaded some seconds before the parameters select it.
+        - |-
+          change=[
+            {
+              "after": 0,
+              "state": {
+                "revision": 1,
+                "instance": {
+                  "name": "lut-change",
+                  "outputs": [{"output": "output", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e1"}],
+                  "config": {
+                    "@type": "type.googleapis.com/ix.video_lut.v1.Config",
+                    "input": {
+                      "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                    },
+                    "output": {
+                      "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                    }
+                  },
+                  "connections": [{"input": "input", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e0"}],
+                  "schedule": [
+                    {"params": {"@type": "type.googleapis.com/ix.video_lut.v1.Params"}}
+                  ],
+                  "assets": [
+                    {
+                      "slot": "lut_a", "sha256": "@FIRST@", "size": 128,
+                      "info": {"@type": "type.googleapis.com/ix.video_lut.v1.Lut", "size": 2}
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "after": 6,
+              "state": {
+                "revision": 2,
+                "instance": {
+                  "name": "lut-change",
+                  "outputs": [{"output": "output", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e1"}],
+                  "config": {
+                    "@type": "type.googleapis.com/ix.video_lut.v1.Config",
+                    "input": {
+                      "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                    },
+                    "output": {
+                      "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                    }
+                  },
+                  "connections": [{"input": "input", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e0"}],
+                  "schedule": [
+                    {"params": {"@type": "type.googleapis.com/ix.video_lut.v1.Params"}},
+                    {"time": "+12", "params": {"@type": "type.googleapis.com/ix.video_lut.v1.Params", "slot": "SLOT_B"}}
+                  ],
+                  "assets": [
+                    {
+                      "slot": "lut_a", "sha256": "@FIRST@", "size": 128,
+                      "info": {"@type": "type.googleapis.com/ix.video_lut.v1.Lut", "size": 2}
+                    },
+                    {
+                      "slot": "lut_b", "sha256": "@SECOND@", "size": 128,
+                      "info": {"@type": "type.googleapis.com/ix.video_lut.v1.Lut", "size": 2}
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        - |-
+          identity={
+            "revision": 1,
+            "instance": {
+              "name": "lut-identity",
+              "outputs": [{"output": "output", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e2"}],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_lut.v1.Config",
+                "input": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                },
+                "output": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                }
+              },
+              "connections": [{"input": "input", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e0"}],
+              "schedule": [
+                {"params": {"@type": "type.googleapis.com/ix.video_lut.v1.Params"}}
+              ],
+              "assets": [
+                {
+                  "slot": "lut_a", "sha256": "@IDENTITY@", "size": 128,
+                  "info": {"@type": "type.googleapis.com/ix.video_lut.v1.Lut", "size": 2}
+                }
+              ]
+            }
+          }
+      securityContext: &security
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - { name: luts, mountPath: /luts }
+    - name: change
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: change }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+        - { name: RUST_LOG, value: "info,video_lut::processor=debug" }
+      securityContext: *security
+      resources: &resources
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts: &domain
+        - { name: domain, mountPath: /domain }
+    - name: identity
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: identity }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+      securityContext: *security
+      resources: *resources
+      volumeMounts: *domain
+  containers:
+    - name: writer
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e0, "1000", --colors]
+      securityContext: *security
+      volumeMounts: *domain
+    # The colors of the LUTs in run.sh as BT709 with narrow range.
+    - name: check-change
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check-change, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e1, "100", "283,512,512", "392,573,726"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: check-identity
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a7e2, "500", --colors]
+      securityContext: *security
+      volumeMounts: *domain

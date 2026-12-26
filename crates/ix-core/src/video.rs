@@ -132,11 +132,15 @@ impl Accepts {
 }
 
 /// Rates are compared by their value, because 50/1 and 100/2 are the same.
-fn same(a: &VideoFormat, b: &VideoFormat) -> bool {
+pub fn same_rate(a: ix_rational, b: ix_rational) -> bool {
     let cross = |a: ix_rational, b: ix_rational| u64::from(a.numerator) * u64::from(b.denominator);
+    cross(a, b) == cross(b, a)
+}
+
+fn same(a: &VideoFormat, b: &VideoFormat) -> bool {
     (a.pixel, a.width, a.height) == (b.pixel, b.width, b.height)
         && (a.colorspace, a.transfer, a.range) == (b.colorspace, b.transfer, b.range)
-        && cross(a.rate, b.rate) == cross(b.rate, a.rate)
+        && same_rate(a.rate, b.rate)
 }
 
 #[cfg(test)]

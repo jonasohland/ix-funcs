@@ -72,6 +72,11 @@
             ];
           };
           video-invert-image = image pkgs self.packages.${system}.video-invert;
+          video-lut = rustPackage {
+            name = "video-lut";
+            inherit (self.packages.${system}) ix-native;
+          };
+          video-lut-image = image pkgs self.packages.${system}.video-lut;
           mock-control-plane = rustPackage { name = "mock-control-plane"; };
           mock-control-plane-image = image pkgs self.packages.${system}.mock-control-plane;
           test-pattern = rustPackage { name = "test-pattern"; };

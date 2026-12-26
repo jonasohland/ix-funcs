@@ -1,8 +1,8 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. None of these functions is implemented, and their order is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. `video-lut` is implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
-`functions/video-invert` is the only function so far. It has one input, one output and a schedule, but no tables or assets. Tables and assets are tested with Rust processors and in `native/test/processor`, not with a C++ processor on a GPU.
+`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are only tested with Rust processors and in `native/test/processor`, not with a C++ processor on a GPU.
 
 ## Overview
 
@@ -10,7 +10,7 @@ The order is the recommended one.
 
 | Function | Purpose | Main features under test | Work needed first |
 |---|---|---|---|
-| `video-lut` | Applies a 3D LUT on the GPU | Raw assets in C++, required and optional slots, scheduled change between two assets | Timed steps in `mock-control-plane` for the pod test |
+| `video-lut` | Applies a 3D LUT on the GPU | Raw assets in C++, required and optional slots, scheduled change between two assets | Nothing, it is implemented |
 | `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Defaults for strings in table rows |
 | `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Audio inputs and outputs, loops with blocks |
 | `video-scale` | Makes two smaller versions of a source on the GPU | Input with several formats, several outputs | A limit for the grain rate in `Accepts::UpTo` |
@@ -21,7 +21,7 @@ The order is the recommended one.
 
 ## Functions
 
-The messages are sketches. Field numbers, limits and defaults are left out.
+The messages are sketches, except those of `video-lut`. Field numbers, limits and defaults are left out.
 
 ### video-lut
 
@@ -31,13 +31,20 @@ Applies a 3D LUT, for example to convert HLG to SDR or for a camera look.
 - Config: `{VideoFormat input; VideoFormat output}`. `check` compares the size and the rate.
 - Parameters: `{Slot slot = A | B; bool enabled}`.
 - Tables: none.
-- Assets: `lut_a` is required, `lut_b` is optional. Both are raw data with the description `Lut {uint32 size}`. The data has size³ entries with 4 floats each.
+- Assets: `lut_a` is required, `lut_b` is optional. Both are raw data with the description `Lut {uint32 size}`. The data has size³ entries with 4 floats each, and the size is 2 to 65. The complete definition is in `video_lut.proto`.
 
 To change the LUT at an exact time, the control plane puts the new LUT in the slot that is not in use, waits until the function reports it as active, and then schedules the change of `slot`.
 
-Asset slots on the GPU do not exist yet, so the processor copies the LUT to the GPU when its `version` changes. The processor needs new steps in `native/av`: unpack v210, convert between YCbCr and RGB, apply the LUT, and pack v210. Later video functions can use the steps for unpacking and packing.
+If `enabled` is false, or if `lut_b` is selected and empty, the processor copies the samples without a conversion. If the formats have different colors, the picture then has wrong colors. For an empty slot, the processor writes a warning to the log.
 
-Test: a LUT with the same color in all entries gives a known v210 pattern. With two such LUTs, the test finds the exact grain at which `slot` changes. LUTs with real content are compared with a reference and a tolerance.
+Asset slots on the GPU do not exist yet, so the processor copies a LUT to the GPU when its `version` changes. It does this for both slots, also for the one that is not selected.
+
+The step `ix::av::applyLut` does all calculations in one kernel, without a buffer for RGB. It interpolates the chroma of the odd pixels, converts to RGB, interpolates between four entries of the LUT, and converts back. The chroma of the output is calculated from the even pixels without a filter. A LUT that changes nothing therefore keeps the samples of all colors between 0 and 1. Colors outside of this range are limited. The functions for one group of pixels and for one color are in `v210.hpp` and `color.hpp`, so that later steps can use them.
+
+Tests:
+
+- `native/test/av` runs the calculations on the CPU. It compares a LUT with curves with a calculation without a LUT, with a tolerance of one code value.
+- `functions/video-lut/test/run.sh` runs two instances on each GPU node. One has two LUTs that each have one color, and the test compares the grain at which the color changes with the time in the schedule. The other one has a LUT that changes nothing, and its output must be identical to its input.
 
 ### video-text
 
@@ -149,8 +156,8 @@ Needed for one of the functions:
 
 - Table rows cannot have text. Each field of a row needs a default, but `ix-codegen` rejects `(ix.default)` for strings and bytes. `video-text` and `multiviewer` need this.
 - `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. `video-scale` needs a limit for the rate.
-- The `mock-control-plane` program sends one state to each function, and only default rows for tables. The pod tests need a list of steps with times relative to the start. `test-pattern` has only 1080p50 and two patterns.
-- A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. For `video-lut`, the simplest behavior is to pass the input through without a LUT, but the control plane does not get a message about it.
+- The `mock-control-plane` program sends only default rows for tables. `test-pattern` has only 1080p50.
+- A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. `video-lut` copies the input without a LUT, but the control plane does not get a message about it.
 
 Needed only for functions with several loops:
 

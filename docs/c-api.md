@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi` and used by `functions/video-invert`, except for values, status, audio, data and assets on the GPU. No function uses tables or assets yet, so they are only tested without a GPU. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, audio, data and assets on the GPU. `functions/video-invert` and `functions/video-lut` use them, and `video-lut` has assets. No function uses tables yet, so they are only tested without a GPU. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -423,7 +423,7 @@ Each processor exports one symbol, for example `ix_processor_type const* ix_vide
 
 At startup, the core compares `config_size`, `params_size`, `values_size` and `status_size` with its own structs, and the slots with the declaration of the loop. The inputs, outputs, tables and assets in `ix_process_info` have the order of the slots. The sizes of the rows, descriptions and objects are compared in the same way.
 
-The rows of tables are always in host memory. If a GPU step needs them, the processor copies the changed rows to its own memory. If a processor needs an asset in another form, such as a texture, it allocates the memory for it in `create`, and adds the copy to the stream when `version` has changed.
+The rows of tables are always in host memory. If a GPU step needs them, the processor copies the changed rows to its own memory. If a processor needs an asset in another form, such as a texture, it allocates the memory for it in `create`, for example with `ix::GpuMemory`, and adds the copy to the stream when `version` has changed.
 
 A processor in C++ is a class. It uses only C++ types and the generated structs:
 

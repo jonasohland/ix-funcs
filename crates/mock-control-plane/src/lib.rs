@@ -22,7 +22,7 @@ use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, Streaming, transport::Server};
 
 pub use calls::{Fetch, Session, Watch};
-pub use json::state_from_json;
+pub use json::{Step, state_from_json, steps_from_json};
 
 pub struct ControlPlane {
     address: SocketAddr,

@@ -25,6 +25,32 @@ namespace ix
     void registerMemory(std::int32_t gpu, void* memory, std::size_t size);
     void unregisterMemory(std::int32_t gpu, void* memory) noexcept;
 
+    // GPU memory on the current device of the thread that creates the object.
+    class GpuMemory
+    {
+    public:
+        explicit GpuMemory(std::size_t size);
+        GpuMemory(GpuMemory const&) = delete;
+        GpuMemory& operator=(GpuMemory const&) = delete;
+        // The work that uses the memory must have finished.
+        ~GpuMemory();
+
+        void* data() const
+        {
+            return _data;
+        }
+
+        std::size_t size() const
+        {
+            return _size;
+        }
+
+    private:
+        std::int32_t _gpu;
+        std::size_t _size;
+        void* _data;
+    };
+
     class Stream
     {
     public:

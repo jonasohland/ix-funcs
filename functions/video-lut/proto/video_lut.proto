@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package ix.video_lut.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+// Both formats have the same size and rate. The color can be different.
+message Config {
+  option (ix.native) = true;
+
+  ix.v1.VideoFormat input = 1;
+  ix.v1.VideoFormat output = 2;
+}
+
+enum Slot {
+  SLOT_UNSPECIFIED = 0;
+  // The asset `lut_a`, which is required.
+  SLOT_A = 1;
+  // The asset `lut_b`, which is optional. The frames are copied while it is selected and empty.
+  SLOT_B = 2;
+}
+
+message Params {
+  option (ix.native) = true;
+
+  optional Slot slot = 1 [(ix.default) = "SLOT_A"];
+  // The frames are copied if this is false. Their samples are not converted to the color of the output.
+  optional bool enabled = 2 [(ix.default) = "true"];
+}
+
+// Describes the assets `lut_a` and `lut_b`.
+//
+// The data has size * size * size entries, and red changes fastest, then green. An entry has four
+// 32-bit floats in little-endian: red, green, blue and an unused value.
+//
+// The input and the values of an entry are R'G'B' with the transfer characteristic of the input and
+// the output. 0 is black and 1 is the nominal white. The input is limited to 0 to 1.
+message Lut {
+  option (ix.native) = true;
+
+  optional uint32 size = 1 [(ix.min) = 2, (ix.max) = 65];
+}

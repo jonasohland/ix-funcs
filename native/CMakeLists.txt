@@ -8,7 +8,7 @@ target_include_directories(ix_gpu PUBLIC include)
 target_link_libraries(ix_gpu PUBLIC ix_proto ix_log CUDA::cudart_static)
 target_compile_definitions(ix_gpu PRIVATE IX_LOG_TARGET="ix_native::gpu")
 
-add_library(ix_av STATIC av/invert.cu)
+add_library(ix_av STATIC av/color.cpp av/copy.cpp av/invert.cu av/lut.cu)
 target_include_directories(ix_av PUBLIC av/include)
 target_link_libraries(ix_av PUBLIC ix_gpu)
 target_compile_definitions(ix_av PRIVATE IX_LOG_TARGET="ix_native::av")
@@ -31,5 +31,10 @@ add_executable(ix_test_processor_capi
 )
 target_link_libraries(ix_test_processor_capi PRIVATE ix_capi)
 add_test(NAME processor COMMAND ix_test_processor_capi)
+
+# Runs the calculations of the GPU steps on the CPU.
+add_executable(ix_test_av test/av/main.cpp)
+target_link_libraries(ix_test_av PRIVATE ix_av)
+add_test(NAME av COMMAND ix_test_av)
 
 install(TARGETS ix_log ix_gpu ix_av ix_capi ix_test ARCHIVE DESTINATION lib)

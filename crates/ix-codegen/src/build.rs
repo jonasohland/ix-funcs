@@ -81,7 +81,7 @@ impl Build {
         write(
             &path,
             &format!(
-                "{messages}\n#[allow(non_camel_case_types, non_upper_case_globals, clippy::all)]\n\
+                "{messages}\n#[allow(dead_code, non_camel_case_types, non_upper_case_globals, clippy::all)]\n\
                  pub mod native {{\n{native}}}\n{conversions}"
             ),
         )

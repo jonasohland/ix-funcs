@@ -251,7 +251,7 @@ The first version can work without TLS in tests. TLS is added before a control p
 
 ### Tests
 
-`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function and writes the answers to the log. It sends an empty snapshot for tables, so all rows have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
+`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function, or a list of states at times relative to its start, and writes the answers to the log. The times in a schedule can also be relative to its start. It sends an empty snapshot for tables, so all rows have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
 
 `ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 
@@ -294,6 +294,7 @@ functions/
     src/              loops, prepare, checks
     processor/        C++ and CUDA code, only if the function needs it
       capi/           exported C symbol of the processor
+test/                 shell functions for the tests in pods
 cmake/  nix/  docs/
 ```
 
@@ -322,9 +323,9 @@ The workflow presets of CMake also run the C++ tests, which need no GPU. The `bu
 - `ix-core` has a `gpu` feature. The image of a function that does not use it has no CUDA libraries.
 - Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.
 - The Rust crates of MXL are a Cargo dependency with the same commit as the flake input. They use `mxl-sdk` through `MXL_PREBUILT_DIR`. This was tested with a small program. MXL is loaded at run time, so the path of the library is set in the binary when it is built.
-- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster.
+- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut` are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
 
-`functions/video-invert` tests the complete path: the CMake and Cargo builds, a Rust binary with the static C++ and CUDA libraries, the Nix image and two chained instances on each GPU node. `functions/video-invert/test/run.sh` runs the test. The tests of the core run without a GPU, also in the Nix build.
+`functions/video-invert` tests the complete path: the CMake and Cargo builds, a Rust binary with the static C++ and CUDA libraries, the Nix image and two chained instances on each GPU node. `functions/video-invert/test/run.sh` runs the test. The code that it shares with the tests of other functions is in `test/pods.sh`. The tests of the core run without a GPU, also in the Nix build.
 
 The containers are unprivileged and share each GPU through MPS.
 

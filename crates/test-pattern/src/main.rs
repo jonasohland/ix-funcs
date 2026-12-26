@@ -1,7 +1,13 @@
 //! Writes and checks a 1080p50 v210 flow for tests of media functions.
 //!
-//!     test-pattern write <domain> <flow-id> <frames>
-//!     test-pattern check <domain> <flow-id> <frames> [--inverted]
+//!     test-pattern write <domain> <flow-id> <frames> [--colors]
+//!     test-pattern check <domain> <flow-id> <frames> [--inverted|--colors]
+//!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
+//!
+//! With `--colors`, all samples are valid colors, so their RGB values are between 0 and 1.
+//!
+//! `check-change` checks that all grains have the color `from`, and then the color `to` for the number
+//! of frames. It writes the index of the first grain with `to`. A color is `<Y>,<Cb>,<Cr>`.
 
 use std::{
     error::Error,
@@ -29,7 +35,7 @@ const FORMAT: VideoFormat = VideoFormat {
     transfer: IX_TRANSFER_SDR,
     range: IX_RANGE_NARROW,
 };
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(1);
 
 /// A v210 word has three 10-bit samples. The upper two bits are zero.
@@ -37,37 +43,96 @@ const SAMPLE_BITS: u32 = 0x3fff_ffff;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn main() -> Result<()> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    match arguments.as_slice() {
-        ["write", domain, flow_id, frames] => write(Instance::open(domain)?, flow_id, frames.parse()?),
-        ["check", domain, flow_id, frames] => check(Instance::open(domain)?, flow_id, frames.parse()?, 0),
-        ["check", domain, flow_id, frames, "--inverted"] => {
-            check(Instance::open(domain)?, flow_id, frames.parse()?, SAMPLE_BITS)
+/// The content of a word depends on its position and on the index of the grain.
+#[derive(Clone, Copy, PartialEq)]
+enum Pattern {
+    /// Uses all code values.
+    Bits,
+    Inverted,
+    /// The RGB values are between 0 and 1.
+    Colors,
+    /// The words of a group of six pixels with the same color.
+    Flat([u32; 4]),
+}
+
+impl Pattern {
+    fn flat(color: &str) -> Result<Self> {
+        let samples = color.split(',').map(str::parse).collect::<std::result::Result<Vec<u32>, _>>()?;
+        let [y, cb, cr] = samples[..] else { return Err("a color does not have three samples".into()) };
+        if samples.iter().any(|sample| *sample > 1023) {
+            return Err("a sample is above 1023".into());
         }
-        _ => Err("usage: test-pattern write|check <domain> <flow-id> <frames> [--inverted]".into()),
+        Ok(Self::Flat([word([cb, y, cr]), word([y, cb, y]), word([cr, y, cb]), word([y, cr, y])]))
+    }
+
+    fn word(self, index: u64, position: usize) -> u32 {
+        let bits = (index as u32).wrapping_mul(2_654_435_761).wrapping_add((position as u32).wrapping_mul(40_503))
+            & SAMPLE_BITS;
+        match self {
+            Self::Bits => bits,
+            Self::Inverted => bits ^ SAMPLE_BITS,
+            Self::Colors => {
+                let luma = |sample: u32| 400 + (sample >> 3);
+                let chroma = |sample: u32| 480 + (sample >> 4);
+                let [a, b, c] = [bits & 0x3ff, bits >> 10 & 0x3ff, bits >> 20];
+                // The words of a group begin with Cb, Y, Cr and Y.
+                if position.is_multiple_of(2) {
+                    word([chroma(a), luma(b), chroma(c)])
+                } else {
+                    word([luma(a), chroma(b), luma(c)])
+                }
+            }
+            Self::Flat(words) => words[position % 4],
+        }
+    }
+
+    fn matches(self, grain: &Grain) -> bool {
+        let data = grain.data.cast::<u32>().cast_const();
+        let count = words(grain);
+        count > 0 && (0..count).all(|position| unsafe { data.add(position).read() } == self.word(grain.index, position))
     }
 }
 
-/// Different for each word of a grain and for each grain.
-fn pattern(index: u64, word: usize) -> u32 {
-    (index as u32).wrapping_mul(2_654_435_761).wrapping_add((word as u32).wrapping_mul(40_503)) & SAMPLE_BITS
+fn word([a, b, c]: [u32; 3]) -> u32 {
+    a | b << 10 | c << 20
+}
+
+fn main() -> Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let [command, domain, flow_id, frames, options @ ..] = &arguments[..] else { return usage() };
+    let instance = || Instance::open(domain);
+    let frames = frames.parse()?;
+    match (*command, options) {
+        ("write", []) => write(instance()?, flow_id, frames, Pattern::Bits),
+        ("write", ["--colors"]) => write(instance()?, flow_id, frames, Pattern::Colors),
+        ("check", []) => check(instance()?, flow_id, frames, Pattern::Bits),
+        ("check", ["--inverted"]) => check(instance()?, flow_id, frames, Pattern::Inverted),
+        ("check", ["--colors"]) => check(instance()?, flow_id, frames, Pattern::Colors),
+        ("check-change", [from, to]) => {
+            check_change(instance()?, flow_id, frames, Pattern::flat(from)?, Pattern::flat(to)?)
+        }
+        _ => usage(),
+    }
+}
+
+fn usage() -> Result<()> {
+    Err("usage: test-pattern write|check|check-change <domain> <flow-id> <frames> [options]".into())
 }
 
 fn words(grain: &Grain) -> usize {
     grain.size / size_of::<u32>()
 }
 
-fn write(instance: Arc<Instance>, flow_id: &str, frames: u64) -> Result<()> {
+fn write(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) -> Result<()> {
     let mut sink = FlowSink::create(instance.clone(), &to_definition(&FORMAT, flow_id, "test-pattern", "Video"))?;
     let first = instance.time() / PERIOD + 1;
     for index in first..first + frames {
         sleep(Duration::from_nanos((index * PERIOD).saturating_sub(instance.time())));
         let grain = sink.open(index)?.ok_or("the index is not after the head of the flow")?;
         let data = grain.data.cast::<u32>();
-        for word in 0..words(&grain) {
-            unsafe { data.add(word).write(pattern(index, word)) };
+        for position in 0..words(&grain) {
+            unsafe { data.add(position).write(pattern.word(index, position)) };
         }
         sink.commit(Validity::Valid)?;
     }
@@ -76,7 +141,7 @@ fn write(instance: Arc<Instance>, flow_id: &str, frames: u64) -> Result<()> {
 }
 
 /// Starts with the first grain that can be read.
-fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, mask: u32) -> Result<()> {
+fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     let mut source = open_flow(&instance, flow_id, deadline)?;
     let first = instance.time() / PERIOD;
@@ -91,12 +156,42 @@ fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, mask: u32) -> Resu
             Availability::Lost => lost += u64::from(good + bad > 0),
             Availability::Ready => {
                 let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
-                if has_pattern(&grain, mask) { good += 1 } else { bad += 1 }
+                if pattern.matches(&grain) { good += 1 } else { bad += 1 }
             }
         }
     }
     println!("checked {frames} grains: {good} good, {bad} bad, {lost} lost");
     if good == frames { Ok(()) } else { Err("the flow does not have the expected pattern".into()) }
+}
+
+/// The lost grains before the first one that can be read are ignored.
+fn check_change(instance: Arc<Instance>, flow_id: &str, frames: u64, from: Pattern, to: Pattern) -> Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut source = open_flow(&instance, flow_id, deadline)?;
+    let mut before = 0;
+    let mut change = None;
+    for index in instance.time() / PERIOD.. {
+        match wait_for(&mut source, index, deadline)? {
+            Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
+            Availability::Closed => return Err("the flow is closed".into()),
+            Availability::Lost if before == 0 => continue,
+            Availability::Lost => return Err(format!("the grain {index} is lost").into()),
+            Availability::Ready => {}
+        }
+        let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
+        if change.is_none() && from.matches(&grain) {
+            before += 1;
+        } else if before > 0 && to.matches(&grain) {
+            let first = *change.get_or_insert(index);
+            if index + 1 - first >= frames {
+                println!("changed at the grain {first}, after {before} grains");
+                return Ok(());
+            }
+        } else {
+            return Err(format!("the grain {index} has a wrong color").into());
+        }
+    }
+    unreachable!("the range of indexes has no end")
 }
 
 fn open_flow(instance: &Arc<Instance>, flow_id: &str, deadline: Instant) -> Result<FlowSource> {
@@ -116,10 +211,4 @@ fn wait_for(source: &mut FlowSource, index: u64, deadline: Instant) -> Result<Av
             availability => return Ok(availability),
         }
     }
-}
-
-fn has_pattern(grain: &Grain, mask: u32) -> bool {
-    let data = grain.data.cast::<u32>().cast_const();
-    let count = words(grain);
-    count > 0 && (0..count).all(|word| unsafe { data.add(word).read() } == pattern(grain.index, word) ^ mask)
 }
