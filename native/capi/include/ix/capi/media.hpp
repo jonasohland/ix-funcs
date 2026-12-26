@@ -9,23 +9,36 @@
 
 namespace ix::capi {
 inline Input fromC(Slot const &slot, ix_input const &input) {
-  return {
+  auto result = Input{
       .slot = slot,
       .state = static_cast<ix_input_state>(input.state),
       .ageNs = input.age_ns,
-      .frames = input.video.frames,
-      .before = input.video.before,
-      .after = input.video.after,
-      .phase = input.video.phase,
   };
+  if (slot.media == IX_MEDIA_AUDIO) {
+    auto const &audio = input.audio;
+    result.samples
+        = {{audio.channels, audio.channel_count}, audio.sample_count};
+  } else {
+    result.frames = input.video.frames;
+    result.before = input.video.before;
+    result.after = input.video.after;
+    result.phase = input.video.phase;
+  }
+  return result;
 }
 
 inline Output fromC(Slot const &slot, ix_output const &output) {
-  return {
-      .slot = slot,
-      .layout = output.video.layout,
-      .planes = {output.video.planes[0], output.video.planes[1]},
-  };
+  auto result = Output{.slot = slot};
+  if (slot.media == IX_MEDIA_AUDIO) {
+    auto const &audio = output.audio;
+    result.samples
+        = {{audio.channels, audio.channel_count}, audio.sample_count};
+  } else {
+    result.layout = output.video.layout;
+    result.planes[0] = output.video.planes[0];
+    result.planes[1] = output.video.planes[1];
+  }
+  return result;
 }
 
 // The array of media has one element for each slot.

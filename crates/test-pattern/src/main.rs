@@ -20,7 +20,7 @@ use ix_core::{
     Availability, Grain, Validity,
     mxl::Instance,
     sink::FlowSink,
-    source::FlowSource,
+    source::{FlowSource, Source},
     video::{VideoFormat, to_definition},
 };
 use ix_proto::v1::native::{IX_COLORSPACE_BT709, IX_PIXEL_V210, IX_RANGE_NARROW, IX_TRANSFER_SDR, ix_rational};

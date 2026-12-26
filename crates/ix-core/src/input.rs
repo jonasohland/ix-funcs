@@ -1,43 +1,74 @@
 use std::sync::Arc;
 
 use crate::{
-    Result,
+    Availability, Result,
+    audio::{AudioSource, FadeIn, check_definition},
     exchange::{Exchange, Object},
     gpu::{Memory, RegisteredGrains, Stream},
     mxl::Instance,
-    source::FlowSource,
+    processor::{Media, MediaKind, Slot},
+    source::{FlowSource, Source},
     video::{Accepts, Frame, Location, VideoLayout, from_definition},
     wait::ThreadCounter,
 };
 
 /// An open flow that an input has accepted.
 pub(crate) struct Connection {
-    pub source: FlowSource,
     pub flow_id: String,
-    layout: VideoLayout,
-    /// The mapping for uploads, if the input is on the GPU.
-    grains: Option<RegisteredGrains>,
+    flow: Flow,
+}
+
+enum Flow {
+    Video {
+        source: FlowSource,
+        layout: VideoLayout,
+        /// The mapping for uploads, if the input is on the GPU.
+        grains: Option<RegisteredGrains>,
+    },
+    Audio(AudioSource),
 }
 
 impl Connection {
+    pub fn source(&mut self) -> &mut dyn Source {
+        match &mut self.flow {
+            Flow::Video { source, .. } => source,
+            Flow::Audio(source) => source,
+        }
+    }
+
     fn release(self) {
-        if let Some(grains) = self.grains {
+        if let Flow::Video { grains: Some(grains), .. } = self.flow {
             grains.release();
         }
     }
 }
 
+enum Kind {
+    Video {
+        location: Location,
+        /// GPU memory for one frame.
+        memory: Option<Memory>,
+    },
+    Audio(FadeIn),
+}
+
 /// The part of an input that its loop uses.
-pub(crate) struct VideoInput {
+pub(crate) struct Input {
     pub name: String,
-    pub location: Location,
-    /// GPU memory for one frame.
-    memory: Option<Memory>,
+    kind: Kind,
     connection: Option<Box<Object<Option<Connection>>>>,
     exchange: Arc<Exchange<Option<Connection>>>,
 }
 
-impl VideoInput {
+impl Input {
+    pub fn slot(&self) -> Slot {
+        let (media, location) = match &self.kind {
+            Kind::Video { location, .. } => (MediaKind::Video, *location),
+            Kind::Audio(_) => (MediaKind::Audio, Location::Host),
+        };
+        Slot { name: self.name.clone(), media, location }
+    }
+
     pub fn connection(&mut self) -> Option<&mut Connection> {
         self.connection.as_mut()?.as_mut().as_mut()
     }
@@ -47,6 +78,9 @@ impl VideoInput {
         let Some(new) = self.exchange.take() else { return false };
         if let Some(old) = self.connection.replace(new) {
             self.exchange.give_back(old);
+        }
+        if let Kind::Audio(fade) = &mut self.kind {
+            fade.restart();
         }
         true
     }
@@ -58,33 +92,63 @@ impl VideoInput {
         }
     }
 
-    /// Returns the frame in the memory of the input. Is empty if the grain is lost.
-    pub fn frame(&mut self, index: u64, stream: Option<&mut Stream>) -> Result<Option<Frame>> {
+    /// Reads the media of one tick. Audio is copied into `media`. Returns false if it is lost.
+    pub fn read(&mut self, index: u64, stream: Option<&mut Stream>, media: &mut Media) -> Result<bool> {
         let Some(connection) = self.connection.as_mut().and_then(|connection| connection.as_mut().as_mut()) else {
-            return Ok(None);
+            return Ok(false);
         };
-        let Some(grain) = connection.source.grain(index)? else { return Ok(None) };
-        let layout = connection.layout;
-        layout.check(&grain)?;
-        let data = match (&self.memory, &connection.grains, stream) {
-            (Some(memory), Some(grains), Some(stream)) => {
-                let target = memory.address();
-                // The memory of the input is allocated for the largest format that it accepts.
-                unsafe { stream.copy(target, grains.payload(&grain).cast(), layout.size()) }?;
-                target.cast()
+        match (&mut self.kind, &mut connection.flow, media) {
+            (Kind::Video { location, memory }, Flow::Video { source, layout, grains }, Media::Video(frame)) => {
+                let Some(grain) = source.grain(index)? else { return Ok(false) };
+                layout.check(&grain)?;
+                let data = match (memory, grains, stream) {
+                    (Some(memory), Some(grains), Some(stream)) => {
+                        let target = memory.address();
+                        // The memory of the input is allocated for the largest format that it accepts.
+                        unsafe { stream.copy(target, grains.payload(&grain).cast(), layout.size()) }?;
+                        target.cast()
+                    }
+                    _ => grain.data,
+                };
+                *frame = Frame::new(*layout, *location, data);
+                Ok(true)
             }
-            _ => grain.data,
-        };
-        Ok(Some(Frame::new(layout, self.location, data)))
+            (Kind::Audio(fade), Flow::Audio(source), Media::Audio(block)) => {
+                if source.read(index, block)? != Availability::Ready {
+                    return Ok(false);
+                }
+                fade.apply(index, block);
+                Ok(true)
+            }
+            _ => unreachable!("the input, its flow and its memory have the same kind of media"),
+        }
     }
+
+    /// Whether the media was not overwritten during the tick.
+    pub fn is_intact(&mut self, index: u64) -> Result<bool> {
+        match &mut self.connection().expect("the input is connected during a tick").flow {
+            Flow::Video { source, .. } => Ok(source.check(index)? == Availability::Ready),
+            // The processor uses a copy, which `read` has checked.
+            Flow::Audio(_) => Ok(true),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum AcceptedFlow {
+    Video {
+        accepts: Accepts,
+        /// Is empty if the input is on the host.
+        gpu: Option<i32>,
+    },
+    /// The block size is 0 until the loop is declared.
+    Audio { channel_count: u32, block_size: u32 },
 }
 
 /// The part of an input that the management layer uses.
 pub(crate) struct Connector {
     pub name: String,
-    accepts: Accepts,
-    /// Is empty if the input is on the host.
-    gpu: Option<i32>,
+    pub accepts: AcceptedFlow,
     exchange: Arc<Exchange<Option<Connection>>>,
 }
 
@@ -94,7 +158,6 @@ impl Connector {
             instance: instance.clone(),
             flow_id: flow_id.into(),
             accepts: self.accepts.clone(),
-            gpu: self.gpu,
             old: self.old_flows(),
         }
     }
@@ -117,8 +180,7 @@ impl Connector {
 pub struct FlowRequest {
     instance: Arc<Instance>,
     flow_id: String,
-    accepts: Accepts,
-    gpu: Option<i32>,
+    accepts: AcceptedFlow,
     old: OldFlows,
 }
 
@@ -128,15 +190,24 @@ impl FlowRequest {
     pub fn open(self) -> Result<OpenFlow> {
         // A closed flow must be released before it can be opened again.
         self.old.release();
-        let source = FlowSource::open(self.instance.clone(), &self.flow_id)?;
-        let format = from_definition(&self.instance.flow_definition(&self.flow_id)?)?;
-        self.accepts.check(&format)?;
-        let layout = VideoLayout::new(&format)?;
-        let grains = match self.gpu {
-            Some(gpu) => Some(RegisteredGrains::new(gpu, source.directory(), source.grain_count(), layout.size())?),
-            None => None,
+        let flow = match self.accepts {
+            AcceptedFlow::Video { accepts, gpu } => {
+                let source = FlowSource::open(self.instance.clone(), &self.flow_id)?;
+                let format = from_definition(&self.instance.flow_definition(&self.flow_id)?)?;
+                accepts.check(&format)?;
+                let layout = VideoLayout::new(&format)?;
+                let grains = gpu
+                    .map(|gpu| RegisteredGrains::new(gpu, source.directory(), source.grain_count(), layout.size()))
+                    .transpose()?;
+                Flow::Video { source, layout, grains }
+            }
+            AcceptedFlow::Audio { channel_count, block_size } => {
+                let source = AudioSource::open(self.instance.clone(), &self.flow_id, block_size)?;
+                check_definition(&self.instance.flow_definition(&self.flow_id)?, channel_count)?;
+                Flow::Audio(source)
+            }
         };
-        Ok(OpenFlow(Connection { source, flow_id: self.flow_id, layout, grains }))
+        Ok(OpenFlow(Connection { flow_id: self.flow_id, flow }))
     }
 }
 
@@ -169,10 +240,18 @@ pub(crate) fn video_input(
     location: Location,
     accepts: Accepts,
     gpu: Option<i32>,
-) -> Result<(VideoInput, Connector)> {
+) -> Result<(Input, Connector)> {
     let size = accepts.max_size()?;
     let memory = gpu.map(|gpu| Memory::new(gpu, size)).transpose()?;
+    Ok(input(name, Kind::Video { location, memory }, AcceptedFlow::Video { accepts, gpu }))
+}
+
+pub(crate) fn audio_input(name: &str, channel_count: u32) -> (Input, Connector) {
+    input(name, Kind::Audio(FadeIn::default()), AcceptedFlow::Audio { channel_count, block_size: 0 })
+}
+
+fn input(name: &str, kind: Kind, accepts: AcceptedFlow) -> (Input, Connector) {
     let exchange = Arc::<Exchange<Option<Connection>>>::default();
-    let input = VideoInput { name: name.into(), location, memory, connection: None, exchange: exchange.clone() };
-    Ok((input, Connector { name: name.into(), accepts, gpu, exchange }))
+    let input = Input { name: name.into(), kind, connection: None, exchange: exchange.clone() };
+    (input, Connector { name: name.into(), accepts, exchange })
 }

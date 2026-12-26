@@ -1,7 +1,7 @@
 #pragma once
 
 #include <ix/capi.h>
-#include <ix/gpu.hpp>
+#include <ix/stream.hpp>
 
 namespace ix::capi {
 inline ix_stream *wrap(Stream *stream) {

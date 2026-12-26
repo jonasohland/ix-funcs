@@ -5,7 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-gpu = ["dep:ix-processor"]
+# Processors in C++.
+native = ["dep:ix-processor"]
+# Inputs, outputs and C++ processors on the GPU. Needs the CUDA libraries.
+gpu = ["native", "ix-processor/gpu"]
 
 [dependencies]
 ix-processor = { workspace = true, optional = true }

@@ -1,15 +1,19 @@
-//! Rust side of the C API for processors and the GPU helper.
+//! Rust side of the C API for processors and, with the feature `gpu`, of the GPU helper.
 
 mod log;
+#[cfg(feature = "gpu")]
 mod memory;
 mod processor;
+#[cfg(feature = "gpu")]
 mod stream;
 
 use std::ffi::CStr;
 
 pub use log::forward_to_tracing;
+#[cfg(feature = "gpu")]
 pub use memory::{Memory, Registration};
 pub use processor::Processor;
+#[cfg(feature = "gpu")]
 pub use stream::Stream;
 
 #[allow(non_camel_case_types, non_upper_case_globals, non_snake_case)]

@@ -1,3 +1,5 @@
+//! Processors in C++.
+
 use std::marker::PhantomData;
 
 use ix_processor::{Processor as Handle, ffi};
@@ -5,7 +7,9 @@ use ix_processor::{Processor as Handle, ffi};
 use crate::{
     Error, Result,
     assets::RawAsset,
-    processor::{AssetSlot, Info, Processor, Slot, Slots, TableSlot},
+    audio::AudioBuffer,
+    gpu::Stream,
+    processor::{AssetSlot, Info, Media, MediaKind, Processor, Slot, Slots, TableSlot},
     tables::RawTable,
     video::{Frame, Location},
 };
@@ -15,6 +19,8 @@ pub struct Native<Params, Values> {
     handle: Handle,
     // Reused in each tick, so that no memory is allocated.
     frames: Vec<ffi::ix_video_frame>,
+    /// The channels of all inputs, and then of all outputs.
+    channels: Vec<*mut f32>,
     inputs: Vec<ffi::ix_input>,
     outputs: Vec<ffi::ix_output>,
     tables: Vec<ffi::ix_table>,
@@ -28,22 +34,39 @@ unsafe impl<Params, Values> Send for Native<Params, Values> {}
 impl<Params, Values> Native<Params, Values> {
     /// # Safety
     /// See `ix_processor::Processor::new`.
+    pub unsafe fn on_host<Config>(kind: &'static ffi::ix_processor_type, config: &Config) -> Result<Self> {
+        // The processor does not use the number of the GPU.
+        let native = unsafe { Self::new(kind, config, -1) }?;
+        if native.uses_gpu() {
+            return Err(Error::Setup("the processor has a slot on the GPU".into()));
+        }
+        Ok(native)
+    }
+
+    /// # Safety
+    /// See `ix_processor::Processor::new`.
     pub unsafe fn new<Config>(kind: &'static ffi::ix_processor_type, config: &Config, gpu: i32) -> Result<Self> {
         let handle = unsafe { Handle::new::<Config, Params, Values>(kind, config, gpu) }?;
         let (inputs, outputs) = (handle.inputs().len(), handle.outputs().len());
-        if handle.inputs().iter().chain(handle.outputs()).any(|slot| slot.media != ffi::IX_MEDIA_VIDEO) {
-            return Err(Error::Unsupported("only video slots are implemented".into()));
+        if handle.inputs().iter().chain(handle.outputs()).any(|slot| slot.media == ffi::IX_MEDIA_DATA) {
+            return Err(Error::Unsupported("slots for data are not implemented".into()));
         }
         let (tables, assets) = (handle.tables().len(), handle.assets().len());
         Ok(Self {
             handle,
             frames: Vec::with_capacity(inputs),
+            channels: Vec::new(),
             inputs: Vec::with_capacity(inputs),
             outputs: Vec::with_capacity(outputs),
             tables: Vec::with_capacity(tables),
             assets: Vec::with_capacity(assets),
             types: PhantomData,
         })
+    }
+
+    fn uses_gpu(&self) -> bool {
+        let slots = self.handle.inputs().iter().chain(self.handle.outputs()).map(|slot| slot.location);
+        slots.chain(self.handle.assets().iter().map(|slot| slot.location)).any(|slot| slot == ffi::IX_LOCATION_GPU)
     }
 }
 
@@ -56,7 +79,9 @@ fn location(location: ffi::ix_location) -> Location {
 }
 
 fn slot(slot: &ffi::ix_slot) -> Slot {
-    Slot { name: name(slot.name), location: location(slot.location) }
+    // `Native::new` rejects data.
+    let media = if slot.media == ffi::IX_MEDIA_AUDIO { MediaKind::Audio } else { MediaKind::Video };
+    Slot { name: name(slot.name), media, location: location(slot.location) }
 }
 
 fn table_slot(slot: &ffi::ix_table_slot) -> TableSlot {
@@ -81,13 +106,36 @@ fn video_frame(frame: &Frame) -> ffi::ix_video_frame {
     ffi::ix_video_frame { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast_const().cast()) }
 }
 
-fn input(frame: &ffi::ix_video_frame) -> ffi::ix_input {
+fn video_input(frame: &ffi::ix_video_frame) -> ffi::ix_input {
     let mut input = ffi::ix_input { media: ffi::IX_MEDIA_VIDEO, state: ffi::IX_INPUT_LIVE, ..Default::default() };
     input.__bindgen_anon_1.video = ffi::ix_video_input { frames: frame, before: 0, after: 0, phase: 0.0 };
     input
 }
 
-fn output(frame: &Frame) -> ffi::ix_output {
+/// `channels` has the addresses of the channels of this block.
+fn audio_input(block: &AudioBuffer, channels: &[*mut f32]) -> ffi::ix_input {
+    let mut input = ffi::ix_input { media: ffi::IX_MEDIA_AUDIO, state: ffi::IX_INPUT_LIVE, ..Default::default() };
+    input.__bindgen_anon_1.audio = ffi::ix_audio_input {
+        channels: channels.as_ptr().cast(),
+        channel_count: channels.len() as u32,
+        sample_count: block.block_size() as u32,
+        before: 0,
+        after: 0,
+    };
+    input
+}
+
+fn audio_output(block: &AudioBuffer, channels: &[*mut f32]) -> ffi::ix_output {
+    let mut output = ffi::ix_output { media: ffi::IX_MEDIA_AUDIO, ..Default::default() };
+    output.__bindgen_anon_1.audio = ffi::ix_audio_output {
+        channels: channels.as_ptr(),
+        channel_count: channels.len() as u32,
+        sample_count: block.block_size() as u32,
+    };
+    output
+}
+
+fn video_output(frame: &Frame) -> ffi::ix_output {
     let mut output = ffi::ix_output { media: ffi::IX_MEDIA_VIDEO, ..Default::default() };
     output.__bindgen_anon_1.video =
         ffi::ix_video_output { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast()) };
@@ -107,9 +155,63 @@ fn asset(asset: RawAsset) -> ffi::ix_asset {
     ffi::ix_asset { info: asset.info, data: asset.data, size: asset.size, version: asset.version }
 }
 
+#[cfg(feature = "gpu")]
+fn stream(stream: Option<&mut Stream>) -> *mut ffi::ix_stream {
+    stream.map_or(std::ptr::null_mut(), |stream| stream.as_ptr())
+}
+
+#[cfg(not(feature = "gpu"))]
+fn stream(_: Option<&mut Stream>) -> *mut ffi::ix_stream {
+    std::ptr::null_mut()
+}
+
 fn refill<T>(values: &mut Vec<T>, new: impl Iterator<Item = T>) {
     values.clear();
     values.extend(new);
+}
+
+impl<Params, Values> Native<Params, Values> {
+    fn fill_media(&mut self, inputs: &[Media], outputs: &mut [Media]) {
+        // The addresses are written before pointers to them are used. The vectors only grow in the
+        // first tick.
+        self.frames.clear();
+        self.channels.clear();
+        for input in inputs {
+            match input {
+                Media::Video(frame) => self.frames.push(video_frame(frame)),
+                // The C++ type of an input is const.
+                Media::Audio(block) => {
+                    self.channels.extend(block.channels().map(|channel| channel.as_ptr().cast_mut()));
+                }
+            }
+        }
+        for output in outputs.iter_mut() {
+            if let Media::Audio(block) = output {
+                self.channels.extend(block.channels_mut().map(<[f32]>::as_mut_ptr));
+            }
+        }
+
+        let (mut frames, mut channels) = (self.frames.iter(), &self.channels[..]);
+        let mut take = |block: &AudioBuffer| {
+            let (taken, rest) = channels.split_at(block.channel_count());
+            channels = rest;
+            taken
+        };
+        refill(
+            &mut self.inputs,
+            inputs.iter().map(|input| match input {
+                Media::Video(_) => video_input(frames.next().expect("there is a frame for each video input")),
+                Media::Audio(block) => audio_input(block, take(block)),
+            }),
+        );
+        refill(
+            &mut self.outputs,
+            outputs.iter().map(|output| match output {
+                Media::Video(frame) => video_output(frame),
+                Media::Audio(block) => audio_output(block, take(block)),
+            }),
+        );
+    }
 }
 
 impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
@@ -123,13 +225,9 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
     }
 
     fn process(&mut self, info: Info<Params, Values>) -> Result<()> {
-        // The C++ side has a reference to the stream, so it cannot be null.
-        let Some(stream) = info.stream else {
-            return Err(Error::Unsupported("a C++ processor needs an input or output on the GPU".into()));
-        };
-        refill(&mut self.frames, info.inputs.iter().map(video_frame));
-        refill(&mut self.inputs, self.frames.iter().map(input));
-        refill(&mut self.outputs, info.outputs.iter().map(output));
+        // A loop has a stream if one of its slots is on the GPU, and `Setup` compares the slots. An asset
+        // slot on the GPU does not exist yet.
+        self.fill_media(info.inputs, info.outputs);
         refill(&mut self.tables, info.tables.raw().map(table));
         refill(&mut self.assets, info.assets.raw().map(asset));
         let native = ffi::ix_process_info {
@@ -141,7 +239,7 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
             tables: self.tables.as_ptr(),
             tables_version: info.tables.version(),
             assets: self.assets.as_ptr(),
-            stream: stream.as_ptr(),
+            stream: stream(info.stream),
         };
         unsafe { self.handle.process(&native) }?;
         Ok(())

@@ -1,8 +1,8 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. `video-lut` and `video-text` are implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. `video-lut`, `video-text` and `audio-matrix` are implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
-`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are only tested with Rust processors, such as `video-text`, and in `native/test/processor`, not with a C++ processor on a GPU.
+`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are tested with `video-text`, `audio-matrix` and `native/test/processor`, but not with a processor on a GPU.
 
 ## Overview
 
@@ -12,16 +12,16 @@ The order is the recommended one.
 |---|---|---|---|
 | `video-lut` | Applies a 3D LUT on the GPU | Raw assets in C++, required and optional slots, scheduled change between two assets | Nothing, it is implemented |
 | `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Nothing, it is implemented |
-| `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Audio inputs and outputs, loops with blocks |
+| `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Nothing, it is implemented |
 | `video-scale` | Makes two smaller versions of a source on the GPU | Input with several formats, several outputs | A limit for the grain rate in `Accepts::UpTo` |
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | `timeline`, loops with several inputs |
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | The same as `video-mixer`, and `Select::Latest` |
 
-`video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` needs audio in the core, but not `timeline`. `video-scale` can wait until the multiviewer needs its scaler.
+`video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` can wait until the multiviewer needs its scaler.
 
 ## Functions
 
-The messages are sketches, except those of `video-lut` and `video-text`. Field numbers, limits and defaults are left out.
+The messages are sketches, except those of `video-lut`, `video-text` and `audio-matrix`. Field numbers, limits and defaults are left out.
 
 ### video-lut
 
@@ -82,15 +82,32 @@ Test: `cargo test -p video-text` runs the function with the library of `mock-con
 
 Mixes each output channel from any of the input channels, for intercom, channel shuffling and monitoring. It is a first step to an audio mixer.
 
-- Input and output: one input and one output with 64 channels each, on the host. With one input, the function does not need `timeline`.
-- Config: `{uint32 inputs; uint32 outputs; uint32 block_size}`.
-- Parameters: `{bool mute}`.
-- Tables: `crosspoints` with 4096 rows `{float gain = 0; uint32 ramp_ms = 5}`, and `outputs` with `{float gain; bool mute}`.
+- Input and output: `input` and `output`, on the host. The number of channels in the input flow must be the one in the config. With one input, the function does not need `timeline`.
+- Config: `{uint32 inputs; uint32 outputs; uint32 block_size = 480}`. There are 1 to 64 inputs and outputs. The block size is a multiple of 48 up to 2400.
+- Parameters: `{bool mute; uint32 mute_ramp_ms = 5}`.
+- Tables: `crosspoints` with inputs × outputs rows `{float gain = 0; uint32 ramp_ms = 5}` and the index output × inputs + input, and `outputs` with `{float gain = 1; bool mute; uint32 ramp_ms = 5}`.
 - Assets: none.
 
-The function uses the list of changed rows to start ramps. A ramp must not start again if a snapshot has the same values as before. The processor is in Rust. Audio levels need the status of a processor, which does not exist yet.
+A gain is a factor from -16 to 16. The output is not limited, because the samples are floats. The complete definitions are in `audio_matrix.proto`.
 
-Test: with integer sample values and gains of 0, 0.5 and 1, the float sums are exact. The test needs no GPU, but `test-pattern` and `ix-testing` need audio.
+A ramp is linear and starts with the block that gets the new row. It starts only if the target is different, so a snapshot with the same values has no effect. A new target during a ramp starts from the current gain. The gain is calculated from the index of the sample, so a lost block does not delay the end of the ramp. In the first block, all gains have their targets.
+
+The processor is in C++, so that its inner loops can be written in assembly later. They are in `native/av/mix.cpp` and only get multiples of 48 samples at addresses that are multiples of 64 bytes. The compiler vectorizes them for the baseline of the architecture. On x86_64 this is SSE2, without AVX. An output that is muted or has no crosspoint is not mixed.
+
+Median time of the processor for 64 × 64 channels, on the aarch64 development machine:
+
+| Crosspoints | Block of 48 samples | Block of 480 samples |
+|---|---|---|
+| One for each output | 0.9 µs | 7 µs |
+| All 4096 | 9 µs | 68 µs |
+| All 4096 in a ramp | 34 µs | 192 µs |
+
+Audio levels need the status of a processor, which does not exist yet.
+
+Tests:
+
+- `native/test/audio` compares the inner loops with simple calculations and tests the ramps.
+- `cargo test -p audio-matrix` runs the function with the library of `mock-control-plane` and `ix-testing`. With integer samples and gains such as 0.25 and 0.5, the sums are exact, so the test compares all samples. There is no test in pods.
 
 ### video-scale
 
@@ -171,7 +188,7 @@ These gaps were found by reading the code, not with tests.
 Needed for one of the functions:
 
 - `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. `video-scale` needs a limit for the rate.
-- The `mock-control-plane` program sends only default rows for tables, so it cannot show the fields of `video-text`. The library can send all rows. `test-pattern` has only 1080p50.
+- The `mock-control-plane` program sends only default rows for tables, so it cannot show the fields of `video-text`, and `audio-matrix` is silent with it. The library can send all rows. `test-pattern` has only 1080p50.
 - A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. `video-lut` copies the input without a LUT, but the control plane does not get a message about it.
 
 Needed only for functions with several loops:

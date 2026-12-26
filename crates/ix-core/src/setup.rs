@@ -11,7 +11,7 @@ pub(crate) use self::follow::LoopParts;
 use crate::{
     Error, Result,
     assets::{AssetDefinition, AssetSender},
-    input::{Connector, VideoInput, video_input},
+    input::{Connector, Input, audio_input, video_input},
     mxl::Instance,
     output::VideoOutput,
     running::{Event, Running},
@@ -38,11 +38,20 @@ pub struct Context {
     pub outputs: Vec<(String, String)>,
 }
 
+enum DeclaredOutput {
+    Video(Box<VideoOutput>),
+    /// The flow is created with the loop, because it needs the block size.
+    Audio {
+        flow_id: String,
+        channel_count: u32,
+    },
+}
+
 pub struct Setup<Params> {
     context: Context,
     /// An input or output is taken by its loop.
-    inputs: Vec<Option<VideoInput>>,
-    outputs: Vec<Option<VideoOutput>>,
+    inputs: Vec<Option<Input>>,
+    outputs: Vec<Option<DeclaredOutput>>,
     output_names: Vec<String>,
     /// With the index of the loop.
     connectors: Vec<(Connector, Option<usize>)>,
@@ -55,6 +64,13 @@ pub struct Setup<Params> {
 
 fn error<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Setup(message.into()))
+}
+
+fn check_channel_count(name: &str, channel_count: u32) -> Result<()> {
+    if channel_count == 0 {
+        return error(format!("{name} has no channels"));
+    }
+    Ok(())
 }
 
 impl<Params: Clone + Send + 'static> Setup<Params> {
@@ -87,36 +103,71 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
 
     /// The input is not connected to a flow until `Running::connect` is called.
     pub fn video_input(&mut self, name: &str, location: Location, accepts: Accepts) -> Result<InputId> {
+        self.check_input_name(name)?;
+        let gpu = self.gpu_for(location)?;
+        Ok(self.add_input(video_input(name, location, accepts, gpu)?))
+    }
+
+    /// Declares an input for flows with this number of channels. It belongs to a loop with
+    /// `follow_blocks`.
+    pub fn audio_input(&mut self, name: &str, channel_count: u32) -> Result<InputId> {
+        self.check_input_name(name)?;
+        check_channel_count(name, channel_count)?;
+        Ok(self.add_input(audio_input(name, channel_count)))
+    }
+
+    fn check_input_name(&self, name: &str) -> Result<()> {
         if self.connectors.iter().any(|(connector, _)| connector.name == name) {
             return error(format!("there are two inputs {name}"));
         }
-        let (input, connector) = video_input(name, location, accepts, self.gpu_for(location)?)?;
+        Ok(())
+    }
+
+    fn add_input(&mut self, (input, connector): (Input, Connector)) -> InputId {
         self.inputs.push(Some(input));
         self.connectors.push((connector, None));
-        Ok(InputId(self.inputs.len() - 1))
+        InputId(self.inputs.len() - 1)
     }
 
     /// Creates the output flow.
     pub fn video_output(&mut self, name: &str, location: Location, format: &VideoFormat) -> Result<OutputId> {
+        let flow_id = self.new_output(name)?;
+        let gpu = self.gpu_for(location)?;
+        let Context { mxl, name: instance, .. } = &self.context;
+        let output = VideoOutput::new(mxl.clone(), instance, name, &flow_id, format, gpu)?;
+        Ok(self.add_output(name, DeclaredOutput::Video(Box::new(output))))
+    }
+
+    /// Declares an output flow. `follow_blocks` creates it.
+    pub fn audio_output(&mut self, name: &str, channel_count: u32) -> Result<OutputId> {
+        let flow_id = self.new_output(name)?;
+        check_channel_count(name, channel_count)?;
+        Ok(self.add_output(name, DeclaredOutput::Audio { flow_id, channel_count }))
+    }
+
+    /// Returns the flow ID.
+    fn new_output(&self, name: &str) -> Result<String> {
         if self.output_names.iter().any(|known| known == name) {
             return error(format!("there are two outputs {name}"));
         }
-        let Context { mxl, name: instance, outputs, .. } = &self.context;
-        let Some((_, flow_id)) = outputs.iter().find(|(output, _)| output == name) else {
-            return error(format!("the output {name} has no flow ID"));
-        };
-        let gpu = self.gpu_for(location)?;
-        self.outputs.push(Some(VideoOutput::new(mxl.clone(), instance, name, flow_id, format, gpu)?));
+        match self.context.outputs.iter().find(|(output, _)| output == name) {
+            Some((_, flow_id)) => Ok(flow_id.clone()),
+            None => error(format!("the output {name} has no flow ID")),
+        }
+    }
+
+    fn add_output(&mut self, name: &str, output: DeclaredOutput) -> OutputId {
+        self.outputs.push(Some(output));
         self.output_names.push(name.into());
-        Ok(OutputId(self.outputs.len() - 1))
+        OutputId(self.outputs.len() - 1)
     }
 
     fn check_complete(&self) -> Result<()> {
         if let Some(input) = self.inputs.iter().flatten().next() {
             return error(format!("the input {} belongs to no loop", input.name));
         }
-        if let Some(output) = self.outputs.iter().flatten().next() {
-            return error(format!("the output {} belongs to no loop", output.name));
+        if let Some(position) = self.outputs.iter().position(Option::is_some) {
+            return error(format!("the output {} belongs to no loop", self.output_names[position]));
         }
         if let Some(table) = self.tables.iter().find(|table| !table.used) {
             return error(format!("the table {} belongs to no loop", table.definition.name));

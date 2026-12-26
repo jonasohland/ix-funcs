@@ -1,13 +1,10 @@
-//! GPU memory and processors in C++.
-
-mod native;
+//! GPU memory and streams.
 
 use std::{ffi::c_void, path::Path, thread::sleep, time::Duration};
 
 pub use ix_processor::Stream;
 use ix_processor::{Registration, ffi};
 
-pub use self::native::Native;
 use crate::{
     Grain, Result,
     layout::{Mapping, map_grains},

@@ -1,7 +1,9 @@
 //! Loops, inputs, outputs and MXL flows of media functions. See `docs/core.md`.
 
 mod assets;
+pub mod audio;
 mod exchange;
+mod flow;
 mod follow;
 mod function;
 #[cfg_attr(not(feature = "gpu"), path = "no_gpu.rs")]
@@ -9,6 +11,8 @@ pub mod gpu;
 mod input;
 mod layout;
 pub mod mxl;
+#[cfg(feature = "native")]
+pub mod native;
 mod output;
 pub mod processor;
 mod queue;
@@ -47,7 +51,7 @@ pub enum Error {
     /// A wrong declaration or a wrong use of an instance.
     #[error("{0}")]
     Setup(String),
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "native")]
     #[error(transparent)]
     Processor(#[from] ix_processor::Error),
 }

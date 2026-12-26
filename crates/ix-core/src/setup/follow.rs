@@ -1,17 +1,18 @@
 use std::sync::Arc;
 
-use super::{InputId, OutputId, Setup, error};
+use super::{DeclaredOutput, InputId, OutputId, Setup, error};
 use crate::{
     AssetId, Assets, Error, Result, TableId, Tables, Tick,
     assets::assets,
+    audio::{AudioBuffer, check_block_size},
     follow::{FollowLoop, Resources, Run},
     gpu::Stream,
-    input::VideoInput,
-    output::VideoOutput,
-    processor::{Processor, Slot, Slots},
+    input::{AcceptedFlow, Input},
+    output::{AudioOutput, Output},
+    processor::{Media, Processor, Slots},
     schedule::ScheduleLink,
     tables::tables,
-    video::Location,
+    video::{Frame, Location},
     wait::ThreadCounter,
 };
 
@@ -33,10 +34,43 @@ pub(crate) struct LoopParts<Params> {
 }
 
 impl<Params: Clone + Send + 'static> Setup<Params> {
-    /// Declares a loop that runs for each grain of the input `followed`.
+    /// Declares a loop that runs for each grain of the video input `followed`.
     pub fn follow<Values, Prepare, Process>(
         &mut self,
         followed: InputId,
+        declaration: Loop<Prepare, Process>,
+    ) -> Result<()>
+    where
+        Values: 'static,
+        Prepare: FnMut(Tick, &Params, &Tables, &Assets) -> Values + Send + 'static,
+        Process: Processor<Params, Values> + 'static,
+    {
+        self.add_loop(followed, None, declaration)
+    }
+
+    /// Declares a loop that runs for each block of the audio input `followed`. All inputs and outputs have
+    /// audio. The index of a tick is the number of the block, counted from the TAI epoch. `block_size` is
+    /// the number of samples, see `check_block_size`.
+    pub fn follow_blocks<Values, Prepare, Process>(
+        &mut self,
+        followed: InputId,
+        block_size: u32,
+        declaration: Loop<Prepare, Process>,
+    ) -> Result<()>
+    where
+        Values: 'static,
+        Prepare: FnMut(Tick, &Params, &Tables, &Assets) -> Values + Send + 'static,
+        Process: Processor<Params, Values> + 'static,
+    {
+        check_block_size(block_size, "block_size").map_err(|error| Error::Setup(error.to_string()))?;
+        self.add_loop(followed, Some(block_size), declaration)
+    }
+
+    /// `block_size` is empty for a loop with video.
+    fn add_loop<Values, Prepare, Process>(
+        &mut self,
+        followed: InputId,
+        block_size: Option<u32>,
         declaration: Loop<Prepare, Process>,
     ) -> Result<()>
     where
@@ -53,13 +87,13 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         if declaration.outputs.is_empty() {
             return Err(Error::Unsupported("loops without an output are not implemented".into()));
         }
-        let input = self.take_input(*input)?;
-        let outputs = self.take_outputs(&declaration.outputs)?;
+        let (input, input_media) = self.take_input(*input, block_size)?;
+        let (outputs, output_media) = self.take_outputs(&declaration.outputs, block_size)?;
         let table_definitions = self.use_tables(&declaration.tables)?;
         let asset_definitions = self.use_assets(&declaration.assets)?;
         let slots = Slots {
-            inputs: vec![Slot { name: input.name.clone(), location: input.location }],
-            outputs: outputs.iter().map(|o| Slot { name: o.name.clone(), location: o.location }).collect(),
+            inputs: vec![input.slot()],
+            outputs: outputs.iter().map(Output::slot).collect(),
             tables: table_definitions.iter().map(|(_, definition)| definition.slot()).collect(),
             assets: asset_definitions.iter().filter_map(|(_, definition)| definition.slot()).collect(),
         };
@@ -78,7 +112,18 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         self.table_senders.push(table_sender);
         self.asset_senders.extend(asset_senders);
         let mxl = self.context.mxl.clone();
-        let resources = Resources { stream, input, outputs, schedule: schedule.clone(), tables, assets, mxl };
+        let schedule_link = schedule.clone();
+        let resources = Resources {
+            stream,
+            input,
+            input_media,
+            outputs,
+            output_media,
+            schedule: schedule_link,
+            tables,
+            assets,
+            mxl,
+        };
         self.connectors[followed.0].1 = Some(self.loops.len());
         self.loops.push(LoopParts {
             runner: Box::new(FollowLoop::new(declaration.prepare, declaration.process, resources)),
@@ -88,21 +133,53 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Ok(())
     }
 
-    fn take_input(&mut self, id: InputId) -> Result<VideoInput> {
+    /// Returns the input and its memory.
+    fn take_input(&mut self, id: InputId, block_size: Option<u32>) -> Result<(Input, Media)> {
+        let accepts = &mut self.connectors[id.0].0.accepts;
+        let media = match (accepts, block_size) {
+            (AcceptedFlow::Video { gpu, .. }, None) => {
+                Media::Video(Frame::empty(if gpu.is_some() { Location::Gpu } else { Location::Host }))
+            }
+            (AcceptedFlow::Audio { channel_count, block_size }, Some(size)) => {
+                *block_size = size;
+                Media::Audio(AudioBuffer::new(*channel_count, size))
+            }
+            _ => return wrong_media("input", &self.connectors[id.0].0.name, block_size),
+        };
         match self.inputs[id.0].take() {
-            Some(input) => Ok(input),
+            Some(input) => Ok((input, media)),
             None => error(format!("the input {} belongs to two loops", self.connectors[id.0].0.name)),
         }
     }
 
-    fn take_outputs(&mut self, ids: &[OutputId]) -> Result<Vec<VideoOutput>> {
-        let mut outputs = Vec::with_capacity(ids.len());
+    /// Returns the outputs and the memory of each one.
+    fn take_outputs(&mut self, ids: &[OutputId], block_size: Option<u32>) -> Result<(Vec<Output>, Vec<Media>)> {
+        let (mut outputs, mut media) = (Vec::with_capacity(ids.len()), Vec::with_capacity(ids.len()));
         for id in ids {
-            match self.outputs[id.0].take() {
-                Some(output) => outputs.push(output),
-                None => return error(format!("the output {} is used twice", self.output_names[id.0])),
+            let name = &self.output_names[id.0];
+            match (self.outputs[id.0].take(), block_size) {
+                (Some(DeclaredOutput::Video(output)), None) => {
+                    let output = Output::Video(*output);
+                    media.push(Media::Video(Frame::empty(output.slot().location)));
+                    outputs.push(output);
+                }
+                (Some(DeclaredOutput::Audio { flow_id, channel_count }), Some(size)) => {
+                    let (mxl, instance) = (self.context.mxl.clone(), &self.context.name);
+                    let output = AudioOutput::new(mxl, instance, name, &flow_id, channel_count, size)?;
+                    media.push(Media::Audio(AudioBuffer::new(channel_count, size)));
+                    outputs.push(Output::Audio(output));
+                }
+                (Some(_), _) => return wrong_media("output", name, block_size),
+                (None, _) => return error(format!("the output {name} is used twice")),
             }
         }
-        Ok(outputs)
+        Ok((outputs, media))
     }
+}
+
+fn wrong_media<T>(kind: &str, name: &str, block_size: Option<u32>) -> Result<T> {
+    error(match block_size {
+        Some(_) => format!("the {kind} {name} has no audio, but the loop has blocks"),
+        None => format!("the {kind} {name} has audio, so the loop must be declared with follow_blocks"),
+    })
 }

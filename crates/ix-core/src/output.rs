@@ -2,11 +2,95 @@ use std::sync::Arc;
 
 use crate::{
     Error, Grain, Result, Validity,
+    audio::{self, AudioSink},
     gpu::{Memory, RegisteredGrains, Stream},
     mxl::Instance,
+    processor::{Media, MediaKind, Slot},
     sink::FlowSink,
     video::{Frame, Location, VideoFormat, VideoLayout, check_format, to_definition},
 };
+
+/// An output of a loop.
+pub(crate) enum Output {
+    Video(VideoOutput),
+    Audio(AudioOutput),
+}
+
+impl Output {
+    pub fn slot(&self) -> Slot {
+        match self {
+            Self::Video(output) => {
+                Slot { name: output.name.clone(), media: MediaKind::Video, location: output.location }
+            }
+            Self::Audio(output) => {
+                Slot { name: output.name.clone(), media: MediaKind::Audio, location: Location::Host }
+            }
+        }
+    }
+
+    /// The index of the last committed grain or block.
+    pub fn head(&self) -> Option<u64> {
+        match self {
+            Self::Video(output) => output.sink.head(),
+            Self::Audio(output) => output.sink.head(),
+        }
+    }
+
+    /// Prepares the memory for the processor. The index must be after the head.
+    pub fn open(&mut self, index: u64, media: &mut Media) -> Result<()> {
+        if let Self::Video(output) = self {
+            *media = Media::Video(output.open(index)?);
+        }
+        Ok(())
+    }
+
+    /// Adds the copy into the grain to the stream.
+    pub fn download(&mut self, stream: Option<&mut Stream>) -> Result<()> {
+        match self {
+            Self::Video(output) => output.download(stream),
+            Self::Audio(_) => Ok(()),
+        }
+    }
+
+    pub fn commit(&mut self, index: u64, media: &Media, validity: Validity) -> Result<()> {
+        match self {
+            Self::Video(output) => output.commit(validity),
+            Self::Audio(output) => match validity {
+                Validity::Valid => output.sink.write(index, media.audio()).map(drop),
+                Validity::Invalid => output.sink.write_silence(index).map(drop),
+            },
+        }
+    }
+
+    /// Writes an invalid grain or a block of silence, so that readers do not wait for it.
+    pub fn skip(&mut self, index: u64) -> Result<()> {
+        match self {
+            Self::Video(output) => output.skip(index),
+            Self::Audio(output) => output.sink.write_silence(index).map(drop),
+        }
+    }
+}
+
+/// Writes the blocks of a loop to a flow.
+pub(crate) struct AudioOutput {
+    name: String,
+    sink: AudioSink,
+}
+
+impl AudioOutput {
+    /// Creates the flow.
+    pub fn new(
+        instance: Arc<Instance>,
+        instance_name: &str,
+        name: &str,
+        flow_id: &str,
+        channel_count: u32,
+        block_size: u32,
+    ) -> Result<Self> {
+        let definition = audio::to_definition(channel_count, flow_id, instance_name, name);
+        Ok(Self { name: name.into(), sink: AudioSink::create(instance, &definition, block_size)? })
+    }
+}
 
 struct GpuOutput {
     memory: Memory,
@@ -15,8 +99,8 @@ struct GpuOutput {
 
 /// Writes the frames of a loop to a flow. A frame on the GPU is copied into the grain.
 pub(crate) struct VideoOutput {
-    pub name: String,
-    pub location: Location,
+    name: String,
+    location: Location,
     gpu: Option<GpuOutput>,
     layout: VideoLayout,
     sink: FlowSink,
@@ -50,12 +134,8 @@ impl VideoOutput {
         Ok(Self { name: name.into(), location, gpu, layout, sink, open: None })
     }
 
-    pub fn head(&self) -> Option<u64> {
-        self.sink.head()
-    }
-
-    /// Opens the grain and returns the memory for the processor. The index must be after the head.
-    pub fn open(&mut self, index: u64) -> Result<Frame> {
+    /// Opens the grain and returns the memory for the processor.
+    fn open(&mut self, index: u64) -> Result<Frame> {
         let grain = self.sink.open(index)?.expect("the index is after the head");
         self.layout.check(&grain)?;
         self.open = Some(grain);
@@ -66,21 +146,19 @@ impl VideoOutput {
         Ok(Frame::new(self.layout, self.location, data))
     }
 
-    /// Adds the copy into the grain to the stream.
-    pub fn download(&mut self, stream: Option<&mut Stream>) -> Result<()> {
+    fn download(&mut self, stream: Option<&mut Stream>) -> Result<()> {
         if let (Some(gpu), Some(grain), Some(stream)) = (&self.gpu, &self.open, stream) {
             unsafe { stream.copy(gpu.grains.payload(grain).cast(), gpu.memory.address(), self.layout.size()) }?;
         }
         Ok(())
     }
 
-    pub fn commit(&mut self, validity: Validity) -> Result<()> {
+    fn commit(&mut self, validity: Validity) -> Result<()> {
         self.open = None;
         self.sink.commit(validity)
     }
 
-    /// Writes an invalid grain, so that readers do not wait for it.
-    pub fn skip(&mut self, index: u64) -> Result<()> {
+    fn skip(&mut self, index: u64) -> Result<()> {
         match self.sink.open(index)? {
             Some(_) => self.sink.commit(Validity::Invalid),
             None => Ok(()),

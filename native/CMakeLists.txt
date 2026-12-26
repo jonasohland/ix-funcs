@@ -13,11 +13,18 @@ target_include_directories(ix_av PUBLIC av/include)
 target_link_libraries(ix_av PUBLIC ix_gpu)
 target_compile_definitions(ix_av PRIVATE IX_LOG_TARGET="ix_native::av")
 
-# The boundary to Rust. Only libraries whose name ends with _capi link to it, so other
+# Audio code, which does not need CUDA.
+add_library(ix_audio STATIC av/mix.cpp)
+target_include_directories(ix_audio PUBLIC av/include)
+
+# The boundary to Rust. Only libraries whose name ends with _capi link to these, so other
 # C++ code cannot include its headers.
-add_library(ix_capi STATIC capi/gpu.cpp capi/log.cpp)
+add_library(ix_capi STATIC capi/log.cpp)
 target_include_directories(ix_capi PUBLIC capi/include)
-target_link_libraries(ix_capi PUBLIC ix_gpu)
+target_link_libraries(ix_capi PUBLIC ix_proto ix_log)
+
+add_library(ix_capi_gpu STATIC capi/gpu.cpp)
+target_link_libraries(ix_capi_gpu PUBLIC ix_capi ix_gpu)
 
 # Linked by the tests of the Rust crates.
 add_library(ix_test STATIC test/log.cpp)
@@ -26,6 +33,7 @@ target_compile_definitions(ix_test PRIVATE IX_LOG_TARGET="ix_native::test")
 
 add_executable(ix_test_processor_capi
     test/processor/assets.cpp
+    test/processor/audio.cpp
     test/processor/main.cpp
     test/processor/tables.cpp
 )
@@ -37,4 +45,8 @@ add_executable(ix_test_av test/av/main.cpp)
 target_link_libraries(ix_test_av PRIVATE ix_av)
 add_test(NAME av COMMAND ix_test_av)
 
-install(TARGETS ix_log ix_gpu ix_av ix_capi ix_test ARCHIVE DESTINATION lib)
+add_executable(ix_test_audio test/audio/main.cpp)
+target_link_libraries(ix_test_audio PRIVATE ix_audio)
+add_test(NAME audio COMMAND ix_test_audio)
+
+install(TARGETS ix_log ix_gpu ix_av ix_audio ix_capi ix_capi_gpu ix_test ARCHIVE DESTINATION lib)

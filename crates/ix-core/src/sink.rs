@@ -1,13 +1,8 @@
-use std::{mem::zeroed, path::PathBuf, ptr::null_mut, sync::Arc};
+use std::{mem::zeroed, path::Path, ptr::null_mut, sync::Arc};
 
 use mxl::Error as MxlError;
 
-use crate::{
-    Error, Grain, Result, Validity,
-    mxl::{Instance, c_string},
-    source::FlowSource,
-    video::same_field,
-};
+use crate::{Grain, Result, Validity, flow::Writer, mxl::Instance};
 
 /// Must be equal if the flow already exists.
 const FORMAT_FIELDS: [&str; 7] = [
@@ -22,9 +17,7 @@ const FORMAT_FIELDS: [&str; 7] = [
 
 /// Writes the grains of an MXL flow.
 pub struct FlowSink {
-    instance: Arc<Instance>,
-    writer: mxl_sys::FlowWriter,
-    directory: PathBuf,
+    writer: Writer,
     grain_count: usize,
     head: Option<u64>,
     /// The flow is from a writer that has crashed, and nothing has been written since.
@@ -36,46 +29,14 @@ unsafe impl Send for FlowSink {}
 
 impl FlowSink {
     pub fn create(instance: Arc<Instance>, definition: &serde_json::Value) -> Result<Self> {
-        let flow_id =
-            definition["id"].as_str().ok_or_else(|| Error::Unsupported("the flow definition has no id".into()))?;
-        let text = c_string(&definition.to_string())?;
-        let mut writer = null_mut();
-        let mut config: mxl_sys::FlowConfigInfo = unsafe { zeroed() };
-        let mut created = false;
-        MxlError::from_status(unsafe {
-            instance.api.create_flow_writer(
-                instance.raw,
-                text.as_ptr(),
-                c"".as_ptr(),
-                &mut writer,
-                &mut config,
-                &mut created,
-            )
-        })?;
-
-        let mut sink = Self {
-            directory: instance.flow_directory(flow_id),
-            instance,
-            writer,
-            grain_count: unsafe { config.__bindgen_anon_1.discrete.grainCount } as usize,
-            head: None,
-            recovering: false,
+        let writer = Writer::create(instance, definition, "", &FORMAT_FIELDS)?;
+        Ok(Self {
+            grain_count: unsafe { writer.config.__bindgen_anon_1.discrete.grainCount } as usize,
+            head: writer.old_head,
+            recovering: writer.old_head.is_some(),
             open: Box::new(unsafe { zeroed() }),
-        };
-        if !created {
-            sink.recover(flow_id, definition)?;
-        }
-        Ok(sink)
-    }
-
-    fn recover(&mut self, flow_id: &str, definition: &serde_json::Value) -> Result<()> {
-        let existing = self.instance.flow_definition(flow_id)?;
-        if let Some(field) = FORMAT_FIELDS.iter().find(|field| !same_field(field, &existing, definition)) {
-            return Err(Error::Unsupported(format!("the existing flow {flow_id} has another {field}")));
-        }
-        self.head = FlowSource::open(self.instance.clone(), flow_id)?.newest()?;
-        self.recovering = true;
-        Ok(())
+            writer,
+        })
     }
 
     /// The index of the last committed grain.
@@ -87,8 +48,8 @@ impl FlowSink {
         self.grain_count
     }
 
-    pub fn directory(&self) -> &std::path::Path {
-        &self.directory
+    pub fn directory(&self) -> &Path {
+        &self.writer.directory
     }
 
     /// Returns `None` for an index that is not after the head, because MXL would move the
@@ -112,9 +73,8 @@ impl FlowSink {
 
     fn open_grain(&mut self, index: u64) -> Result<Grain> {
         let mut data = null_mut();
-        MxlError::from_status(unsafe {
-            self.instance.api.flow_writer_open_grain(self.writer, index, &mut *self.open, &mut data)
-        })?;
+        let Writer { instance, raw, .. } = &self.writer;
+        MxlError::from_status(unsafe { instance.api.flow_writer_open_grain(*raw, index, &mut *self.open, &mut data) })?;
         Ok(Grain { index, slot: (index % self.grain_count as u64) as usize, data, size: self.open.grainSize as usize })
     }
 
@@ -125,14 +85,9 @@ impl FlowSink {
             Validity::Valid => self.open.flags &= !mxl_sys::MXL_GRAIN_FLAG_INVALID,
             Validity::Invalid => self.open.flags |= mxl_sys::MXL_GRAIN_FLAG_INVALID,
         }
-        MxlError::from_status(unsafe { self.instance.api.flow_writer_commit_grain(self.writer, &*self.open) })?;
+        let Writer { instance, raw, .. } = &self.writer;
+        MxlError::from_status(unsafe { instance.api.flow_writer_commit_grain(*raw, &*self.open) })?;
         self.head = Some(self.open.index);
         Ok(())
-    }
-}
-
-impl Drop for FlowSink {
-    fn drop(&mut self) {
-        unsafe { self.instance.api.release_flow_writer(self.instance.raw, self.writer) };
     }
 }

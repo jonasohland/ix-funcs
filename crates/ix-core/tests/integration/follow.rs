@@ -5,7 +5,7 @@ use ix_core::{
     mxl::Instance,
     processor::{Info, Processor},
     sink::FlowSink,
-    source::FlowSource,
+    source::{FlowSource, Source},
 };
 use ix_testing::{Domain, definition, follow, read, wait_for, write};
 use serde_json::json;

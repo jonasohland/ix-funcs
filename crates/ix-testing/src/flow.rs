@@ -1,6 +1,10 @@
 use std::time::{Duration, Instant};
 
-use ix_core::{Availability, Validity, sink::FlowSink, source::FlowSource};
+use ix_core::{
+    Availability, Validity,
+    sink::FlowSink,
+    source::{FlowSource, Source},
+};
 use ix_proto::v1::{Pixel, Rational, VideoFormat};
 use serde_json::{Value, json};
 
@@ -37,13 +41,13 @@ pub fn write(sink: &mut FlowSink, index: u64, value: u8) {
     sink.commit(Validity::Valid).expect("the grain can be committed");
 }
 
-/// Waits until the grain is ready or can no longer be read.
-pub fn wait_for(source: &mut FlowSource, index: u64) -> Availability {
+/// Waits until the grain or block is ready or can no longer be read.
+pub fn wait_for(source: &mut impl Source, index: u64) -> Availability {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match source.check(index).expect("the flow can be read") {
             Availability::Pending if Instant::now() < deadline => std::thread::sleep(Duration::from_micros(200)),
-            Availability::Pending => panic!("the grain {index} was not written"),
+            Availability::Pending => panic!("the index {index} was not written"),
             availability => return availability,
         }
     }

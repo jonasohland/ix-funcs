@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use ix_core::{
     Loop, MediaFunction, Need, Result, Setup,
-    gpu::Native,
+    native::Native,
     video::{Accepts, Location, check_format, same_rate},
 };
 use ix_processor::ffi;

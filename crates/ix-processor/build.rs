@@ -30,7 +30,6 @@ fn generate(native: &Path) {
 /// Missing libraries are only an error when a program is built, so that `cargo check` works without them.
 fn link(root: &Path) {
     println!("cargo:rerun-if-env-changed=IX_NATIVE_DIR");
-    println!("cargo:rerun-if-env-changed=IX_CUDA_LIB_DIR");
     let profile = env::var("PROFILE").unwrap();
     let libraries = match env::var("IX_NATIVE_DIR") {
         Ok(directory) => PathBuf::from(directory).join("lib"),
@@ -39,7 +38,9 @@ fn link(root: &Path) {
     // The build scripts of the functions get this as DEP_IX_NATIVE_LIB.
     println!("cargo:lib={}", libraries.display());
     println!("cargo:rustc-link-search=native={}", libraries.display());
-    for name in ["ix_capi", "ix_gpu", "ix_log"] {
+    let gpu = env::var_os("CARGO_FEATURE_GPU").is_some();
+    let names: &[_] = if gpu { &["ix_capi_gpu", "ix_gpu", "ix_capi", "ix_log"] } else { &["ix_capi", "ix_log"] };
+    for name in names {
         println!("cargo:rerun-if-changed={}", libraries.join(format!("lib{name}.a")).display());
         println!("cargo:rustc-link-lib=static={name}");
     }
@@ -49,10 +50,17 @@ fn link(root: &Path) {
             libraries.display()
         );
     }
+    if gpu {
+        link_cuda();
+    }
+    println!("cargo:rustc-link-lib=stdc++");
+}
+
+fn link_cuda() {
+    println!("cargo:rerun-if-env-changed=IX_CUDA_LIB_DIR");
     match env::var("IX_CUDA_LIB_DIR") {
         Ok(cuda) => println!("cargo:rustc-link-search=native={cuda}"),
         Err(_) => println!("cargo:warning=IX_CUDA_LIB_DIR is not set. The Nix shell sets it."),
     }
     println!("cargo:rustc-link-lib=static=cudart_static");
-    println!("cargo:rustc-link-lib=stdc++");
 }

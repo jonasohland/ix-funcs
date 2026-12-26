@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 links = "ix_native"
 
+[features]
+# The GPU helper, which needs the CUDA libraries.
+gpu = []
+
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true

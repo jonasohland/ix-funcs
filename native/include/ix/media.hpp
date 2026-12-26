@@ -36,15 +36,32 @@ struct Slot {
   ix_location location;
 };
 
+// The samples of one tick. The memory of each channel starts at a multiple of
+// AUDIO_ALIGNMENT bytes, and the number of samples is a multiple of
+// AUDIO_GRANULARITY.
+template <typename Sample> struct AudioBlock {
+  std::span<Sample *const> channels;
+  std::uint32_t sampleCount;
+
+  std::span<Sample> channel(std::size_t index) const {
+    assert(index < channels.size());
+    return {channels[index], sampleCount};
+  }
+};
+
+inline constexpr std::size_t AUDIO_ALIGNMENT = 64;
+inline constexpr std::uint32_t AUDIO_GRANULARITY = 48;
+
 struct Input {
   Slot slot;
-  ix_input_state state;
-  std::int64_t ageNs;
+  ix_input_state state = IX_INPUT_LIVE;
+  std::int64_t ageNs = 0;
   // frames[-before] to frames[after] are valid.
-  ix_video_frame const *frames;
-  std::uint32_t before;
-  std::uint32_t after;
-  float phase;
+  ix_video_frame const *frames = nullptr;
+  std::uint32_t before = 0;
+  std::uint32_t after = 0;
+  float phase = 0;
+  AudioBlock<float const> samples = {};
 
   template <typename Location>
   Frame<Location> video(std::int32_t offset = 0) const {
@@ -52,16 +69,27 @@ struct Input {
     auto const &frame = frames[offset];
     return {frame.layout, {frame.planes[0], frame.planes[1]}};
   }
+
+  AudioBlock<float const> const &audio() const {
+    assert(slot.media == IX_MEDIA_AUDIO);
+    return samples;
+  }
 };
 
 struct Output {
   Slot slot;
-  VideoLayout layout;
-  void *planes[2];
+  VideoLayout layout = {};
+  void *planes[2] = {};
+  AudioBlock<float> samples = {};
 
   template <typename Location> MutableFrame<Location> video() const {
     assert(slot.media == IX_MEDIA_VIDEO && slot.location == Location::location);
     return {layout, {planes[0], planes[1]}};
+  }
+
+  AudioBlock<float> const &audio() const {
+    assert(slot.media == IX_MEDIA_AUDIO);
+    return samples;
   }
 };
 

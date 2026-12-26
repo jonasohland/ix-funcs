@@ -49,6 +49,7 @@ impl Processor<ix_video_text_params, Content> for DrawText {
         let ([input], [output]) = (info.inputs, info.outputs) else {
             unreachable!("the loop has one input and one output")
         };
+        let (input, output) = (input.video(), output.video());
         copy(input, output);
         if !info.params.visible {
             return Ok(());

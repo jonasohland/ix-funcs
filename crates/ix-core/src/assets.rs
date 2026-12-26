@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 
 use ix_proto::InvalidField;
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "native")]
 pub(crate) use self::native::RawAsset;
 pub use self::{
     buffer::AssetBuffer,

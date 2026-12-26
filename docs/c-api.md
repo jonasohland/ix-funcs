@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, audio, data and assets on the GPU. `functions/video-invert` and `functions/video-lut` use them, and `video-lut` has assets. No function with a C++ processor uses tables yet, so they are only tested without a GPU. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, data and assets on the GPU. `functions/video-invert`, `functions/video-lut` and `functions/audio-matrix` use them. `video-lut` has assets, and `audio-matrix` has audio and tables and runs on the CPU. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -418,6 +418,7 @@ Each processor exports one symbol, for example `ix_processor_type const* ix_vide
 
 - `create` allocates all memory that the processor needs, including its GPU memory. It can take a long time and is called before the loops start.
 - `process` does the work of one tick. A CPU step is finished when it returns. A GPU step adds its work to the stream and returns.
+- A processor without a slot on the GPU gets no stream, and its method `process` in C++ has no argument for it. It is created with `Native::on_host`. The GPU helper is in the separate library `ix_capi_gpu`, so such a function does not link to CUDA.
 - `read_status` is called after the work of the tick has finished. It is null if the processor has no status.
 - `destroy` is called after all GPU work has finished.
 

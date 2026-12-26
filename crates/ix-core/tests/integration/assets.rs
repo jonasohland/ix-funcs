@@ -3,6 +3,7 @@ use std::time::Duration;
 use ix_core::{
     Asset, AssetSpec, Availability, Event, Need, Raw, Result, Running,
     processor::{Info, Processor},
+    source::Source,
     video::Location,
 };
 use ix_testing::{

@@ -290,7 +290,7 @@ native/
   capi/               C functions between Rust and C++
   log/                log macros for C++
   gpu/                CUDA helper
-  av/                 audio and video code shared by the processors in C++
+  av/                 audio and video code shared by the processors in C++. The audio code does not need CUDA
 functions/
   video-mixer/
     proto/            config and parameters, and a separate file for internal values
@@ -319,11 +319,11 @@ Cargo does not start CMake. In the Nix shell, the C++ code is built first, and a
 | `cmake --workflow --preset debug` | `cargo build` | `build/debug` |
 | `cmake --workflow --preset release` | `cargo build --release` | `build/release` |
 
-The workflow presets of CMake also run the C++ tests, which need no GPU. The `build.rs` of `ix-processor` selects the directory from the Cargo profile and passes it on to the functions. If the libraries are missing, `cargo build` fails, but `cargo check` and `cargo clippy` only print a warning. Crates that do not use the `gpu` feature can be built and tested alone with `-p`. If a library is older than the C++ code, Cargo does not notice it.
+The workflow presets of CMake also run the C++ tests, which need no GPU. The `build.rs` of `ix-processor` selects the directory from the Cargo profile and passes it on to the functions. If the libraries are missing, `cargo build` fails, but `cargo check` and `cargo clippy` only print a warning. Crates that do not use the `native` or `gpu` feature can be built and tested alone with `-p`. If a library is older than the C++ code, Cargo does not notice it.
 
 `IX_NATIVE_DIR` replaces the directory. The Nix build uses it, because it builds the C++ code as a separate package. The shell has the `ix-codegen` command from the Nix package, so the shell must be started again after a change to the generator.
 
-- `ix-core` has a `gpu` feature. The image of a function that does not use it has no CUDA libraries.
+- `ix-core` has the feature `native` for processors in C++, and `gpu` for inputs, outputs and C++ processors on the GPU. The image of a function without `gpu` has no CUDA libraries. The C++ build always needs the CUDA compiler.
 - Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.
 - The Rust crates of MXL are a Cargo dependency with the same commit as the flake input. They use `mxl-sdk` through `MXL_PREBUILT_DIR`. This was tested with a small program. MXL is loaded at run time, so the path of the library is set in the binary when it is built.
 - Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut` are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.

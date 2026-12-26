@@ -1,4 +1,4 @@
-//! A loop that runs for each grain of one input.
+//! A loop that runs for each grain or audio block of one input.
 
 use std::{
     marker::PhantomData,
@@ -13,15 +13,14 @@ use crate::{
     Assets, Availability, Result, Tables, Tick, Validity,
     exchange::Object,
     gpu::Stream,
-    input::VideoInput,
+    input::Input,
     mxl::Instance,
-    output::VideoOutput,
-    processor::{Info, Processor},
+    output::Output,
+    processor::{Info, Media, Processor},
     running::{Event, Events},
     schedule::{Schedule, ScheduleLink},
-    source::FlowSource,
+    source::Source,
     stats::Stats,
-    video::Frame,
     wait::{ThreadCounter, WaitFor},
 };
 
@@ -45,13 +44,16 @@ pub(crate) trait Run<Params>: Send {
 struct Current {
     index: u64,
     started: Instant,
-    input_time: u64,
+    input_time: Option<u64>,
 }
 
 pub(crate) struct Resources<Params> {
     pub stream: Option<Stream>,
-    pub input: VideoInput,
-    pub outputs: Vec<VideoOutput>,
+    pub input: Input,
+    pub input_media: Media,
+    pub outputs: Vec<Output>,
+    /// One for each output.
+    pub output_media: Vec<Media>,
     pub schedule: Arc<ScheduleLink<Params>>,
     pub tables: Tables,
     pub assets: Assets,
@@ -63,10 +65,12 @@ pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
     stream: Option<Stream>,
     prepare: Prepare,
     process: Process,
-    input: VideoInput,
-    outputs: Vec<VideoOutput>,
+    input: Input,
+    /// The memory of the input in the current tick.
+    input_media: Media,
+    outputs: Vec<Output>,
     /// The memory of the outputs in the current tick.
-    frames: Vec<Frame>,
+    output_media: Vec<Media>,
     /// Is empty until the first tick.
     params: Option<Box<Object<Schedule<Params>>>>,
     schedule: Arc<ScheduleLink<Params>>,
@@ -87,14 +91,15 @@ where
     Process: Processor<Params, Values>,
 {
     pub fn new(prepare: Prepare, process: Process, resources: Resources<Params>) -> Self {
-        let Resources { stream, input, outputs, schedule, tables, assets, mxl } = resources;
+        let Resources { stream, input, input_media, outputs, output_media, schedule, tables, assets, mxl } = resources;
         Self {
             stream,
             prepare,
             process,
             input,
-            frames: Vec::with_capacity(outputs.len()),
+            input_media,
             outputs,
+            output_media,
             params: None,
             schedule,
             tables,
@@ -130,7 +135,7 @@ where
             let Some(connection) = self.input.connection() else {
                 return Ok(Progress::Wait(WaitFor::default()));
             };
-            let source = &mut connection.source;
+            let source = connection.source();
             let notification = source.notification();
             let index = match self.next {
                 Some(index) => index,
@@ -174,16 +179,15 @@ where
             self.stats.dropped += 1;
             return Ok(());
         }
-        let source = &self.input.connection().expect("the input is connected").source;
+        let source = self.input.connection().expect("the input is connected").source();
         let (tick, input_time) = (source.tick(index), source.last_write_time()?);
         let started = Instant::now();
-        let Some(input) = self.input.frame(index, self.stream.as_mut())? else {
+        if !self.input.read(index, self.stream.as_mut(), &mut self.input_media)? {
             return self.lose(index);
-        };
+        }
         self.next = Some(index + 1);
-        self.frames.clear();
-        for output in &mut self.outputs {
-            self.frames.push(output.open(index)?);
+        for (output, media) in self.outputs.iter_mut().zip(&mut self.output_media) {
+            output.open(index, media)?;
         }
 
         self.update_schedule(tick);
@@ -196,8 +200,8 @@ where
             values: &values,
             tables: &self.tables,
             assets: &self.assets,
-            inputs: &[input],
-            outputs: &self.frames,
+            inputs: std::slice::from_ref(&self.input_media),
+            outputs: &mut self.output_media,
             stream: self.stream.as_mut(),
         })?;
         for output in &mut self.outputs {
@@ -221,24 +225,25 @@ where
 
     fn finish(&mut self) -> Result<()> {
         let Some(current) = self.current.take() else { return Ok(()) };
-        let source = &mut self.input.connection().expect("the input is connected during a tick").source;
-        let intact = source.check(current.index)? == Availability::Ready;
-        for output in &mut self.outputs {
-            output.commit(if intact { Validity::Valid } else { Validity::Invalid })?;
+        let intact = self.input.is_intact(current.index)?;
+        let validity = if intact { Validity::Valid } else { Validity::Invalid };
+        for (output, media) in self.outputs.iter_mut().zip(&self.output_media) {
+            output.commit(current.index, media, validity)?;
         }
         let processing = current.started.elapsed().as_secs_f32() * 1e6;
-        let latency = self.mxl.time().saturating_sub(current.input_time) as f32 / 1e3;
+        let latency = current.input_time.map(|time| self.mxl.time().saturating_sub(time) as f32 / 1e3);
         self.stats.add(processing, latency);
         self.stats.overwritten += u64::from(!intact);
         Ok(())
     }
 
-    /// Writes invalid grains, so that readers of the outputs do not wait for them.
+    /// Writes invalid grains or silence, so that readers of the outputs do not wait for them.
     fn lose(&mut self, index: u64) -> Result<()> {
-        // MXL marks the grains that are skipped here as invalid when the next one is written.
-        let source = &self.input.connection().expect("the input is connected").source;
+        // MXL marks the grains that are skipped here as invalid when the next one is written, and replaces
+        // samples with silence.
+        let source = self.input.connection().expect("the input is connected").source();
         let newest = source.newest()?.unwrap_or(index);
-        let oldest = (newest + 2).saturating_sub(source.grain_count() as u64);
+        let oldest = (newest + 2).saturating_sub(source.capacity());
         let last = index.max(oldest.saturating_sub(1));
         self.stats.lost += last - index + 1;
         self.next = Some(last + 1);
@@ -246,11 +251,11 @@ where
     }
 }
 
-fn first_index(source: &FlowSource, outputs: &[VideoOutput]) -> Result<u64> {
+fn first_index(source: &dyn Source, outputs: &[Output]) -> Result<u64> {
     // The flow is empty. This index is never reached, but the check finds a closed flow.
     let Some(newest) = source.newest()? else { return Ok(NEVER) };
     // After the last grain of the output, if the flow already existed.
-    let head = outputs.iter().filter_map(VideoOutput::head).max();
+    let head = outputs.iter().filter_map(Output::head).max();
     Ok(head.map_or(newest, |head| newest.max(head + 1)))
 }
 

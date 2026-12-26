@@ -25,9 +25,9 @@ public:
   using Status = ix::None;
 
   static constexpr ix::Slot inputs[]
-      = {{"input", IX_MEDIA_VIDEO, IX_LOCATION_HOST}};
+      = {{"input", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
   static constexpr ix::Slot outputs[]
-      = {{"output", IX_MEDIA_VIDEO, IX_LOCATION_HOST}};
+      = {{"output", IX_MEDIA_VIDEO, IX_LOCATION_GPU}};
 
   explicit Plain(Config const &) {}
 
@@ -46,7 +46,7 @@ public:
   Instance() {
     info.inputs = &_input;
     info.outputs = &_output;
-    info.stream = reinterpret_cast<ix_stream *>(_stream);
+    info.stream = reinterpret_cast<ix_stream *>(&_stream);
     check(type.create(nullptr, 0, &_processor, &error) == IX_OK, "create");
   }
 
@@ -61,9 +61,10 @@ private:
   ix_input _input = {};
   ix_output _output = {};
   // The processors do not use the stream.
-  alignas(ix::Stream) std::byte _stream[sizeof(ix::Stream)] = {};
+  std::byte _stream = {};
   ix_processor *_processor = nullptr;
 };
 
 void testTables();
 void testAssets();
+void testAudio();

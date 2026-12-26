@@ -10,6 +10,7 @@ use ix_control::v1::{
     input_status::State,
     result::Outcome,
 };
+use ix_core::source::Source;
 use ix_testing::{Domain, proto, read, write};
 use mock_control_plane::{ControlPlane, Fetch, Session};
 use tokio::time::timeout;

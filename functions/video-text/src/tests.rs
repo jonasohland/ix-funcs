@@ -7,7 +7,10 @@ use ix_control::v1::{
     ScheduledParams, TableStatus, TableUpdate, asset_status, function_message::Message, input_status, result::Outcome,
     table_status,
 };
-use ix_core::{Availability, source::FlowSource};
+use ix_core::{
+    Availability,
+    source::{FlowSource, Source as _},
+};
 use ix_management::{Settings, serve};
 use ix_proto::v1::Color;
 use ix_testing::{

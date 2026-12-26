@@ -19,5 +19,6 @@ include(cmake/IxProto.cmake)
 
 enable_testing()
 add_subdirectory(native)
+add_subdirectory(functions/audio-matrix/processor)
 add_subdirectory(functions/video-invert/processor)
 add_subdirectory(functions/video-lut/processor)

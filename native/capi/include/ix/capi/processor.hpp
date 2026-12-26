@@ -56,12 +56,14 @@ template <Processor T> class ProcessorType {
 
   static constexpr auto HAS_STATUS = !std::same_as<typename T::Status, None>;
 
-  // Audio and data slots are not implemented yet.
-  static constexpr bool isVideo(Slot const &slot) {
-    return slot.media == IX_MEDIA_VIDEO;
+  // Data slots are not implemented yet.
+  static constexpr bool isSupported(Slot const &slot) {
+    return slot.media == IX_MEDIA_VIDEO
+           || (slot.media == IX_MEDIA_AUDIO
+               && slot.location == IX_LOCATION_HOST);
   }
-  static_assert(std::ranges::all_of(T::inputs, isVideo)
-                && std::ranges::all_of(T::outputs, isVideo));
+  static_assert(std::ranges::all_of(T::inputs, isSupported)
+                && std::ranges::all_of(T::outputs, isSupported));
 
   static Instance &unwrapInstance(ix_processor *processor) {
     return *reinterpret_cast<Instance *>(processor);
@@ -83,10 +85,24 @@ template <Processor T> class ProcessorType {
     }
   }
 
+  static auto streamArgument(ix_process_info const &info) {
+    if constexpr (USES_GPU<T>) {
+      return std::tuple<Stream &>{unwrap(info.stream)};
+    } else {
+      return std::tuple{};
+    }
+  }
+
+  static void selectGpu([[maybe_unused]] std::int32_t gpu) {
+    if constexpr (USES_GPU<T>) {
+      useGpu(gpu);
+    }
+  }
+
   static ix_status create(void const *config, std::int32_t gpu,
                           ix_processor **processor, ix_error *error) {
     return guarded(error, IX_ERR_INTERNAL, [&] {
-      useGpu(gpu);
+      selectGpu(gpu);
       *processor = reinterpret_cast<ix_processor *>(
           new Instance{gpu, T{unwrapData<typename T::Config>(config)}});
     });
@@ -102,15 +118,15 @@ template <Processor T> class ProcessorType {
           = std::tuple_cat(tablesArgument(*info), assetsArgument(*info));
       auto const inputs = fromC(T::inputs, info->inputs);
       auto const outputs = fromC(T::outputs, info->outputs);
-      auto &stream = unwrap(info->stream);
+      auto const media = std::tuple{Inputs{inputs}, Outputs{outputs}};
 
-      useGpu(instance.gpu);
+      selectGpu(instance.gpu);
       std::apply(
-          [&](auto const &...optional) {
-            instance.processor.process(info->tick, params, values, optional...,
-                                       inputs, outputs, stream);
+          [&](auto &&...arguments) {
+            instance.processor.process(info->tick, params, values,
+                                       arguments...);
           },
-          optionalArguments);
+          std::tuple_cat(optionalArguments, media, streamArgument(*info)));
     });
   }
 

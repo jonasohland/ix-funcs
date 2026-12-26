@@ -61,6 +61,11 @@
             sources = [ ./crates/ix-codegen ];
           };
           ix-native = pkgs.callPackage ./nix/native.nix { inherit (self.packages.${system}) ix-codegen; };
+          audio-matrix = rustPackage {
+            name = "audio-matrix";
+            inherit (self.packages.${system}) ix-native;
+          };
+          audio-matrix-image = image pkgs self.packages.${system}.audio-matrix;
           video-invert = rustPackage {
             name = "video-invert";
             inherit (self.packages.${system}) ix-native;

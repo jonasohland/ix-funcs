@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert`, `functions/video-lut` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut` and `functions/video-text` use it.
 
-These parts do not exist yet: asset slots on the GPU, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
 ## Model
 
@@ -356,7 +356,13 @@ Measured in unprivileged pods, median for one 1080p grain:
 
 The unit is the range of samples between two ticks. At 48 kHz and 60000/1001 ticks per second, the number of samples alternates between 800 and 801, so the processor gets the count with each call. `before` and `after` are numbers of samples.
 
-Audio is always copied into contiguous memory, one block per channel. The amount of data is small, and a range in an MXL ring buffer can consist of two parts. Missing audio is replaced with silence and is not repeated. The input fades in after a gap. It cannot fade out before one, because the samples before the gap have already been processed.
+Audio is always copied into contiguous memory, one block per channel. The amount of data is small, and a range in an MXL ring buffer can consist of two parts. Missing audio is replaced with silence and is not repeated. The input fades in for 5 ms after a gap and after a new connection. It cannot fade out before a gap, because the samples before it have already been processed.
+
+All flows have 48 kHz and 32-bit float samples. An input accepts only flows with its number of channels.
+
+The memory of each channel starts at a multiple of 64 bytes, and the number of samples is a multiple of 48. A processor can therefore use SIMD instructions without code for the remaining samples.
+
+The input copies a block and then checks that the writer did not overwrite it during the copy. The processor therefore has correct samples, even if the writer overwrites them during the tick.
 
 ### Ancillary data
 
@@ -423,6 +429,16 @@ If a flow already exists when the instance starts, its previous writer has crash
 
 Both were tested with MXL 1.1.0.
 
+### Audio flow sink
+
+An audio flow has no flag for invalid samples. For a lost block, the output has silence, so readers cannot distinguish a gap from silence.
+
+If a running writer skips samples, MXL replaces them with silence. A new writer does not know the head of the old one, so after a crash the samples between them are not replaced. The sink therefore writes silence after the old head before it writes its first block, up to one half of the ring buffer. It does not write a block that begins before the head. With another writer that does not do this, a reader gets up to 200 ms of old audio after a crash, and the source cannot detect it.
+
+MXL wakes the readers of an audio flow only once per 10 ms by default. The sink sets `maxCommitBatchSizeHint` and `maxSyncBatchSizeHint` to its block size, so that readers wake for each block. For a flow of another writer with a larger value, a loop with small blocks runs later.
+
+MXL does not set the time of the last commit for audio, so the statistics of a loop with audio have no latency.
+
 ### Queue sink
 
 Recorders, encoders and senders have their own thread. Each has a fixed pool of buffers that is allocated when the instance is created. `open` takes a buffer from the pool, `commit` puts it into a queue, and the sink thread returns it to the pool. If the pool is empty, new grains are lost and the loop continues. The memory of the pool is where the consumer needs it, for example on the GPU for a hardware encoder.
@@ -451,7 +467,7 @@ An ST 2110 sender is a queue sink. Its thread sends each grain at the time of th
 
 A function declares each loop with one of these calls:
 
-- `setup.follow(input, ...)`: the loop runs for each grain of one input and waits for it without a deadline. The output keeps its index. A lost grain is not replaced. The loop writes an output grain that is marked as invalid, so that functions downstream do not wait for it. If the producer stops, the loop produces nothing.
+- `setup.follow(input, ...)`: the loop runs for each grain of one input and waits for it without a deadline. The output keeps its index. A lost grain is not replaced. The loop writes an output grain that is marked as invalid, or a block of silence, so that functions downstream do not wait for it. If the producer stops, the loop produces nothing.
 - `setup.timeline(rate, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing.
 
 The lower limit in `timeline` matters for functions whose inputs are always ready, such as a clip player or a multiviewer. Without it they would run faster than real time.
@@ -529,8 +545,8 @@ A container runs one instance for now. A scheduler can only share threads within
 Audio has no grains, so a loop that only processes audio works in blocks of a fixed number of samples. The block size is an argument of the loop:
 
 ```rust
-setup.follow(audio, Block(config.block_size), Loop { ... });
-setup.timeline(Block(config.block_size), Loop { ... });
+setup.follow_blocks(audio, config.block_size, Loop { ... });
+setup.timeline_blocks(config.block_size, Loop { ... });
 ```
 
 Block `k` contains the samples from `k * size` to `k * size + size - 1`, counted from the TAI epoch. `Tick::index` is the number of the block, and the rate of the loop is the sample rate divided by the block size. All functions with the same block size therefore have the same block boundaries, also after a restart.

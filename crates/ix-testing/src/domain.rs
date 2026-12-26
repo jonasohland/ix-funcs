@@ -7,7 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ix_core::{mxl::Instance, sink::FlowSink, source::FlowSource};
+use ix_core::{
+    Result,
+    audio::{self, AudioSink, AudioSource},
+    mxl::Instance,
+    sink::FlowSink,
+    source::FlowSource,
+};
 
 use crate::flow::definition;
 
@@ -42,13 +48,28 @@ impl Domain {
 
     /// Waits until the flow exists.
     pub fn open_flow(&self, id: &str) -> FlowSource {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match FlowSource::open(self.mxl.clone(), id) {
-                Ok(source) => return source,
-                Err(error) if Instant::now() > deadline => panic!("cannot open the flow {id}: {error}"),
-                Err(_) => std::thread::sleep(Duration::from_millis(1)),
-            }
+        retry(|| FlowSource::open(self.mxl.clone(), id))
+    }
+
+    /// Creates a flow with samples. Dropping the sink removes the flow.
+    pub fn create_audio_flow(&self, id: &str, channel_count: u32, block_size: u32) -> AudioSink {
+        let definition = audio::to_definition(channel_count, id, "test", "Audio");
+        AudioSink::create(self.mxl.clone(), &definition, block_size).expect("the flow can be created")
+    }
+
+    /// Waits until the flow exists.
+    pub fn open_audio_flow(&self, id: &str, block_size: u32) -> AudioSource {
+        retry(|| AudioSource::open(self.mxl.clone(), id, block_size))
+    }
+}
+
+fn retry<T>(open: impl Fn() -> Result<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match open() {
+            Ok(source) => return source,
+            Err(error) if Instant::now() > deadline => panic!("cannot open the flow: {error}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
         }
     }
 }

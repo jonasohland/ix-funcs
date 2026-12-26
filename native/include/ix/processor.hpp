@@ -1,10 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <concepts>
 
 #include <ix/assets.hpp>
-#include <ix/gpu.hpp>
 #include <ix/media.hpp>
+#include <ix/stream.hpp>
 #include <ix/tables.hpp>
 
 namespace ix {
@@ -17,13 +18,31 @@ concept HasTables = requires { T::tables; };
 template <typename T>
 concept HasAssets = requires { T::assets; };
 
+// Whether an input, output or asset is on the GPU.
+template <typename T>
+inline constexpr bool USES_GPU = [] {
+  auto const isGpu
+      = [](auto const &slot) { return slot.location == IX_LOCATION_GPU; };
+  auto result = std::ranges::any_of(T::inputs, isGpu)
+                || std::ranges::any_of(T::outputs, isGpu);
+  if constexpr (HasAssets<T>) {
+    result = result || std::ranges::any_of(T::assets, isGpu);
+  }
+  return result;
+}();
+
 // Whether process has the additional arguments after the values.
 template <typename T, typename... Optional>
 concept HasProcess
     = requires(T processor, Tick const &tick, typename T::Params const &params,
                typename T::Values const &values, Optional const &...optional,
                Inputs in, Outputs out, Stream &stream) {
-        processor.process(tick, params, values, optional..., in, out, stream);
+        requires(USES_GPU<T> && requires {
+                  processor.process(tick, params, values, optional..., in, out,
+                                    stream);
+                }) || (!USES_GPU<T> && requires {
+                  processor.process(tick, params, values, optional..., in, out);
+                });
       };
 
 // The processing of one loop. The class also has the members
@@ -34,7 +53,9 @@ concept HasProcess
 //   void readStatus(Status&);  // only if Status is not None
 //
 // With tables, process has the argument Tables after the values, and with
-// assets then Assets. An exception in process ends the media function.
+// assets then Assets. A processor that only uses the host has no argument
+// Stream, and the function does not need CUDA. An exception in process ends the
+// media function.
 template <typename T>
 concept Processor
     = std::constructible_from<T, typename T::Config const &>

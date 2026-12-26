@@ -24,7 +24,7 @@ impl<Info> Raw<Info> {
 }
 
 /// An asset for the C API.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) struct RawAsset {
     pub info: *const c_void,
     pub data: *const c_void,
@@ -40,7 +40,7 @@ pub(super) struct NativeView {
     location: Location,
     info_size: usize,
     object_size: usize,
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub view: fn(&Value, u64) -> RawAsset,
 }
 

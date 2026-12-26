@@ -11,7 +11,7 @@ mod tests;
 
 use std::{marker::PhantomData, sync::Arc};
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "native")]
 pub(crate) use self::reader::RawTable;
 pub use self::reader::Tables;
 pub(crate) use self::{definition::TableDefinition, master::Master, sender::TableSender};

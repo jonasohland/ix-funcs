@@ -82,7 +82,7 @@ impl Tables {
         (!changed.all).then_some(&changed.indexes)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "native")]
     pub(crate) fn raw(&self) -> impl Iterator<Item = RawTable<'_>> {
         self.definitions.iter().zip(&self.current.contents.tables).zip(&self.changed).map(
             |(((_, definition), table), changed)| RawTable {
@@ -163,7 +163,7 @@ impl Tables {
 }
 
 /// A table for the C API.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "native")]
 pub(crate) struct RawTable<'a> {
     pub rows: *const std::ffi::c_void,
     pub row_count: u32,

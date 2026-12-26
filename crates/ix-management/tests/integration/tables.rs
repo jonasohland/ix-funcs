@@ -9,6 +9,7 @@ use ix_control::v1::{
         State::{Applied, Rejected},
     },
 };
+use ix_core::source::Source;
 use ix_testing::{Domain, proto, read, write};
 use mock_control_plane::{ControlPlane, Session, Watch};
 use prost::Message as _;

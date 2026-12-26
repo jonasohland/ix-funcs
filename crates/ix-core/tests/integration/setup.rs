@@ -1,6 +1,6 @@
 use ix_core::{
     Asset, AssetId, Error, Loop, Need, Result, Schedule, Setup, Tables, Tick,
-    processor::{Info, Processor, Slot, Slots},
+    processor::{Info, MediaKind, Processor, Slot, Slots},
     setup::{InputId, OutputId},
     video::{Accepts, Location},
 };
@@ -70,7 +70,7 @@ fn rejects_a_processor_with_other_slots() {
     struct Declared;
     impl Processor<u8, ()> for Declared {
         fn slots(&self) -> Option<Slots> {
-            let slot = |name: &str| vec![Slot { name: name.into(), location: Location::Host }];
+            let slot = |name: &str| vec![Slot { name: name.into(), media: MediaKind::Video, location: Location::Host }];
             Some(Slots { inputs: slot("fill"), outputs: slot("output"), tables: vec![], assets: vec![] })
         }
 

@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package ix.audio_matrix.v1;
+
+import "ix/options.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  // The number of channels in the input and output flow.
+  optional uint32 inputs = 1 [(ix.min) = 1, (ix.max) = 64];
+  optional uint32 outputs = 2 [(ix.min) = 1, (ix.max) = 64];
+  // The number of samples in a block. It is a multiple of 48, which is 1 ms.
+  optional uint32 block_size = 3 [(ix.default) = "480", (ix.min) = 48, (ix.max) = 2400];
+}
+
+message Params {
+  option (ix.native) = true;
+
+  // Mutes all outputs.
+  optional bool mute = 1 [(ix.default) = "false"];
+  // The duration of a change of `mute`.
+  optional uint32 mute_ramp_ms = 2 [(ix.default) = "5", (ix.max) = 60000];
+}
+
+// A row of the table `crosspoints`. The index is output * Config.inputs + input. A gain is a factor,
+// and a negative one inverts the polarity.
+message Crosspoint {
+  option (ix.native) = true;
+
+  optional float gain = 1 [(ix.default) = "0", (ix.min) = -16, (ix.max) = 16];
+  // The duration of the change to this gain.
+  optional uint32 ramp_ms = 2 [(ix.default) = "5", (ix.max) = 60000];
+}
+
+// A row of the table `outputs`. The index is the output channel.
+message Output {
+  option (ix.native) = true;
+
+  optional float gain = 1 [(ix.default) = "1", (ix.min) = -16, (ix.max) = 16];
+  optional bool mute = 2 [(ix.default) = "false"];
+  // The duration of a change of `gain` or `mute`.
+  optional uint32 ramp_ms = 3 [(ix.default) = "5", (ix.max) = 60000];
+}

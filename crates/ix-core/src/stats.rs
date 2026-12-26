@@ -13,7 +13,7 @@ pub struct Stats {
     pub dropped: u64,
     /// Microseconds from the start of the processing to the commit, for the last grains.
     processing: Vec<f32>,
-    /// Microseconds from the commit of the input to the commit of the output.
+    /// Microseconds from the commit of the input to the commit of the output. Is empty for audio.
     latency: Vec<f32>,
 }
 
@@ -26,36 +26,49 @@ impl Stats {
         }
     }
 
-    pub(crate) fn add(&mut self, processing: f32, latency: f32) {
+    pub(crate) fn add(&mut self, processing: f32, latency: Option<f32>) {
         let position = self.grains as usize % TIMING_COUNT;
-        if self.processing.len() < TIMING_COUNT {
-            self.processing.push(processing);
-            self.latency.push(latency);
-        } else {
-            self.processing[position] = processing;
-            self.latency[position] = latency;
+        store(&mut self.processing, position, processing);
+        if let Some(latency) = latency {
+            store(&mut self.latency, position, latency);
         }
         self.grains += 1;
     }
 
-    /// Median and maximum of the processing time and the latency, in microseconds.
-    pub fn timings(&self) -> Option<[(f32, f32); 2]> {
-        let summary = |values: &[f32]| {
-            let mut sorted = values.to_vec();
-            sorted.sort_by(f32::total_cmp);
-            Some((*sorted.get(sorted.len() / 2)?, *sorted.last()?))
-        };
-        Some([summary(&self.processing)?, summary(&self.latency)?])
+    /// Median and maximum of the processing time in microseconds.
+    pub fn processing(&self) -> Option<(f32, f32)> {
+        summary(&self.processing)
     }
+
+    /// Median and maximum of the latency in microseconds.
+    pub fn latency(&self) -> Option<(f32, f32)> {
+        summary(&self.latency)
+    }
+}
+
+fn store(values: &mut Vec<f32>, position: usize, value: f32) {
+    if values.len() < TIMING_COUNT {
+        values.push(value);
+    } else {
+        values[position] = value;
+    }
+}
+
+fn summary(values: &[f32]) -> Option<(f32, f32)> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    Some((*sorted.get(sorted.len() / 2)?, *sorted.last()?))
 }
 
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let Self { grains, lost, overwritten, dropped, .. } = self;
         write!(f, "{grains} grains, {lost} lost, {overwritten} overwritten, {dropped} dropped")?;
-        if let Some([processing, latency]) = self.timings() {
-            write!(f, ", processing: median {:.0} us, max {:.0} us", processing.0, processing.1)?;
-            write!(f, ", input commit to output commit: median {:.0} us, max {:.0} us", latency.0, latency.1)?;
+        if let Some((median, max)) = self.processing() {
+            write!(f, ", processing: median {median:.0} us, max {max:.0} us")?;
+        }
+        if let Some((median, max)) = self.latency() {
+            write!(f, ", input commit to output commit: median {median:.0} us, max {max:.0} us")?;
         }
         Ok(())
     }

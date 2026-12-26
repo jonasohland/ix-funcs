@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "native")]
 use super::native::RawAsset;
 use super::{
     Asset, AssetDefinition, AssetId, LoadedAsset, Need,
@@ -92,7 +92,7 @@ impl Assets {
         self.slot(asset).current.version
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "native")]
     pub(crate) fn raw(&self) -> impl Iterator<Item = RawAsset> {
         self.0.iter().filter_map(|slot| {
             let version = slot.current.version;

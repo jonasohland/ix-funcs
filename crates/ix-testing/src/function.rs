@@ -26,7 +26,8 @@ pub fn follow<Params: Clone + Send + 'static>(
 
 /// Calculates each byte of the output from its offset and the byte of the input.
 pub fn map_bytes<Params, Values>(info: &Info<Params, Values>, map: impl Fn(usize, u8) -> u8) {
-    let ([input], [output]) = (info.inputs, info.outputs) else { panic!("the loop has one input and one output") };
+    let ([input], [output]) = (info.inputs, &*info.outputs) else { panic!("the loop has one input and one output") };
+    let (input, output) = (input.video(), output.video());
     for offset in 0..input.layout.size() {
         unsafe { *output.planes[0].add(offset) = map(offset, *input.planes[0].add(offset)) };
     }

@@ -5,6 +5,7 @@
 
 #include <cuda_runtime.h>
 
+#include <ix/stream.hpp>
 #include <ix/types.h>
 
 namespace ix {
@@ -12,9 +13,6 @@ using Completion = ix_completion;
 
 // Throws an exception if the status is an error.
 void checkCuda(cudaError_t status, char const *what);
-
-// Sets the device of the calling thread.
-void useGpu(std::int32_t gpu);
 
 // Allocates GPU memory, or host memory that is registered with CUDA.
 void *allocate(std::int32_t gpu, ix_location location, std::size_t size);

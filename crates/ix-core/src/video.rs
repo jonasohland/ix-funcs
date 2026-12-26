@@ -81,6 +81,12 @@ impl Frame {
     pub(crate) fn new(layout: VideoLayout, location: Location, data: *mut u8) -> Self {
         Self { layout, location, planes: [data, std::ptr::null_mut()] }
     }
+
+    /// A placeholder until the first tick.
+    pub(crate) fn empty(location: Location) -> Self {
+        let layout = VideoLayout { pixel: IX_PIXEL_V210, width: 0, height: 0, strides: [0, 0] };
+        Self::new(layout, location, std::ptr::null_mut())
+    }
 }
 
 /// The formats that an input accepts. `UpTo` accepts each rate and color space. The memory of the input is allocated for the largest one.

@@ -34,9 +34,11 @@ typedef struct ix_video_input {
 } ix_video_input;
 
 typedef struct ix_audio_input {
-  float const *const *channels; /* first sample of the tick */
+  /* First sample of the tick. The address of each channel is a multiple of 64
+   * bytes. */
+  float const *const *channels;
   uint32_t channel_count;
-  uint32_t sample_count;
+  uint32_t sample_count; /* a multiple of 48 */
   uint32_t before;
   uint32_t after;
 } ix_audio_input;
@@ -63,7 +65,7 @@ typedef struct ix_video_output {
 } ix_video_output;
 
 typedef struct ix_audio_output {
-  float *const *channels;
+  float *const *channels; /* aligned as in ix_audio_input */
   uint32_t channel_count;
   uint32_t sample_count;
 } ix_audio_output;
@@ -133,6 +135,7 @@ typedef struct ix_processor_type {
   size_t values_size;
   size_t status_size;
 
+  /* The argument gpu is not used if the processor has no GPU slot. */
   ix_status (*create)(void const *config, int32_t gpu, ix_processor **processor,
                       ix_error *error);
   ix_status (*process)(ix_processor *processor, ix_process_info const *info,
@@ -141,7 +144,7 @@ typedef struct ix_processor_type {
   void (*destroy)(ix_processor *processor);
 } ix_processor_type;
 
-/* GPU helper */
+/* GPU helper, in the library ix_capi_gpu */
 
 ix_status ix_gpu_alloc(int32_t gpu, ix_location location, size_t size,
                        void **memory, ix_error *error);

@@ -1,20 +1,23 @@
-// Calls processors with tables and assets through their C functions, without a
-// GPU.
+// Calls processors with tables, assets and audio through their C functions,
+// without a GPU.
 
 #include <cstdio>
 #include <exception>
 
 #include "support.hpp"
 
+int useGpuCalls = 0;
+
 namespace ix {
 // Replaces the function in ix_gpu, which fails without a GPU.
-void useGpu(std::int32_t) {}
+void useGpu(std::int32_t) { ++useGpuCalls; }
 } // namespace ix
 
 int main() {
   try {
     testTables();
     testAssets();
+    testAudio();
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());
