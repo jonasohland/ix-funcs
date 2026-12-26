@@ -8,8 +8,7 @@ use crate::proto::native::{ix_video_text_cue, ix_video_text_cue_sheet, ix_video_
 const NANOSECONDS: i128 = 1_000_000_000;
 
 pub struct Content {
-    /// The position of the cue in the cue sheet.
-    pub cue: Option<usize>,
+    pub cue: Option<ix_video_text_cue>,
     /// `HH:MM:SS`
     clock: [u8; 8],
 }
@@ -21,7 +20,10 @@ impl Content {
         assets: &Assets,
         cues: Asset<ix_video_text_cue_sheet>,
     ) -> Self {
-        let cue = assets.get(cues).and_then(|sheet| find_cue(all(sheet), tick.time.checked_sub(params.cues.start)?));
+        let cue = assets.get(cues).and_then(|sheet| {
+            let cues = all(sheet);
+            Some(cues[find_cue(cues, tick.time.checked_sub(params.cues.start)?)?])
+        });
         Self { cue, clock: clock(tick.time, params.clock_offset_s) }
     }
 
@@ -30,7 +32,7 @@ impl Content {
     }
 }
 
-pub fn all(sheet: &ix_video_text_cue_sheet) -> &[ix_video_text_cue] {
+fn all(sheet: &ix_video_text_cue_sheet) -> &[ix_video_text_cue] {
     &sheet.cues[..sheet.cues_count as usize]
 }
 

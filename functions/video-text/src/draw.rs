@@ -1,18 +1,19 @@
 //! The processor.
 
+use std::ffi::c_char;
+
 use ix_av::{Align, ColorCoding, Fonts, TextPainter, TextStyle, copy};
 use ix_core::{
     Asset, Result, Table,
     processor::{Info, Processor},
     video::VideoFormat,
 };
-use ix_proto::text;
 
 use crate::{
-    content::{Content, all},
+    content::Content,
     proto::native::{
-        IX_VIDEO_TEXT_ALIGN_CENTER, IX_VIDEO_TEXT_ALIGN_LEFT, IX_VIDEO_TEXT_SOURCE_CLOCK, ix_video_text_cue_sheet,
-        ix_video_text_field, ix_video_text_params,
+        IX_VIDEO_TEXT_ALIGN_CENTER, IX_VIDEO_TEXT_ALIGN_LEFT, IX_VIDEO_TEXT_SOURCE_CLOCK, ix_video_text_field,
+        ix_video_text_params,
     },
 };
 
@@ -22,22 +23,15 @@ const MAX_GLYPHS: usize = 255;
 pub struct DrawText {
     fields: Table<ix_video_text_field>,
     font: Asset<Fonts>,
-    cues: Asset<ix_video_text_cue_sheet>,
     coding: ColorCoding,
     painter: TextPainter,
 }
 
 impl DrawText {
-    pub fn new(
-        format: &VideoFormat,
-        fields: Table<ix_video_text_field>,
-        font: Asset<Fonts>,
-        cues: Asset<ix_video_text_cue_sheet>,
-    ) -> Result<Self> {
+    pub fn new(format: &VideoFormat, fields: Table<ix_video_text_field>, font: Asset<Fonts>) -> Result<Self> {
         Ok(Self {
             fields,
             font,
-            cues,
             coding: ColorCoding::new(format)?,
             painter: TextPainter::new(format.width, MAX_GLYPHS),
         })
@@ -59,7 +53,7 @@ impl Processor<ix_video_text_params, Content> for DrawText {
         for field in info.tables.rows(self.fields) {
             let text = match field.source {
                 IX_VIDEO_TEXT_SOURCE_CLOCK => info.values.clock(),
-                _ => text(&field.text),
+                _ => message_text(&field.text),
             };
             let align = match field.align {
                 IX_VIDEO_TEXT_ALIGN_LEFT => Align::Left,
@@ -70,8 +64,8 @@ impl Processor<ix_video_text_params, Content> for DrawText {
             self.painter.draw(output, fonts, text, field.x, field.y, &style);
         }
 
-        if let (Some(sheet), Some(cue)) = (info.assets.get(self.cues), info.values.cue) {
-            let text = text(&all(sheet)[cue].text);
+        if let Some(cue) = &info.values.cue {
+            let text = message_text(&cue.text);
             let style = &info.params.cues;
             let last_line = text.lines().count().saturating_sub(1) as i32;
             let baseline = output.layout.height as i32
@@ -84,4 +78,8 @@ impl Processor<ix_video_text_params, Content> for DrawText {
         }
         Ok(())
     }
+}
+
+fn message_text(native: &[c_char; MAX_GLYPHS + 1]) -> &str {
+    ix_proto::text(native)
 }

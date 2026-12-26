@@ -85,7 +85,7 @@ impl MediaFunction for VideoText {
                 tables: vec![fields.id()],
                 assets: vec![font.id(), cues.id()],
                 prepare: move |tick, params: &_, _: &_, assets: &_| Content::new(tick, params, assets, cues),
-                process: DrawText::new(&config.format, fields, font, cues)?,
+                process: DrawText::new(&config.format, fields, font)?,
             },
         )
     }
