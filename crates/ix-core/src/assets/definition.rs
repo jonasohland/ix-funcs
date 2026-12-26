@@ -118,23 +118,41 @@ impl AssetDefinition {
         need: Need,
         load: impl Fn(&[u8]) -> Result<T, InvalidField> + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::boxed(name, max_size, need, move |data| load(data).map(Box::new))
+    }
+
+    fn boxed<T: Send + 'static>(
+        name: &str,
+        max_size: usize,
+        need: Need,
+        load: impl Fn(&[u8]) -> Result<Box<T>, InvalidField> + Send + Sync + 'static,
+    ) -> Result<Self> {
         let load = Arc::new(load);
         let prepare = move |info: Option<&prost_types::Any>, _| {
             if info.is_some() {
                 return Err(InvalidField::new("info", "the slot has no description"));
             }
             let load = load.clone();
-            Ok(Box::new(move |data: Buffer| Ok(Box::new(load(data.bytes())?) as Value)) as Load)
+            Ok(Box::new(move |data: Buffer| Ok(load(data.bytes())? as Value)) as Load)
         };
         Self::new::<T>(name, max_size, need, prepare, None)
     }
 
-    pub fn message<M>(name: &str, max_size: usize, need: Need) -> Result<Self>
+    pub fn message<M>(
+        name: &str,
+        max_size: usize,
+        need: Need,
+        check: impl Fn(&M::Native) -> Result<(), InvalidField> + Send + Sync + 'static,
+    ) -> Result<Self>
     where
         M: Message + Default + ToNative<Native: Send + 'static>,
     {
-        let load =
-            |data: &[u8]| M::decode(data).map_err(|error| InvalidField::new("data", error.to_string()))?.to_native();
+        let load = move |data: &[u8]| {
+            let message = M::decode(data).map_err(|error| InvalidField::new("data", error.to_string()))?;
+            let native = message.to_boxed_native()?;
+            check(&native)?;
+            Ok(native)
+        };
         let object_size = size_of::<M::Native>();
         let slot = AssetSlot { name: name.into(), location: Location::Host, info_size: 0, object_size };
         let view = |value: &Value, version| RawAsset {
@@ -143,7 +161,7 @@ impl AssetDefinition {
             size: size_of::<M::Native>(),
             version,
         };
-        Ok(Self { native: Some(Native { slot, view }), ..Self::object(name, max_size, need, load)? })
+        Ok(Self { native: Some(Native { slot, view }), ..Self::boxed(name, max_size, need, load)? })
     }
 
     /// Is empty if a processor in C++ cannot use the assets.

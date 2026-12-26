@@ -129,7 +129,12 @@ impl Builder {
                     .transpose()?;
                 Ok(FieldKind::Enum { values, default })
             }
-            Kind::String => Ok(FieldKind::String { max_length }),
+            Kind::String => {
+                if let Some(default) = default {
+                    check_string_default(default, max_length).map_err(|reason| error(&reason))?;
+                }
+                Ok(FieldKind::String { max_length, default: default.map(str::to_owned) })
+            }
             Kind::Bytes if in_one_of => Err(error("bytes in a oneof are not supported")),
             Kind::Bytes => Ok(FieldKind::Bytes { max_length }),
             kind => {
@@ -155,6 +160,16 @@ impl Builder {
         }
         Ok(numbers)
     }
+}
+
+fn check_string_default(default: &str, max_length: u32) -> std::result::Result<(), String> {
+    if default.len() > max_length as usize {
+        return Err(format!("the default has {} bytes, the maximum is {max_length}", default.len()));
+    }
+    if default.contains('\0') {
+        return Err("the default contains a 0 character".into());
+    }
+    Ok(())
 }
 
 fn has_unspecified(descriptor: &EnumDescriptor) -> bool {

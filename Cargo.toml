@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+ab_glyph = "0.2.33"
 bindgen = "0.72"
 heck = "0.5"
 ix-codegen = { path = "crates/ix-codegen" }

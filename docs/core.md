@@ -2,7 +2,7 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert` and `functions/video-lut` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one video input and one or more video outputs, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU. `functions/video-invert`, `functions/video-lut` and `functions/video-text` use it.
 
 These parts do not exist yet: asset slots on the GPU, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, audio, data and clips, v210a, queue sinks, the status of a processor, and the traits for sources and sinks. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
@@ -121,10 +121,10 @@ The management layer exchanges the pointer to the schedule atomically, and each 
 ### Tables
 
 ```rust
-let channels = setup.table::<proto::Channel>("channels", config.channel_count)?;
+let channels = setup.table::<proto::Channel>("channels", config.channel_count, |channel| check_channel(channel))?;
 ```
 
-`table` returns a `Table` with the type of the C struct. A loop lists its `id()` in `tables`, and `prepare` and a processor in Rust read the rows with `tables.rows(channels)`. The arguments are the name and the number of rows. The type is a message with the option `(ix.native)`. Each of its fields needs a default, because a row has its defaults until the control plane sends it. `Setup` checks this by converting an empty message.
+`table` returns a `Table` with the type of the C struct. A loop lists its `id()` in `tables`, and `prepare` and a processor in Rust read the rows with `tables.rows(channels)`. The arguments are the name, the number of rows and a function that checks rules across several fields of a row or with the config. The type is a message with the option `(ix.native)`. Each of its fields needs a default, because a row has its defaults until the control plane sends it. `Setup` checks this by converting an empty message. The default row must also pass the check.
 
 A loop lists the tables that it uses. Several loops can use the same table, and each loop has its own copy of the rows, which is allocated when the instance is created. `prepare` and the processor get the rows as an array of C structs. They also get the version of the last update, and the indexes of the rows that have changed since the previous tick. All rows of a table count as changed after a snapshot and in the first tick. The same applies if one tick has more than 4096 changes or more changes than the table has rows. A processor can use them to calculate only the changed filters. It also calculates the ramps between old and new gains.
 
@@ -145,7 +145,7 @@ There are three kinds of asset slots:
 
 ```rust
 let lut = setup.asset::<proto::Lut>("lut", Location::Host, MAX_LUT_SIZE, Need::Required, |lut| lut_size(lut))?;
-let zones = setup.asset_message::<proto::Zones>("zones", MAX_ZONES_SIZE, Need::Optional)?;
+let zones = setup.asset_message::<proto::Zones>("zones", MAX_ZONES_SIZE, Need::Optional, |zones| check_zones(zones))?;
 let cues = setup.asset_object("cues", MAX_CUES_SIZE, Need::Optional, CueSheet::load)?;
 ```
 
@@ -160,6 +160,8 @@ A loop lists the `id()` of its slots in `assets`, and each slot belongs to one l
 A loop has no ticks while one of its required slots is empty. An optional slot can be empty, so `prepare` and the processor must handle this.
 
 The last argument of `asset` returns the number of bytes that the data must have for a description. The size in the desired state is compared with it before the transfer, so a processor can calculate positions in the data from the description. The data starts at an address that is a multiple of 64.
+
+The last argument of `asset_message` checks rules across several fields, as for a table. The struct is allocated on the heap, so it can be large.
 
 The function for an object slot runs in a blocking task of the management layer, so it can take a long time and allocate memory. It checks the data, and its error has the path of the wrong field.
 

@@ -18,20 +18,27 @@ struct NativeGain {
     padding: u8,
 }
 
-impl ToNative for Gain {
+unsafe impl ToNative for Gain {
     type Native = NativeGain;
 
-    fn to_native(&self) -> Result<NativeGain, InvalidField> {
+    fn write_native(&self, native: &mut NativeGain) -> Result<(), InvalidField> {
         let value = convert::number(self.value.unwrap_or(7), None, Some(1e6), "value")?;
-        Ok(NativeGain { value, double: u64::from(value) * 2, padding: 1 })
+        *native = NativeGain { value, double: u64::from(value) * 2, padding: 1 };
+        Ok(())
     }
 }
 
 const A: Table<NativeGain> = Table { id: TableId(0), row: PhantomData };
 const B: Table<NativeGain> = Table { id: TableId(1), row: PhantomData };
 
+const FORBIDDEN: u32 = 999_999;
+
+fn check(row: &NativeGain) -> Result<(), InvalidField> {
+    if row.value == FORBIDDEN { Err(InvalidField::new("value", "is forbidden")) } else { Ok(()) }
+}
+
 fn definitions(row_count: u32) -> Vec<Arc<TableDefinition>> {
-    ["a", "b"].map(|name| Arc::new(TableDefinition::new::<Gain>(name, row_count).unwrap())).into()
+    ["a", "b"].map(|name| Arc::new(TableDefinition::new::<Gain>(name, row_count, check).unwrap())).into()
 }
 
 fn encode(value: u32) -> Vec<u8> {
@@ -273,9 +280,18 @@ fn a_loop_only_has_its_own_tables() {
 
 #[test]
 fn rejects_rows_without_defaults() {
-    let error = TableDefinition::new::<Rational>("rates", 1).err().unwrap().to_string();
+    let error = TableDefinition::new::<Rational>("rates", 1, |_| Ok(())).err().unwrap().to_string();
     assert!(error.contains("rates") && error.contains("numerator: is missing"), "{error}");
-    assert!(TableDefinition::new::<Gain>("a", 0).is_err());
+    assert!(TableDefinition::new::<Gain>("a", 0, check).is_err());
+    let error = TableDefinition::new::<Gain>("a", 1, |_| Err(InvalidField::new("value", "is wrong"))).err().unwrap();
+    assert!(error.to_string().contains("the default row of the table a is invalid: value: is wrong"), "{error}");
+}
+
+#[test]
+fn checks_each_row() {
+    let mut setup = Setup::new(3);
+    let error = setup.try_update(1, true, &[("a", 0, 1), ("a", 2, FORBIDDEN)]).unwrap_err();
+    assert_eq!(error.to_string(), "a[2].value: is forbidden");
 }
 
 #[test]

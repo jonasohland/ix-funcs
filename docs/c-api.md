@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, audio, data and assets on the GPU. `functions/video-invert` and `functions/video-lut` use them, and `video-lut` has assets. No function uses tables yet, so they are only tested without a GPU. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for values, status, audio, data and assets on the GPU. `functions/video-invert` and `functions/video-lut` use them, and `video-lut` has assets. No function with a C++ processor uses tables yet, so they are only tested without a GPU. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -39,10 +39,12 @@ A message is converted if it has the option `(ix.native)`, or if a converted mes
 | Message field | If it is missing, all its fields get their defaults. If one of them has no default, the message is rejected |
 | `oneof` | Tag and anonymous union. The tag has the name of the `oneof`. One field must be set |
 | Enum | `uint32_t`, and a C enum with the values. The value 0 must be `..._UNSPECIFIED` and is rejected |
-| `string` | `char` array that ends with 0. `(ix.max_length)` is the maximum length in bytes |
-| `bytes` | `uint8_t` array and a count, with `(ix.max_length)` |
+| `string` | `char` array that ends with 0. `(ix.max_length)` is the maximum length in bytes, and `(ix.default)` is possible |
+| `bytes` | `uint8_t` array and a count, with `(ix.max_length)`. A default is not possible |
 
-`(ix.min)` and `(ix.max)` are limits for numbers, and both are allowed values. NaN and infinity are always rejected. `(ix.default)` is a string for all types, for example `"1.5"`, `"true"` or `"PIXEL_V210"`, and is checked in the build.
+`(ix.min)` and `(ix.max)` are limits for numbers, and both are allowed values. NaN and infinity are always rejected. `(ix.default)` is written as a string for all types, for example `"1.5"`, `"true"` or `"PIXEL_V210"`, and is checked in the build.
+
+The conversion writes directly into the memory of the struct. `to_native` returns the struct by value, and `to_boxed_native` allocates it on the heap, for structs that are too large for the stack.
 
 The build fails for these definitions:
 
@@ -95,7 +97,7 @@ A similar message is in the tests of the generator. The area of a meter is relat
 
 ### Checks
 
-The generated code checks limits, counts and required fields. An error has the path of the field, for example `tiles[1].overlays[0].meter.channels[1]: 64 is above the maximum 63`. Rules that depend on several fields or on a connection are written by hand in Rust. Rules for the fields are in `MediaFunction::check` and `MediaFunction::check_params`, for example that a tile uses an input that the config has. `check_params` does not get the connected flows. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
+The generated code checks limits, counts and required fields. An error has the path of the field, for example `tiles[1].overlays[0].meter.channels[1]: 64 is above the maximum 63`. Rules that depend on several fields or on a connection are written by hand in Rust. Rules for the fields are in `MediaFunction::check` and `MediaFunction::check_params`, for example that a tile uses an input that the config has. Rules for the rows of a table and for message assets are in the functions that `Setup::table` and `Setup::asset_message` get. `check_params` does not get the connected flows. A complete set is checked before it is added to the schedule, so a processor only gets valid parameters.
 
 A flow can be connected or replaced after this check. A channel can then be missing, and the input provides silence for it.
 

@@ -130,15 +130,21 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     }
 
     /// `Row` is the message of a row. Each of its fields needs a default, which the row has until the
-    /// control plane sends it. Several loops can use the same table.
-    pub fn table<Row>(&mut self, name: &str, row_count: u32) -> Result<Table<Row::Native>>
+    /// control plane sends it. `check` checks rules that depend on several fields of a row or on the
+    /// config, and its paths start in the row. Several loops can use the same table.
+    pub fn table<Row>(
+        &mut self,
+        name: &str,
+        row_count: u32,
+        check: impl Fn(&Row::Native) -> Result<(), InvalidField> + Send + Sync + 'static,
+    ) -> Result<Table<Row::Native>>
     where
         Row: Message + Default + ToNative<Native: 'static>,
     {
         if self.tables.iter().any(|(definition, _)| definition.name == name) {
             return error(format!("there are two tables {name}"));
         }
-        self.tables.push((Arc::new(TableDefinition::new::<Row>(name, row_count)?), false));
+        self.tables.push((Arc::new(TableDefinition::new::<Row>(name, row_count, check)?), false));
         Ok(Table::new(TableId(self.tables.len() - 1)))
     }
 
@@ -178,12 +184,19 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         self.add_asset(AssetDefinition::object(name, max_size, need, load)?)
     }
 
-    /// A slot for encoded messages of the type `M`, which are converted to the C struct.
-    pub fn asset_message<M>(&mut self, name: &str, max_size: usize, need: Need) -> Result<Asset<M::Native>>
+    /// A slot for encoded messages of the type `M`, which are converted to the C struct. `check` checks
+    /// rules that depend on several fields or on the config, and its paths start in the message.
+    pub fn asset_message<M>(
+        &mut self,
+        name: &str,
+        max_size: usize,
+        need: Need,
+        check: impl Fn(&M::Native) -> Result<(), InvalidField> + Send + Sync + 'static,
+    ) -> Result<Asset<M::Native>>
     where
         M: Message + Default + ToNative<Native: Send + 'static>,
     {
-        self.add_asset(AssetDefinition::message::<M>(name, max_size, need)?)
+        self.add_asset(AssetDefinition::message::<M>(name, max_size, need, check)?)
     }
 
     /// Declares a loop that runs for each grain of the input `followed`.

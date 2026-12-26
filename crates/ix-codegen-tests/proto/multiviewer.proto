@@ -11,6 +11,8 @@ message Layout {
   repeated Tile tiles = 1 [(ix.max_count) = 16];
   ix.v1.VideoFormat format = 2;
   optional bytes tag = 3 [(ix.max_length) = 4];
+  optional string title = 4 [(ix.default) = "\"A\" \\ ä", (ix.max_length) = 8];
+  optional string subtitle = 5 [(ix.default) = "", (ix.max_length) = 8];
 }
 
 // Has no option, but Layout contains it.

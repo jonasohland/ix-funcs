@@ -4,6 +4,7 @@
   makeRustPlatform,
   cargo,
   rustc,
+  clang-tools,
   cudaPackages,
   autoAddDriverRunpath,
   mxl-sdk,
@@ -40,6 +41,7 @@ rustPlatform.buildRustPackage {
     root = ../.;
     fileset = lib.fileset.unions (
       [
+        ../.clang-format
         ../Cargo.toml
         ../Cargo.lock
       ]
@@ -69,6 +71,8 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     rustPlatform.bindgenHook
+    # The build scripts format the generated headers with clang-format.
+    clang-tools
     # Adds /run/opengl-driver/lib to the run path, where the container gets libcuda.so.
     autoAddDriverRunpath
   ];

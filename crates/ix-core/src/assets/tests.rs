@@ -49,7 +49,7 @@ fn checks_the_description() {
     let incomplete = Any::from_msg(&Rational::default()).unwrap();
     assert_eq!(error(&raw, 10, Some(incomplete)), "info.numerator: is missing");
     assert_eq!(error(&text, 10, Some(info(10))), "info: the slot has no description");
-    assert!(AssetDefinition::message::<Rational>("empty", 0, Need::Optional).is_err());
+    assert!(AssetDefinition::message::<Rational>("empty", 0, Need::Optional, |_| Ok(())).is_err());
     assert!(matches!(
         AssetDefinition::raw::<Rational>("gpu", Location::Gpu, 1, Need::Optional, |_| 1),
         Err(Error::Unsupported(_))
@@ -130,7 +130,11 @@ fn the_management_layer_frees_an_old_asset() {
 
 #[test]
 fn converts_a_message() {
-    let definition = Arc::new(AssetDefinition::message::<Rational>("rate", 100, Need::Required).unwrap());
+    let check = |rate: &<Rational as ToNative>::Native| match rate.numerator < rate.denominator {
+        true => Err(InvalidField::new("numerator", "is below the denominator")),
+        false => Ok(()),
+    };
+    let definition = Arc::new(AssetDefinition::message::<Rational>("rate", 100, Need::Required, check).unwrap());
     let (mut senders, mut assets) = assets(vec![(AssetId(0), definition.clone())]);
     let data = Rational { numerator: Some(50), denominator: Some(1) }.encode_to_vec();
     senders[0].send(Some(load(&definition, &data, None).unwrap()), &ThreadCounter::default());
@@ -141,4 +145,7 @@ fn converts_a_message() {
     let incomplete = Rational { numerator: None, denominator: Some(1) }.encode_to_vec();
     let error = load(&definition, &incomplete, None).err().unwrap();
     assert_eq!(error.to_string(), "numerator: is missing");
+    let wrong = Rational { numerator: Some(1), denominator: Some(2) }.encode_to_vec();
+    let error = load(&definition, &wrong, None).err().unwrap();
+    assert_eq!(error.to_string(), "numerator: is below the denominator");
 }

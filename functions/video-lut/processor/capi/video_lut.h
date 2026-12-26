@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-ix_processor_type const* ix_video_lut(void);
+ix_processor_type const *ix_video_lut(void);
 
 #ifdef __cplusplus
 }

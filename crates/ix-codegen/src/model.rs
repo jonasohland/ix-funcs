@@ -74,6 +74,7 @@ pub enum FieldKind {
     },
     String {
         max_length: u32,
+        default: Option<String>,
     },
     Bytes {
         max_length: u32,

@@ -1,6 +1,9 @@
 mod common;
 
+use std::path::Path;
+
 use common::generate;
+use ix_codegen::{Files, write_headers};
 
 #[test]
 fn writes_a_header() {
@@ -45,4 +48,16 @@ typedef struct ix_test_m
 } ix_test_m;
 "
     );
+}
+
+#[test]
+fn formats_the_written_headers() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("format");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::copy("../../.clang-format", directory.join(".clang-format")).unwrap();
+    let files = Files::parse(&["../../proto"], &["ix/v1/media.proto"]).unwrap();
+    write_headers(&files, &["ix/v1/media.proto"], &directory).unwrap();
+
+    let header = std::fs::read_to_string(directory.join("ix/v1/media.native.h")).unwrap();
+    assert!(header.contains("\ntypedef struct ix_rational {\n  uint32_t "), "{header}");
 }

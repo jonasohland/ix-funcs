@@ -5,10 +5,29 @@ use std::{ffi::c_char, fmt::Display};
 pub use crate::InvalidField;
 
 /// Converts a message to its C struct and checks it.
-pub trait ToNative {
+///
+/// # Safety
+///
+/// A `Native` whose bytes are all 0 must be a valid value.
+pub unsafe trait ToNative {
     type Native: Copy;
 
-    fn to_native(&self) -> Result<Self::Native, InvalidField>;
+    /// `native` must be zeroed. Its content is not complete after an error.
+    fn write_native(&self, native: &mut Self::Native) -> Result<(), InvalidField>;
+
+    fn to_native(&self) -> Result<Self::Native, InvalidField> {
+        let mut native = unsafe { std::mem::zeroed() };
+        self.write_native(&mut native)?;
+        Ok(native)
+    }
+
+    /// Does not have the struct on the stack, which would overflow with a struct of some hundred
+    /// kilobytes.
+    fn to_boxed_native(&self) -> Result<Box<Self::Native>, InvalidField> {
+        let mut native = unsafe { Box::<Self::Native>::new_zeroed().assume_init() };
+        self.write_native(&mut native)?;
+        Ok(native)
+    }
 }
 
 type Result<T, E = InvalidField> = std::result::Result<T, E>;
@@ -45,25 +64,24 @@ pub fn enumeration(value: i32, values: &[i32], name: &str) -> Result<u32> {
 }
 
 /// A missing message has the defaults of its fields.
-pub fn message<T: ToNative + Default>(value: Option<&T>, name: &str) -> Result<T::Native> {
+pub fn message<T: ToNative + Default>(value: Option<&T>, native: &mut T::Native, name: &str) -> Result<()> {
     match value {
-        Some(value) => value.to_native(),
-        None => T::default().to_native(),
+        Some(value) => value.write_native(native),
+        None => T::default().write_native(native),
     }
     .map_err(|error| error.within(name))
 }
 
 /// The array has one more element than the maximum length, for the 0 at the end.
-pub fn string<const N: usize>(value: &str, name: &str) -> Result<[c_char; N]> {
+pub fn string<const N: usize>(value: &str, native: &mut [c_char; N], name: &str) -> Result<()> {
     if value.len() >= N {
         return Err(InvalidField::new(name, format!("has {} bytes, the maximum is {}", value.len(), N - 1)));
     }
     if value.contains('\0') {
         return Err(InvalidField::new(name, "contains a 0 character"));
     }
-    let mut native = [0; N];
     native.iter_mut().zip(value.bytes()).for_each(|(target, byte)| *target = byte as c_char);
-    Ok(native)
+    Ok(())
 }
 
 pub fn bytes<const N: usize>(value: Option<&[u8]>, native: &mut [u8; N], name: &str) -> Result<u32> {
@@ -77,13 +95,13 @@ pub fn repeated<T, U, const N: usize>(
     values: &[T],
     native: &mut [U; N],
     name: &str,
-    convert: impl Fn(&T) -> Result<U>,
+    convert: impl Fn(&T, &mut U) -> Result<()>,
 ) -> Result<u32> {
     if values.len() > N {
         return Err(too_many(name, values.len(), N));
     }
     for (index, (value, target)) in values.iter().zip(native).enumerate() {
-        *target = convert(value).map_err(|mut error| {
+        convert(value, target).map_err(|mut error| {
             // The path starts with the name of the field.
             error.path.insert_str(name.len(), &format!("[{index}]"));
             error

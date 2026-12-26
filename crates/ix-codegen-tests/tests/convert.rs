@@ -41,6 +41,7 @@ fn layout() -> Layout {
             ..VideoFormat::default()
         }),
         tag: Some(vec![1, 2, 3]),
+        ..Layout::default()
     }
 }
 
@@ -104,6 +105,15 @@ fn uses_the_default_of_an_enum() {
     let overlay = layout.to_native().unwrap().tiles[1].overlays[0];
     let ballistics = unsafe { overlay.__bindgen_anon_1.meter.ballistics };
     assert_eq!(ballistics, native::IX_MULTIVIEWER_LEVEL_METER_BALLISTICS_VU);
+}
+
+#[test]
+fn uses_the_default_of_a_string() {
+    let text = |array: &[std::ffi::c_char]| unsafe { CStr::from_ptr(array.as_ptr()) }.to_str().unwrap().to_owned();
+    let native = layout().to_native().unwrap();
+    assert_eq!((text(&native.title), text(&native.subtitle)), ("\"A\" \\ ä".into(), "".into()));
+    let native = Layout { title: Some("".into()), subtitle: Some("b".into()), ..layout() }.to_native().unwrap();
+    assert_eq!((text(&native.title), text(&native.subtitle)), ("".into(), "b".into()));
 }
 
 #[test]

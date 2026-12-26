@@ -1,0 +1,23 @@
+[package]
+name = "video-text"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ab_glyph.workspace = true
+ix-control.workspace = true
+ix-core.workspace = true
+ix-management.workspace = true
+ix-proto.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+ix-codegen = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+ix-testing.workspace = true
+mock-control-plane.workspace = true
+prost-types.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

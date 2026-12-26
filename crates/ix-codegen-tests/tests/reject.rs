@@ -45,6 +45,9 @@ fn rejects_wrong_options() {
         ("optional float a = 1 [(ix.default) = \"nan\"];", "is not a number"),
         ("optional ix.v1.Pixel a = 1 [(ix.default) = \"PIXEL_X\"];", "not a value of the enum"),
         ("optional ix.v1.Pixel a = 1 [(ix.default) = \"PIXEL_UNSPECIFIED\"];", "not a value of the enum"),
+        ("optional string a = 1 [(ix.default) = \"abc\", (ix.max_length) = 2];", "has 3 bytes, the maximum is 2"),
+        ("optional string a = 1 [(ix.default) = \"a\\0b\", (ix.max_length) = 9];", "contains a 0 character"),
+        ("optional bytes a = 1 [(ix.default) = \"a\", (ix.max_length) = 2];", "not supported for bytes"),
         ("ix.v1.VideoFormat a = 1 [(ix.default) = \"1\"];", "not allowed for a message"),
     ] {
         let error = field(definition);

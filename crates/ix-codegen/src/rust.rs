@@ -29,13 +29,15 @@ impl Writer<'_> {
     fn message(&mut self, message: &Message) {
         let runtime = self.runtime;
         self.out.push('\n');
-        self.line(0, format!("impl {runtime}::ToNative for {} {{", type_path(&message.descriptor)));
+        self.line(0, format!("unsafe impl {runtime}::ToNative for {} {{", type_path(&message.descriptor)));
         self.line(1, format!("type Native = native::{};\n", message.name));
         self.line(
             1,
-            format!("fn to_native(&self) -> ::core::result::Result<Self::Native, {runtime}::InvalidField> {{"),
+            format!(
+                "fn write_native(&self, native: &mut Self::Native) -> ::core::result::Result<(), \
+                 {runtime}::InvalidField> {{"
+            ),
         );
-        self.line(2, "let mut native: Self::Native = unsafe { ::core::mem::zeroed() };");
         let module = module_path(&message.descriptor);
         let mut unions = 0;
         for member in &message.members {
@@ -48,7 +50,7 @@ impl Writer<'_> {
                 }
             }
         }
-        self.line(2, "Ok(native)");
+        self.line(2, "Ok(())");
         self.line(1, "}");
         self.line(0, "}");
     }
@@ -56,10 +58,10 @@ impl Writer<'_> {
     fn one_of(&mut self, name: &str, enumeration: &str, union: &str, tag: &Enum, fields: &[Field]) {
         self.line(2, format!("match &self.{name} {{"));
         for (field, (_, number)) in fields.iter().zip(&tag.values) {
-            let value = self.conversion(field).into_value();
+            let member = format!("native.{union}.{}", field.name);
             self.line(3, format!("Some({enumeration}::{}(value)) => {{", field.name.to_upper_camel_case()));
             self.line(4, format!("native.{name} = {number};"));
-            self.line(4, format!("native.{union}.{} = {value};", field.name));
+            self.line(4, self.write(field, &member, &format!("unsafe {{ &mut {member} }}")));
             self.line(3, "}");
         }
         self.line(3, format!("None => return Err({}),", self.missing(name)));
@@ -70,14 +72,14 @@ impl Writer<'_> {
         let Field { name, kind, max_count, .. } = field;
         let runtime = self.runtime;
         if max_count.is_some() {
-            let value = self.conversion(field).into_result();
             self.line(
                 2,
                 format!(
-                    "native.{name}_count = {runtime}::repeated(&self.{name}, &mut native.{name}, {name:?}, |value| {{"
+                    "native.{name}_count = {runtime}::repeated(&self.{name}, &mut native.{name}, {name:?}, |value, target| {{"
                 ),
             );
-            self.line(3, value);
+            self.line(3, self.write(field, "*target", "target"));
+            self.line(3, "Ok(())");
             self.line(2, "})?;");
             return;
         }
@@ -91,11 +93,14 @@ impl Writer<'_> {
                 ),
             ),
             FieldKind::Message { .. } => {
-                self.line(2, format!("native.{name} = {runtime}::message(self.{name}.as_ref(), {name:?})?;"));
+                self.line(2, format!("{runtime}::message(self.{name}.as_ref(), &mut native.{name}, {name:?})?;"));
             }
-            FieldKind::String { .. } => {
-                let value = format!("self.{name}.as_deref().ok_or({})?", self.missing(name));
-                self.line(2, format!("native.{name} = {runtime}::string({value}, {name:?})?;"));
+            FieldKind::String { default, .. } => {
+                let value = match default {
+                    Some(default) => format!("self.{name}.as_deref().unwrap_or({default:?})"),
+                    None => format!("self.{name}.as_deref().ok_or({})?", self.missing(name)),
+                };
+                self.line(2, format!("{runtime}::string({value}, &mut native.{name}, {name:?})?;"));
             }
         }
     }
@@ -107,46 +112,29 @@ impl Writer<'_> {
             None => format!("self.{name}.ok_or({})?", self.missing(name)),
         };
         self.line(2, format!("let value = &{value};"));
-        self.line(2, format!("native.{name} = {};", self.conversion(field).into_value()));
+        self.line(2, self.write(field, &format!("native.{name}"), &format!("&mut native.{name}")));
     }
 
     fn missing(&self, name: &str) -> String {
         format!("{}::InvalidField::missing({name:?})", self.runtime)
     }
 
-    fn conversion(&self, field: &Field) -> Conversion {
+    /// The statement that converts the reference `value` and writes it to the member of the C struct.
+    /// `reference` is an expression with a mutable reference to this member.
+    fn write(&self, field: &Field, member: &str, reference: &str) -> String {
+        let Self { runtime, .. } = self;
         let name = &field.name;
-        let call = match &field.kind {
-            FieldKind::Scalar { ty: Scalar::Bool, .. } => return Conversion::Copy,
+        match &field.kind {
+            FieldKind::Scalar { ty: Scalar::Bool, .. } => format!("{member} = *value;"),
             FieldKind::Scalar { limits: Limits { min, max }, .. } => {
-                format!("number(*value, {min:?}, {max:?}, {name:?})")
+                format!("{member} = {runtime}::number(*value, {min:?}, {max:?}, {name:?})?;")
             }
-            FieldKind::Enum { values, .. } => format!("enumeration(*value, &{values:?}, {name:?})"),
-            FieldKind::String { .. } => format!("string(value, {name:?})"),
-            FieldKind::Message { .. } => format!("message(Some(value), {name:?})"),
+            FieldKind::Enum { values, .. } => {
+                format!("{member} = {runtime}::enumeration(*value, &{values:?}, {name:?})?;")
+            }
+            FieldKind::String { .. } => format!("{runtime}::string(value, {reference}, {name:?})?;"),
+            FieldKind::Message { .. } => format!("{runtime}::message(Some(value), {reference}, {name:?})?;"),
             FieldKind::Bytes { .. } => unreachable!("bytes are converted by Writer::field"),
-        };
-        Conversion::Call(format!("{}::{call}", self.runtime))
-    }
-}
-
-enum Conversion {
-    Copy,
-    Call(String),
-}
-
-impl Conversion {
-    fn into_value(self) -> String {
-        match self {
-            Self::Copy => "*value".into(),
-            Self::Call(call) => format!("{call}?"),
-        }
-    }
-
-    fn into_result(self) -> String {
-        match self {
-            Self::Copy => "Ok(*value)".into(),
-            Self::Call(call) => call,
         }
     }
 }

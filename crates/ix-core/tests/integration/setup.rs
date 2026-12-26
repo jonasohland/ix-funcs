@@ -88,9 +88,9 @@ fn rejects_a_processor_with_other_slots() {
 fn rejects_wrong_tables() {
     let domain = Domain::new();
     let mut setup = setup(&domain);
-    assert!(message(setup.table::<Rational>("rates", 1)).contains("no default"));
-    setup.table::<Offset>("rows", 1).unwrap();
-    assert!(message(setup.table::<Offset>("rows", 1)).contains("two tables"));
+    assert!(message(setup.table::<Rational>("rates", 1, |_| Ok(()))).contains("no default"));
+    setup.table::<Offset>("rows", 1, |_| Ok(())).unwrap();
+    assert!(message(setup.table::<Offset>("rows", 1, |_| Ok(()))).contains("two tables"));
     assert!(message(start(setup)).contains("the table rows belongs to no loop"));
 }
 

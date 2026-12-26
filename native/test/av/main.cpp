@@ -13,271 +13,262 @@
 
 #include <ix/av/lut.hpp>
 
-namespace
-{
-    using namespace ix::av;
+namespace {
+using namespace ix::av;
 
-    void check(bool condition, std::string const& what)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error{what};
-        }
-    }
-
-    bool close(float a, float b)
-    {
-        return std::abs(a - b) < 1e-5F;
-    }
-
-    bool close(Rgb const& a, Rgb const& b)
-    {
-        return close(a.r, b.r) && close(a.g, b.g) && close(a.b, b.b);
-    }
-
-    ColorCoding coding(std::uint32_t colorspace, std::uint32_t range)
-    {
-        auto format = ix_video_format{};
-        format.colorspace = colorspace;
-        format.range = range;
-        return colorCoding(format);
-    }
-
-    // The entries have the values of the function at their position.
-    template<typename Function>
-    std::vector<float4> makeLut(std::uint32_t size, Function function)
-    {
-        auto entries = std::vector<float4>{};
-        auto const value = [size](std::uint32_t index) { return static_cast<float>(index) / static_cast<float>(size - 1); };
-        for (auto b = 0U; b < size; ++b)
-        {
-            for (auto g = 0U; g < size; ++g)
-            {
-                for (auto r = 0U; r < size; ++r)
-                {
-                    auto const color = function(Rgb{value(r), value(g), value(b)});
-                    entries.push_back({color.r, color.g, color.b, 0});
-                }
-            }
-        }
-        return entries;
-    }
-
-    struct Picture
-    {
-        std::uint32_t width;
-        std::uint32_t height;
-        std::uint32_t groups;
-        std::vector<std::uint32_t> words;
-
-        Picture(std::uint32_t width, std::uint32_t height)
-            : width{width}
-            , height{height}
-            , groups{(width + 47) / 48 * 8}
-            , words(std::size_t{groups} * V210Group::WORDS * height)
-        {}
-    };
-
-    // All colors are between 0 and 1. The words after the width have all bits set.
-    Picture randomPicture(std::uint32_t width, std::uint32_t height)
-    {
-        auto random = std::mt19937{1};
-        auto y = std::uniform_int_distribution<std::uint32_t>{400, 600};
-        auto chroma = std::uniform_int_distribution<std::uint32_t>{460, 560};
-        auto picture = Picture{width, height};
-        for (auto i = std::size_t{0}; i < picture.words.size() / V210Group::WORDS; ++i)
-        {
-            auto group = V210Group{};
-            for (auto pixel = 0U; pixel < V210Group::PIXELS; ++pixel)
-            {
-                auto const valid = i % picture.groups * V210Group::PIXELS + pixel < width;
-                group.y[pixel] = valid ? y(random) : 1023;
-                if (pixel % 2 == 0)
-                {
-                    group.cb[pixel / 2] = valid ? chroma(random) : 1023;
-                    group.cr[pixel / 2] = valid ? chroma(random) : 1023;
-                }
-            }
-            packV210(group, &picture.words[i * V210Group::WORDS]);
-        }
-        return picture;
-    }
-
-    Picture apply(Picture const& input,
-        ColorCoding const& inputCoding,
-        ColorCoding const& outputCoding,
-        std::vector<float4> const& entries,
-        std::uint32_t size)
-    {
-        auto output = Picture{input.width, input.height};
-        std::ranges::fill(output.words, 0xffffffffU);
-        auto const step = LutStep{
-            input.words.data(), output.words.data(), inputCoding, outputCoding, {entries.data(), size}, input.width, input.groups};
-        for (auto line = 0U; line < input.height; ++line)
-        {
-            for (auto group = 0U; group < input.groups; ++group)
-            {
-                applyLutToGroup(step, line, group);
-            }
-        }
-        return output;
-    }
-
-    struct Pixel
-    {
-        std::uint32_t y;
-        std::uint32_t cb;
-        std::uint32_t cr;
-    };
-
-    // Reads the samples with the word and bit positions of the v210 definition.
-    Pixel pixelAt(Picture const& picture, std::uint32_t line, std::uint32_t x)
-    {
-        // Cb0 Y0 Cr0 Y1 | Cb1 Y2 Cr1 Y3 | Cb2 Y4 Cr2 Y5
-        auto const sample = [&](std::uint32_t position) {
-            auto const index = x / 6 * 12 + position;
-            return (picture.words[std::size_t{line} * picture.groups * 4 + index / 3] >> (index % 3 * 10)) & 0x3ffU;
-        };
-        auto const pair = x % 6 / 2 * 4;
-        return {sample(pair + 1 + x % 2 * 2), sample(pair), sample(pair + 2)};
-    }
-
-    void testV210()
-    {
-        std::uint32_t const words[] = {
-            1U | (2U << 10) | (3U << 20), 4U | (5U << 10) | (6U << 20), 7U | (8U << 10) | (9U << 20), 10U | (11U << 10) | (12U << 20)};
-        auto const group = unpackV210(words);
-        std::uint32_t const y[] = {2, 4, 6, 8, 10, 12};
-        std::uint32_t const cb[] = {1, 5, 9};
-        std::uint32_t const cr[] = {3, 7, 11};
-        check(std::ranges::equal(group.y, y) && std::ranges::equal(group.cb, cb) && std::ranges::equal(group.cr, cr), "unpack");
-        std::uint32_t packed[4];
-        packV210(group, packed);
-        check(std::ranges::equal(packed, words), "pack");
-    }
-
-    void testColor()
-    {
-        auto const codes = [](ColorCoding const& coding, Rgb const& color, Pixel const& expected) {
-            auto const result = toYcbcr(coding, color);
-            return toSample(coding, result.y) == expected.y && toSample(coding, result.cb) == expected.cb &&
-                toSample(coding, result.cr) == expected.cr;
-        };
-        auto const bt709 = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
-        check(codes(bt709, {0, 0, 0}, {64, 512, 512}), "black");
-        check(codes(bt709, {1, 1, 1}, {940, 512, 512}), "white");
-        check(codes(bt709, {1, 0, 0}, {250, 409, 960}), "red in BT709");
-        check(codes(bt709, {9, 9, 9}, {1019, 512, 512}), "narrow maximum");
-        check(codes(bt709, {-9, -9, -9}, {4, 512, 512}), "narrow minimum");
-        check(codes(coding(IX_COLORSPACE_BT2020, IX_RANGE_NARROW), {1, 0, 0}, {294, 387, 960}), "red in BT2020");
-        auto const full = coding(IX_COLORSPACE_BT709, IX_RANGE_FULL);
-        check(codes(full, {1, 1, 1}, {1023, 512, 512}) && codes(full, {0, 0, 0}, {0, 512, 512}), "full range");
-        check(codes(coding(IX_COLORSPACE_BT709, IX_RANGE_FULLPROTECT), {1, 1, 1}, {1019, 512, 512}), "protected range");
-        check(toSample(bt709, std::numeric_limits<float>::quiet_NaN()) == 4, "NaN");
-
-        for (auto const colorspace : {IX_COLORSPACE_BT601, IX_COLORSPACE_BT709, IX_COLORSPACE_BT2020, IX_COLORSPACE_BT2100})
-        {
-            for (auto const range : {IX_RANGE_NARROW, IX_RANGE_FULL, IX_RANGE_FULLPROTECT})
-            {
-                auto const both = coding(colorspace, range);
-                auto const color = Rgb{0.2F, 0.7F, 0.4F};
-                check(close(toRgb(both, toYcbcr(both, color)), color), "conversion in both directions");
-            }
-        }
-    }
-
-    void testLookUp()
-    {
-        auto const identity = [](Rgb const& color) { return color; };
-        for (auto const size : {2U, 17U, 65U})
-        {
-            auto const entries = makeLut(size, identity);
-            auto const lut = Lut{entries.data(), size};
-            auto random = std::mt19937{1};
-            auto value = std::uniform_real_distribution<float>{0, 1};
-            for (auto i = 0; i < 1000; ++i)
-            {
-                auto const color = Rgb{value(random), value(random), value(random)};
-                check(close(lookUp(lut, color), color), "identity");
-            }
-            check(close(lookUp(lut, {-1, 2, 1}), {0, 1, 1}), "limits");
-            check(close(lookUp(lut, {std::numeric_limits<float>::quiet_NaN(), 0.5F, 0}), {0, 0.5F, 0}), "NaN");
-        }
-
-        // A linear function has no error between the entries.
-        auto const linear = [](Rgb const& c) { return Rgb{0.5F * c.g + 0.1F, c.b - c.r, 0.2F * c.r + 0.3F * c.b}; };
-        auto const entries = makeLut(5, linear);
-        auto const color = Rgb{0.33F, 0.81F, 0.57F};
-        check(close(lookUp({entries.data(), 5}, color), linear(color)), "linear function");
-    }
-
-    void testIdentity()
-    {
-        auto const entries = makeLut(33, [](Rgb const& color) { return color; });
-        for (auto const width : {1920U, 1280U, 50U, 7U})
-        {
-            auto const input = randomPicture(width, 4);
-            auto const narrow = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
-            auto const output = apply(input, narrow, narrow, entries, 33);
-            for (auto line = 0U; line < input.height; ++line)
-            {
-                for (auto x = 0U; x < input.groups * V210Group::PIXELS; ++x)
-                {
-                    auto const [y, cb, cr] = pixelAt(output, line, x);
-                    auto const expected = x < width ? pixelAt(input, line, x) : Pixel{0, 0, 0};
-                    // The last chroma samples of an odd width belong to its last pixel.
-                    auto const sameChroma = (x == width && width % 2 == 1) || (cb == expected.cb && cr == expected.cr);
-                    check(y == expected.y && sameChroma, "identity with the width " + std::to_string(width));
-                }
-            }
-        }
-    }
-
-    // Compares with a calculation without a LUT.
-    void testReference()
-    {
-        auto const curve = [](Rgb const& c) {
-            return Rgb{std::pow(c.r, 0.8F), std::pow(0.9F * c.g + 0.1F * c.r, 1.3F), std::pow(c.b, 1.1F)};
-        };
-        auto const input = randomPicture(1280, 8);
-        auto const from = coding(IX_COLORSPACE_BT2100, IX_RANGE_NARROW);
-        auto const to = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
-        auto const output = apply(input, from, to, makeLut(33, curve), 33);
-        auto const near = [](std::uint32_t sample, float expected) {
-            return std::abs(static_cast<float>(sample) - expected) <= 1;
-        };
-        for (auto line = 0U; line < input.height; ++line)
-        {
-            for (auto x = 0U; x < input.width; ++x)
-            {
-                auto const pixel = pixelAt(input, line, x);
-                auto const next = x % 2 == 1 && x + 1 < input.width ? pixelAt(input, line, x + 1) : pixel;
-                auto const color = Ycbcr{static_cast<float>(pixel.y),
-                    static_cast<float>(pixel.cb + next.cb) / 2,
-                    static_cast<float>(pixel.cr + next.cr) / 2};
-                auto const expected = toYcbcr(to, curve(toRgb(from, color)));
-                auto const result = pixelAt(output, line, x);
-                check(near(result.y, expected.y), "luma of the reference");
-                check(x % 2 == 1 || (near(result.cb, expected.cb) && near(result.cr, expected.cr)), "chroma of the reference");
-            }
-        }
-    }
+void check(bool condition, std::string const &what) {
+  if (!condition) {
+    throw std::runtime_error{what};
+  }
 }
 
-int main()
-{
-    try
-    {
-        testV210();
-        testColor();
-        testLookUp();
-        testIdentity();
-        testReference();
-        return 0;
+bool close(float a, float b) { return std::abs(a - b) < 1e-5F; }
+
+bool close(Rgb const &a, Rgb const &b) {
+  return close(a.r, b.r) && close(a.g, b.g) && close(a.b, b.b);
+}
+
+ColorCoding coding(std::uint32_t colorspace, std::uint32_t range) {
+  auto format = ix_video_format{};
+  format.colorspace = colorspace;
+  format.range = range;
+  return colorCoding(format);
+}
+
+// The entries have the values of the function at their position.
+template <typename Function>
+std::vector<float4> makeLut(std::uint32_t size, Function function) {
+  auto entries = std::vector<float4>{};
+  auto const value = [size](std::uint32_t index) {
+    return static_cast<float>(index) / static_cast<float>(size - 1);
+  };
+  for (auto b = 0U; b < size; ++b) {
+    for (auto g = 0U; g < size; ++g) {
+      for (auto r = 0U; r < size; ++r) {
+        auto const color = function(Rgb{value(r), value(g), value(b)});
+        entries.push_back({color.r, color.g, color.b, 0});
+      }
     }
-    catch (std::exception const& exception)
-    {
-        std::fprintf(stderr, "failed: %s\n", exception.what());
-        return 1;
+  }
+  return entries;
+}
+
+struct Picture {
+  std::uint32_t width;
+  std::uint32_t height;
+  std::uint32_t groups;
+  std::vector<std::uint32_t> words;
+
+  Picture(std::uint32_t width, std::uint32_t height)
+      : width{width}
+      , height{height}
+      , groups{(width + 47) / 48 * 8}
+      , words(std::size_t{groups} * V210Group::WORDS * height) {}
+};
+
+// All colors are between 0 and 1. The words after the width have all bits set.
+Picture randomPicture(std::uint32_t width, std::uint32_t height) {
+  auto random = std::mt19937{1};
+  auto y = std::uniform_int_distribution<std::uint32_t>{400, 600};
+  auto chroma = std::uniform_int_distribution<std::uint32_t>{460, 560};
+  auto picture = Picture{width, height};
+  for (auto i = std::size_t{0}; i < picture.words.size() / V210Group::WORDS;
+       ++i) {
+    auto group = V210Group{};
+    for (auto pixel = 0U; pixel < V210Group::PIXELS; ++pixel) {
+      auto const valid = i % picture.groups * V210Group::PIXELS + pixel < width;
+      group.y[pixel] = valid ? y(random) : 1023;
+      if (pixel % 2 == 0) {
+        group.cb[pixel / 2] = valid ? chroma(random) : 1023;
+        group.cr[pixel / 2] = valid ? chroma(random) : 1023;
+      }
     }
+    packV210(group, &picture.words[i * V210Group::WORDS]);
+  }
+  return picture;
+}
+
+Picture apply(Picture const &input, ColorCoding const &inputCoding,
+              ColorCoding const &outputCoding,
+              std::vector<float4> const &entries, std::uint32_t size) {
+  auto output = Picture{input.width, input.height};
+  std::ranges::fill(output.words, 0xffffffffU);
+  auto const step = LutStep{
+      input.words.data(),     output.words.data(), inputCoding, outputCoding,
+      {entries.data(), size}, input.width,         input.groups};
+  for (auto line = 0U; line < input.height; ++line) {
+    for (auto group = 0U; group < input.groups; ++group) {
+      applyLutToGroup(step, line, group);
+    }
+  }
+  return output;
+}
+
+struct Pixel {
+  std::uint32_t y;
+  std::uint32_t cb;
+  std::uint32_t cr;
+};
+
+// Reads the samples with the word and bit positions of the v210 definition.
+Pixel pixelAt(Picture const &picture, std::uint32_t line, std::uint32_t x) {
+  // Cb0 Y0 Cr0 Y1 | Cb1 Y2 Cr1 Y3 | Cb2 Y4 Cr2 Y5
+  auto const sample = [&](std::uint32_t position) {
+    auto const index = x / 6 * 12 + position;
+    return (picture.words[std::size_t{line} * picture.groups * 4 + index / 3]
+            >> (index % 3 * 10))
+           & 0x3ffU;
+  };
+  auto const pair = x % 6 / 2 * 4;
+  return {sample(pair + 1 + x % 2 * 2), sample(pair), sample(pair + 2)};
+}
+
+void testV210() {
+  std::uint32_t const words[]
+      = {1U | (2U << 10) | (3U << 20), 4U | (5U << 10) | (6U << 20),
+         7U | (8U << 10) | (9U << 20), 10U | (11U << 10) | (12U << 20)};
+  auto const group = unpackV210(words);
+  std::uint32_t const y[] = {2, 4, 6, 8, 10, 12};
+  std::uint32_t const cb[] = {1, 5, 9};
+  std::uint32_t const cr[] = {3, 7, 11};
+  check(std::ranges::equal(group.y, y) && std::ranges::equal(group.cb, cb)
+            && std::ranges::equal(group.cr, cr),
+        "unpack");
+  std::uint32_t packed[4];
+  packV210(group, packed);
+  check(std::ranges::equal(packed, words), "pack");
+}
+
+void testColor() {
+  auto const codes
+      = [](ColorCoding const &coding, Rgb const &color, Pixel const &expected) {
+          auto const result = toYcbcr(coding, color);
+          return toSample(coding, result.y) == expected.y
+                 && toSample(coding, result.cb) == expected.cb
+                 && toSample(coding, result.cr) == expected.cr;
+        };
+  auto const bt709 = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
+  check(codes(bt709, {0, 0, 0}, {64, 512, 512}), "black");
+  check(codes(bt709, {1, 1, 1}, {940, 512, 512}), "white");
+  check(codes(bt709, {1, 0, 0}, {250, 409, 960}), "red in BT709");
+  check(codes(bt709, {9, 9, 9}, {1019, 512, 512}), "narrow maximum");
+  check(codes(bt709, {-9, -9, -9}, {4, 512, 512}), "narrow minimum");
+  check(codes(coding(IX_COLORSPACE_BT2020, IX_RANGE_NARROW), {1, 0, 0},
+              {294, 387, 960}),
+        "red in BT2020");
+  auto const full = coding(IX_COLORSPACE_BT709, IX_RANGE_FULL);
+  check(codes(full, {1, 1, 1}, {1023, 512, 512})
+            && codes(full, {0, 0, 0}, {0, 512, 512}),
+        "full range");
+  check(codes(coding(IX_COLORSPACE_BT709, IX_RANGE_FULLPROTECT), {1, 1, 1},
+              {1019, 512, 512}),
+        "protected range");
+  check(toSample(bt709, std::numeric_limits<float>::quiet_NaN()) == 4, "NaN");
+
+  for (auto const colorspace : {IX_COLORSPACE_BT601, IX_COLORSPACE_BT709,
+                                IX_COLORSPACE_BT2020, IX_COLORSPACE_BT2100}) {
+    for (auto const range :
+         {IX_RANGE_NARROW, IX_RANGE_FULL, IX_RANGE_FULLPROTECT}) {
+      auto const both = coding(colorspace, range);
+      auto const color = Rgb{0.2F, 0.7F, 0.4F};
+      check(close(toRgb(both, toYcbcr(both, color)), color),
+            "conversion in both directions");
+    }
+  }
+}
+
+void testLookUp() {
+  auto const identity = [](Rgb const &color) { return color; };
+  for (auto const size : {2U, 17U, 65U}) {
+    auto const entries = makeLut(size, identity);
+    auto const lut = Lut{entries.data(), size};
+    auto random = std::mt19937{1};
+    auto value = std::uniform_real_distribution<float>{0, 1};
+    for (auto i = 0; i < 1000; ++i) {
+      auto const color = Rgb{value(random), value(random), value(random)};
+      check(close(lookUp(lut, color), color), "identity");
+    }
+    check(close(lookUp(lut, {-1, 2, 1}), {0, 1, 1}), "limits");
+    check(close(lookUp(lut, {std::numeric_limits<float>::quiet_NaN(), 0.5F, 0}),
+                {0, 0.5F, 0}),
+          "NaN");
+  }
+
+  // A linear function has no error between the entries.
+  auto const linear = [](Rgb const &c) {
+    return Rgb{0.5F * c.g + 0.1F, c.b - c.r, 0.2F * c.r + 0.3F * c.b};
+  };
+  auto const entries = makeLut(5, linear);
+  auto const color = Rgb{0.33F, 0.81F, 0.57F};
+  check(close(lookUp({entries.data(), 5}, color), linear(color)),
+        "linear function");
+}
+
+void testIdentity() {
+  auto const entries = makeLut(33, [](Rgb const &color) { return color; });
+  for (auto const width : {1920U, 1280U, 50U, 7U}) {
+    auto const input = randomPicture(width, 4);
+    auto const narrow = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
+    auto const output = apply(input, narrow, narrow, entries, 33);
+    for (auto line = 0U; line < input.height; ++line) {
+      for (auto x = 0U; x < input.groups * V210Group::PIXELS; ++x) {
+        auto const [y, cb, cr] = pixelAt(output, line, x);
+        auto const expected
+            = x < width ? pixelAt(input, line, x) : Pixel{0, 0, 0};
+        // The last chroma samples of an odd width belong to its last pixel.
+        auto const sameChroma = (x == width && width % 2 == 1)
+                                || (cb == expected.cb && cr == expected.cr);
+        check(y == expected.y && sameChroma,
+              "identity with the width " + std::to_string(width));
+      }
+    }
+  }
+}
+
+// Compares with a calculation without a LUT.
+void testReference() {
+  auto const curve = [](Rgb const &c) {
+    return Rgb{std::pow(c.r, 0.8F), std::pow(0.9F * c.g + 0.1F * c.r, 1.3F),
+               std::pow(c.b, 1.1F)};
+  };
+  auto const input = randomPicture(1280, 8);
+  auto const from = coding(IX_COLORSPACE_BT2100, IX_RANGE_NARROW);
+  auto const to = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
+  auto const output = apply(input, from, to, makeLut(33, curve), 33);
+  auto const near = [](std::uint32_t sample, float expected) {
+    return std::abs(static_cast<float>(sample) - expected) <= 1;
+  };
+  for (auto line = 0U; line < input.height; ++line) {
+    for (auto x = 0U; x < input.width; ++x) {
+      auto const pixel = pixelAt(input, line, x);
+      auto const next = x % 2 == 1 && x + 1 < input.width
+                            ? pixelAt(input, line, x + 1)
+                            : pixel;
+      auto const color = Ycbcr{static_cast<float>(pixel.y),
+                               static_cast<float>(pixel.cb + next.cb) / 2,
+                               static_cast<float>(pixel.cr + next.cr) / 2};
+      auto const expected = toYcbcr(to, curve(toRgb(from, color)));
+      auto const result = pixelAt(output, line, x);
+      check(near(result.y, expected.y), "luma of the reference");
+      check(
+          x % 2 == 1
+              || (near(result.cb, expected.cb) && near(result.cr, expected.cr)),
+          "chroma of the reference");
+    }
+  }
+}
+} // namespace
+
+int main() {
+  try {
+    testV210();
+    testColor();
+    testLookUp();
+    testIdentity();
+    testReference();
+    return 0;
+  } catch (std::exception const &exception) {
+    std::fprintf(stderr, "failed: %s\n", exception.what());
+    return 1;
+  }
 }

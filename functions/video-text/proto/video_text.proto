@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package ix.video_text.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  // The format of the input and the output.
+  ix.v1.VideoFormat format = 1;
+  // The number of rows of the table `fields`.
+  optional uint32 field_count = 2 [(ix.default) = "16", (ix.min) = 1, (ix.max) = 256];
+  // The size of the em square in pixels for each size that the function can draw. At least one.
+  repeated uint32 font_sizes = 3 [(ix.max_count) = 8, (ix.min) = 4, (ix.max) = 512];
+}
+
+message Params {
+  option (ix.native) = true;
+
+  // The input is copied without text if this is false.
+  optional bool visible = 1 [(ix.default) = "true"];
+  CueStyle cues = 2;
+  // Is added to the TAI time of the grain to get the time that a clock shows. It contains the leap
+  // seconds and the time zone. The default is UTC as of 2026.
+  optional int32 clock_offset_s = 3 [(ix.default) = "-37", (ix.min) = -86400, (ix.max) = 86400];
+}
+
+// How the asset `cues` is shown.
+message CueStyle {
+  // The TAI time in nanoseconds of the position 0 in the cue sheet.
+  optional uint64 start = 1 [(ix.default) = "0"];
+  // The position in `font_sizes`.
+  optional uint32 size_index = 2 [(ix.default) = "0", (ix.max) = 7];
+  Color color = 3;
+  // The number of pixels between the baseline of the last line and the lower edge of the picture. The
+  // lines are centered horizontally.
+  optional uint32 bottom = 4 [(ix.default) = "100", (ix.max) = 16384];
+}
+
+// R'G'B' with the transfer characteristic of the video. 0 is black and 1 is the nominal white.
+message Color {
+  optional float red = 1 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  optional float green = 2 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  optional float blue = 3 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+  optional float opacity = 4 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+}
+
+enum Source {
+  SOURCE_UNSPECIFIED = 0;
+  // The field `text`.
+  SOURCE_TEXT = 1;
+  // The time of the grain as HH:MM:SS. See `Params.clock_offset_s`.
+  SOURCE_CLOCK = 2;
+}
+
+enum Align {
+  ALIGN_UNSPECIFIED = 0;
+  // `Field.x` is the left edge of each line.
+  ALIGN_LEFT = 1;
+  ALIGN_CENTER = 2;
+  // `Field.x` is the right edge of each line.
+  ALIGN_RIGHT = 3;
+}
+
+// A row of the table `fields`. A field with a higher index is drawn on top. A field without text is
+// not drawn.
+message Field {
+  option (ix.native) = true;
+
+  // UTF-8. A line feed starts a new line.
+  optional string text = 1 [(ix.default) = "", (ix.max_length) = 255];
+  // The position in pixels. `y` is the baseline of the first line. Text outside of the picture is cut off.
+  optional int32 x = 2 [(ix.default) = "0", (ix.min) = -16384, (ix.max) = 16384];
+  optional int32 y = 3 [(ix.default) = "0", (ix.min) = -16384, (ix.max) = 16384];
+  optional Align align = 4 [(ix.default) = "ALIGN_LEFT"];
+  // The position in `font_sizes`.
+  optional uint32 size_index = 5 [(ix.default) = "0", (ix.max) = 7];
+  Color color = 6;
+  optional Source source = 7 [(ix.default) = "SOURCE_TEXT"];
+}
+
+// The asset `cues`. The cues are in the order of their times and do not overlap.
+message CueSheet {
+  option (ix.native) = true;
+
+  repeated Cue cues = 1 [(ix.max_count) = 1000];
+}
+
+message Cue {
+  // Milliseconds after `CueStyle.start`. The cue is not visible anymore at the end.
+  optional uint32 start_ms = 1;
+  optional uint32 end_ms = 2;
+  // UTF-8. A line feed starts a new line.
+  optional string text = 3 [(ix.max_length) = 255];
+}

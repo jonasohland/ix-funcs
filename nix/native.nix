@@ -1,6 +1,7 @@
 # Static libraries with all C++ and CUDA code of the repository.
 {
   lib,
+  clang-tools,
   cudaPackages,
   cmake,
   ninja,
@@ -14,6 +15,7 @@ cudaPackages.backendStdenv.mkDerivation {
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
+      ../.clang-format
       ../CMakeLists.txt
       ../cmake
       ../proto
@@ -38,6 +40,8 @@ cudaPackages.backendStdenv.mkDerivation {
     ninja
     cudaPackages.cuda_nvcc
     ix-codegen
+    # ix-codegen formats the headers with clang-format.
+    clang-tools
   ];
 
   buildInputs = [ cudaPackages.cuda_cudart ];

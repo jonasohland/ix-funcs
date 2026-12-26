@@ -1,4 +1,6 @@
 find_program(IX_CODEGEN ix-codegen REQUIRED)
+# ix-codegen starts it.
+find_program(CLANG_FORMAT clang-format REQUIRED)
 
 # ix_add_proto(<target> <directory> <file>...)
 #
@@ -15,7 +17,7 @@ function(ix_add_proto target directory)
         add_custom_command(
             OUTPUT ${output}/${header}
             COMMAND ${IX_CODEGEN} --out ${output} --include ${directory} --include ${PROJECT_SOURCE_DIR}/proto ${proto}
-            DEPENDS ${IX_CODEGEN} ${directory}/${proto} ${imports}
+            DEPENDS ${IX_CODEGEN} ${PROJECT_SOURCE_DIR}/.clang-format ${directory}/${proto} ${imports}
             VERBATIM
         )
         list(APPEND headers ${output}/${header})

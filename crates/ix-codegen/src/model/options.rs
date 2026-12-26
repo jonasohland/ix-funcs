@@ -81,8 +81,8 @@ impl FieldOptions {
         if is_repeated(field) {
             return Err("repeated string and bytes fields are not supported");
         }
-        if self.default.is_some() {
-            return Err("(ix.default) is not supported for string and bytes");
+        if self.default.is_some() && field.kind() == Kind::Bytes {
+            return Err("(ix.default) is not supported for bytes");
         }
         Ok(())
     }

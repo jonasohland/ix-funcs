@@ -71,7 +71,7 @@ impl MediaFunction for Offsets {
     type Params = proto::Params;
 
     fn setup(config: &ix_testing_config, setup: &mut Setup<ix_testing_params>) -> Result<()> {
-        let offsets = setup.table::<proto::Offset>("offsets", 4)?;
+        let offsets = setup.table::<proto::Offset>("offsets", 4, |_| Ok(()))?;
         follow(setup, &config.format, vec![offsets.id()], vec![], Offsets(offsets))
     }
 }

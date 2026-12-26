@@ -1,8 +1,8 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. `video-lut` is implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. `video-lut` and `video-text` are implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
-`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are only tested with Rust processors and in `native/test/processor`, not with a C++ processor on a GPU.
+`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are only tested with Rust processors, such as `video-text`, and in `native/test/processor`, not with a C++ processor on a GPU.
 
 ## Overview
 
@@ -11,17 +11,17 @@ The order is the recommended one.
 | Function | Purpose | Main features under test | Work needed first |
 |---|---|---|---|
 | `video-lut` | Applies a 3D LUT on the GPU | Raw assets in C++, required and optional slots, scheduled change between two assets | Nothing, it is implemented |
-| `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Defaults for strings in table rows |
+| `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Nothing, it is implemented |
 | `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Audio inputs and outputs, loops with blocks |
 | `video-scale` | Makes two smaller versions of a source on the GPU | Input with several formats, several outputs | A limit for the grain rate in `Accepts::UpTo` |
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | `timeline`, loops with several inputs |
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | The same as `video-mixer`, and `Select::Latest` |
 
-`video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` tests the most management features that exist today, and its tests need no GPU. `audio-matrix` needs audio in the core, but not `timeline`. `video-scale` can wait until the multiviewer needs its scaler.
+`video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` needs audio in the core, but not `timeline`. `video-scale` can wait until the multiviewer needs its scaler.
 
 ## Functions
 
-The messages are sketches, except those of `video-lut`. Field numbers, limits and defaults are left out.
+The messages are sketches, except those of `video-lut` and `video-text`. Field numbers, limits and defaults are left out.
 
 ### video-lut
 
@@ -50,17 +50,31 @@ Tests:
 
 Draws text into video: scores and other data fields, open subtitles, a clock, or the name of a source.
 
-- Input and output: `input` and `output`, both on the host.
-- Config: `{VideoFormat format; uint32 field_count; repeated uint32 font_sizes}`.
-- Parameters: `{bool visible; uint64 cue_start; uint32 cue_size_index; Color color}`. `check_params` compares `cue_size_index` with `font_sizes`.
-- Tables: `fields` with `Field {string text; x; y; uint32 size_index; Color color; Source source = TEXT | CLOCK}`. One update can change several fields together, for example a score and its label.
-- Assets: `font` is required. It is a `Bundle` that `asset_object` loads into a glyph cache. `cues` is optional. It is loaded with `asset_message` and has up to about 1000 entries `Cue {start_ms; end_ms; text}`.
+- Input and output: `input` and `output`, both on the host and with the same format.
+- Config: `{VideoFormat format; uint32 field_count; repeated uint32 font_sizes}`. There are 1 to 256 fields and 1 to 8 sizes. A size is the size of the em square in pixels.
+- Parameters: `{bool visible; CueStyle cues {start; size_index; color; bottom}; int32 clock_offset_s}`.
+- Tables: `fields` with `Field {string text; x; y; Align align; uint32 size_index; Color color; Source source = TEXT | CLOCK}`. One update can change several fields together, for example a score and its label.
+- Assets: `font` is required. It is a `Bundle` that `asset_object` loads. `cues` is optional. It is loaded with `asset_message` and has up to 1000 entries `Cue {start_ms; end_ms; text}`. The complete definitions are in `video_text.proto`.
 
-The processor is in Rust, because a C++ processor does not get the objects of `asset_object` and needs an input or output on the GPU. `prepare` selects the cue from the time of the tick. A crate that renders fonts is a new dependency.
+A `size_index` that the config does not have is rejected, in the parameters and in the rows. Cues that overlap or are not in the order of their times are rejected too.
 
-Until table rows can have strings with a default, `text` could be a `repeated` message with at most one entry. The default for strings is the better solution, because the multiviewer also needs it.
+The clock shows the TAI time of the grain plus `clock_offset_s`, which contains the leap seconds and the time zone. The control plane changes it with the schedule, for example at the start of summer time. The default is UTC as of 2026.
 
-Test: the glyphs of a test font are filled rectangles on whole pixels, so the test can calculate the expected output. The test runs in `cargo test` with `mock-control-plane` and `ix-testing`.
+The processor is in Rust, because a C++ processor does not get the objects of `asset_object` and needs an input or output on the GPU. `prepare` selects the cue from the time of the tick.
+
+When a font is loaded, all its characters are drawn in all sizes with the crate `ab_glyph`, so that the loop does not draw outlines or allocate memory. The glyphs have at most 256 MiB, and a font that needs more is rejected. A font for Chinese or Japanese must therefore be reduced to the characters that are needed, or used with small sizes. A character is drawn with the first font in the bundle that has it. The first font also has the glyph for unknown characters.
+
+The processor copies the input to the output and then blends each line of text. The coverage of Cb and Cr is the average of three pixels with the weights 1, 2 and 1. The color is R'G'B' with the transfer characteristic of the video.
+
+These things are not implemented:
+
+- Kerning, ligatures and scripts that need shaping, such as Arabic. Each character has one glyph, and combining characters are not joined with the character before them.
+- A box or an outline behind the text. White text is hard to read on a bright picture.
+- Line breaks. The control plane puts a line feed into the text.
+
+The median time for a 1080p grain with 16 fields and two lines of subtitles was 0.5 ms on the aarch64 development machine, from the commit of the input to the commit of the output. DejaVu Sans with three sizes was loaded in about 0.1 s.
+
+Test: `cargo test -p video-text` runs the function with the library of `mock-control-plane` and `ix-testing`. The glyphs of the test font are filled rectangles on whole pixels, so the test calculates the expected output and compares all samples. There is no test in pods.
 
 ### audio-matrix
 
@@ -154,9 +168,8 @@ These gaps were found by reading the code, not with tests.
 
 Needed for one of the functions:
 
-- Table rows cannot have text. Each field of a row needs a default, but `ix-codegen` rejects `(ix.default)` for strings and bytes. `video-text` and `multiviewer` need this.
 - `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. `video-scale` needs a limit for the rate.
-- The `mock-control-plane` program sends only default rows for tables. `test-pattern` has only 1080p50.
+- The `mock-control-plane` program sends only default rows for tables, so it cannot show the fields of `video-text`. The library can send all rows. `test-pattern` has only 1080p50.
 - A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. `video-lut` copies the input without a LUT, but the control plane does not get a message about it.
 
 Needed only for functions with several loops:
@@ -168,7 +181,6 @@ Needed only for functions with several loops:
 Independent of the functions:
 
 - If two asset slots have the same SHA-256, the function fetches the data twice.
-- `Setup::table` and `Setup::asset_message` have no check across fields. For example, a cue that ends before it starts is accepted.
 - While a table or a required asset is missing, a loop does not check its source, so a closed flow is not reported.
 - If the config changes and the new state also has an unknown input, output or slot, the function finds this only after it has stopped the old instance. The planned manifests solve this.
-- `asset_message` returns the converted struct by value. A very large struct could overflow the stack. This has not been tested, and it limits the number of cues in `video-text`.
+- The conversion of table rows returns the C struct by value, so a row of some hundred kilobytes could overflow the stack.

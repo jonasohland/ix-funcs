@@ -305,7 +305,7 @@ cmake/  nix/  docs/
 The parts are built in this order:
 
 1. Cargo builds the generator. It parses `.proto` files itself, so `protoc` is not needed.
-2. CMake runs the generator for the C headers and builds static libraries.
+2. CMake runs the generator for the C headers and builds static libraries. The generator formats the headers with `clang-format` and the `.clang-format` of the repository.
 3. The `build.rs` of each function uses the same generator, which also runs `prost` and `bindgen`, and links the C++ libraries.
 4. Nix creates one image per function.
 

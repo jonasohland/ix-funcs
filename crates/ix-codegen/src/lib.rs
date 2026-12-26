@@ -28,6 +28,8 @@ pub enum Error {
     Unsupported { name: String, reason: String },
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
+    #[error("clang-format: {0}")]
+    ClangFormat(String),
     #[error("bindgen: {0}")]
     Bindgen(String),
 }
