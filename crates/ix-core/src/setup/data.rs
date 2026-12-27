@@ -43,14 +43,15 @@ impl<Params> Setup<Params> {
     }
 
     /// A slot for raw data, which the message `Info` describes. `size` returns the number of bytes that
-    /// the data must have for a description. Slots on the GPU are not implemented.
+    /// the data must have for a description, or an error whose path starts in the description. Slots on the
+    /// GPU are not implemented.
     pub fn asset<Info>(
         &mut self,
         name: &str,
         location: Location,
         max_size: usize,
         need: Need,
-        size: impl Fn(&Info::Native) -> u64 + Send + Sync + 'static,
+        size: impl Fn(&Info::Native) -> Result<u64, InvalidField> + Send + Sync + 'static,
     ) -> Result<Asset<Raw<Info::Native>>>
     where
         Info: Name + Default + ToNative<Native: Send + 'static>,

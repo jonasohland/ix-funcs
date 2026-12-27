@@ -33,7 +33,7 @@ fn a_loop_waits_for_its_required_assets() {
     write(&mut writer, 1000, 1);
     let mut setup = setup(&domain);
     let offset = setup
-        .asset::<Pattern>("offset", Location::Host, 8, Need::Required, |info| (info.width * info.height).into())
+        .asset::<Pattern>("offset", Location::Host, 8, Need::Required, |info| Ok((info.width * info.height).into()))
         .unwrap();
     follow(&mut setup, &format(), vec![], vec![offset.id()], AddAsset(offset)).unwrap();
     let mut function = Function::new(setup);

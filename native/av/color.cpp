@@ -1,5 +1,6 @@
 #include <ix/av/color.hpp>
 
+#include <cmath>
 #include <stdexcept>
 
 namespace ix::av {
@@ -55,5 +56,15 @@ ColorCoding colorCoding(ix_video_format const &format) {
   return colorCoding(ix_video_color{.colorspace = format.colorspace,
                                     .transfer = format.transfer,
                                     .range = format.range});
+}
+
+Ink ink(ColorCoding const &coding, ix_color const &color) {
+  auto const [y, cb, cr]
+      = toYcbcr(coding, {color.red, color.green, color.blue});
+  auto const sample = [&coding](float value) {
+    return static_cast<float>(toSample(coding, value));
+  };
+  return {{sample(y), sample(cb), sample(cr)},
+          std::fmin(std::fmax(color.opacity, 0.0F), 1.0F)};
 }
 } // namespace ix::av

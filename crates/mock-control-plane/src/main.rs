@@ -2,8 +2,6 @@
 //!
 //!     mock-control-plane <address> [--assets=<directory>] <identity>=<states>...
 //!
-//! All rows of tables have their defaults.
-//!
 //! The files in the directory are the data of the assets. A state has the SHA-256 of a file in Base64.
 //!
 //! The states are JSON text, or `@` and the path of a file with it. The text has one state, or a list
@@ -11,19 +9,20 @@
 //!
 //!     [{"after": 0, "state": {...}}, {"after": 5, "state": {...}}]
 //!
+//! A step can also change rows of tables, with or without a state. The value is the complete row:
+//!
+//!     {"after": 5, "rows": [{"table": "sources", "index": 0, "value": {"@type": "...", "label": "A"}}]}
+//!
+//! A function gets a snapshot with the newest rows when it calls Watch, and then only the rows of each
+//! later step. Rows that are in no step have their defaults. The rows belong to the identity, so they stay
+//! the same if a state has another instance.
+//!
 //! The TAI time of a schedule entry can be relative to the start, for example `"time": "+7.5"`. A
-//! function that connects later gets the newest step. SIGTERM ends the program.
+//! function that connects later gets the newest state. SIGTERM ends the program.
 
-use std::{
-    collections::HashMap,
-    error::Error,
-    net::SocketAddr,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashMap, error::Error, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-use ix_control::v1::{DesiredState, TableUpdate};
+use ix_control::v1::DesiredState;
 use mock_control_plane::{ControlPlane, Fetch, Session, Step, Watch, steps_from_json};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -110,7 +109,7 @@ async fn main() -> Result<()> {
                 tokio::spawn(serve(session, steps.clone(), start));
             }
             watch = control_plane.accept_watch() => {
-                tokio::spawn(send_defaults(watch));
+                tokio::spawn(send_rows(watch, steps.clone(), start));
             }
             fetch = control_plane.accept_fetch() => {
                 tokio::spawn(send_asset(fetch, assets.clone()));
@@ -119,13 +118,12 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn send_defaults(watch: Watch) {
+async fn send_rows(watch: Watch, steps: Arc<HashMap<String, Vec<Step>>>, start: Instant) {
     tracing::info!("{:?}", watch.request);
-    // Versions must increase, also after a restart of this program.
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let snapshot = TableUpdate { version: now.as_nanos() as u64, snapshot: true, ..TableUpdate::default() };
-    if watch.send(snapshot).await.is_ok() {
-        watch.closed().await;
+    let identity = &watch.request.identity;
+    let steps = steps.get(identity).map_or(&[][..], Vec::as_slice);
+    if let Err(status) = watch.send_rows(steps, start).await {
+        tracing::warn!("{identity}: {status}");
     }
 }
 
@@ -144,21 +142,20 @@ async fn send_asset(fetch: Fetch, assets: Arc<HashMap<Vec<u8>, PathBuf>>) {
 async fn serve(mut session: Session, steps: Arc<HashMap<String, Vec<Step>>>, start: Instant) {
     let identity = session.registration.identity.clone();
     tracing::info!("{identity}: {:?}", session.registration);
-    let unknown = [Step { after: Duration::ZERO, state: DesiredState::default() }];
-    let steps = steps.get(&identity).map_or_else(
-        || {
+    let states: Vec<(Duration, DesiredState)> = match steps.get(&identity) {
+        Some(steps) => steps.iter().filter_map(|step| Some((step.after, step.state.clone()?))).collect(),
+        None => {
             tracing::warn!("{identity}: there is no state for this identity");
-            &unknown[..]
-        },
-        Vec::as_slice,
-    );
-    let old = steps.iter().take_while(|step| step.after <= start.elapsed()).count();
-    let mut steps = steps[old.saturating_sub(1)..].iter().peekable();
+            vec![(Duration::ZERO, DesiredState::default())]
+        }
+    };
+    let old = states.iter().take_while(|(after, _)| *after <= start.elapsed()).count();
+    let mut states = states.into_iter().skip(old.saturating_sub(1)).peekable();
     loop {
-        let next = steps.peek().map(|step| start + step.after);
+        let next = states.peek().map(|(after, _)| start + *after);
         tokio::select! {
-            () = async { sleep_until(next.expect("there is another step")).await }, if next.is_some() => {
-                let state = steps.next().expect("there is another step").state.clone();
+            () = async { sleep_until(next.expect("there is another state")).await }, if next.is_some() => {
+                let (_, state) = states.next().expect("there is another state");
                 log_state(&identity, &state);
                 if session.send(state).await.is_err() {
                     break;

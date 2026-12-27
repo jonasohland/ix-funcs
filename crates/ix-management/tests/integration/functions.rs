@@ -102,7 +102,7 @@ impl MediaFunction for WithAssets {
 
     fn setup(config: &ix_testing_config, setup: &mut Setup<ix_testing_params>) -> Result<()> {
         let pattern = setup.asset::<proto::Pattern>("pattern", Location::Host, 1 << 22, Need::Required, |info| {
-            u64::from(info.width) * u64::from(info.height)
+            Ok(u64::from(info.width) * u64::from(info.height))
         })?;
         let text = setup.asset_object("text", 100, Need::Optional, |data| {
             String::from_utf8(data.into()).map_err(|error| InvalidField::new("text", error.to_string()))

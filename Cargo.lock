@@ -901,6 +901,7 @@ dependencies = [
  "ix-logging",
  "libc",
  "prost-reflect",
+ "prost-types",
  "protox",
  "serde_json",
  "sha2",
@@ -915,6 +916,23 @@ name = "multimap"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
+
+[[package]]
+name = "multiviewer"
+version = "0.1.0"
+dependencies = [
+ "ix-av",
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-processor",
+ "ix-proto",
+ "ix-testing",
+ "prost",
+ "tokio",
+]
 
 [[package]]
 name = "mxl"
@@ -1442,8 +1460,10 @@ dependencies = [
 name = "test-pattern"
 version = "0.1.0"
 dependencies = [
+ "ix-control",
  "ix-core",
  "ix-proto",
+ "prost",
 ]
 
 [[package]]

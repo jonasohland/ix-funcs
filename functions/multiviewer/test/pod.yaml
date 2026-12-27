@@ -1,0 +1,203 @@
+# Template for run.sh, which replaces the names between @ characters.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: multiviewer-@NODE@
+  labels:
+    app.kubernetes.io/name: multiviewer-test
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/hostname: @NODE@
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: domain
+      emptyDir:
+        medium: Memory
+        sizeLimit: 1Gi
+    - name: assets
+      configMap:
+        name: multiviewer-test
+    - name: background
+      emptyDir:
+        sizeLimit: 16Mi
+  initContainers:
+    - name: background
+      image: @PATTERN_IMAGE@
+      # The image is imported into containerd on the node. There is no registry.
+      imagePullPolicy: Never
+      args: [picture, /background/picture, "@BACKGROUND@"]
+      securityContext: &security
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - { name: background, mountPath: /background }
+    # Kubernetes sends SIGTERM to the containers with `restartPolicy: Always` when the others have ended.
+    - name: control-plane
+      image: @CONTROL_PLANE_IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args:
+        - 127.0.0.1:50051
+        - --assets=/assets
+        - --assets=/background
+        - |-
+          multiviewer=[
+            {
+              "after": 0,
+              "state": {
+                "revision": 1,
+                "instance": {
+                  "name": "multiviewer",
+                  "outputs": [{"output": "output", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac10"}],
+                  "config": {
+                    "@type": "type.googleapis.com/ix.multiviewer.v1.Config",
+                    "format": {
+                      "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                    },
+                    "maxInput": {"width": 1920, "height": 1080},
+                    "fontSizes": [32]
+                  },
+                  "connections": [
+                    {"input": "input_1", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac01"},
+                    {"input": "input_2", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac02"},
+                    {"input": "input_3", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac03"}
+                  ],
+                  "schedule": [
+                    {
+                      "params": {
+                        "@type": "type.googleapis.com/ix.multiviewer.v1.Params",
+                        "tiles": [
+                          {
+                            "input": 1, "area": {"x": 0, "y": 0, "width": 0.5, "height": 0.5},
+                            "border": {"thickness": 8, "color": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                          },
+                          {
+                            "input": 2, "area": {"x": 0.5, "y": 0, "width": 0.5, "height": 0.5},
+                            "border": {"thickness": 8, "color": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                          },
+                          {
+                            "input": 3, "area": {"x": 0, "y": 0.5, "width": 0.5, "height": 0.5},
+                            "border": {"thickness": 8, "color": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "time": "+14",
+                      "params": {
+                        "@type": "type.googleapis.com/ix.multiviewer.v1.Params",
+                        "tiles": [
+                          {
+                            "input": 2, "area": {"x": 0, "y": 0, "width": 0.5, "height": 0.5},
+                            "border": {"thickness": 8, "color": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                          },
+                          {
+                            "input": 3, "area": {"x": 0.5, "y": 0, "width": 0.5, "height": 0.5},
+                            "border": {"thickness": 8, "color": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                          },
+                          {
+                            "input": 1, "area": {"x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5},
+                            "border": {"thickness": 8, "color": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "assets": [
+                    {"slot": "font", "sha256": "@FONT_SHA256@", "size": @FONT_SIZE@},
+                    {
+                      "slot": "background", "sha256": "@BACKGROUND_SHA256@", "size": 5529600,
+                      "info": {
+                        "@type": "type.googleapis.com/ix.multiviewer.v1.Background", "width": 1920, "height": 1080
+                      }
+                    }
+                  ]
+                }
+              },
+              "rows": [
+                {
+                  "table": "sources", "index": 0,
+                  "value": {"@type": "type.googleapis.com/ix.multiviewer.v1.Source", "label": "CAM 1"}
+                },
+                {
+                  "table": "sources", "index": 1,
+                  "value": {"@type": "type.googleapis.com/ix.multiviewer.v1.Source", "label": "███"}
+                }
+              ]
+            },
+            {
+              "after": 11,
+              "rows": [
+                {
+                  "table": "sources", "index": 0,
+                  "value": {
+                    "@type": "type.googleapis.com/ix.multiviewer.v1.Source",
+                    "label": "CAM 1", "tally": "TALLY_RED", "alarm": true
+                  }
+                }
+              ]
+            }
+          ]
+      securityContext: *security
+      volumeMounts:
+        - { name: assets, mountPath: /assets }
+        - { name: background, mountPath: /background }
+    - name: multiviewer
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: multiviewer }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+      securityContext: *security
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts: &domain
+        - { name: domain, mountPath: /domain }
+  containers:
+    - name: writer-a
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac01, "1250", "@A@"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: writer-b
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac02, "1250", "@B@", --format=1280x720@50]
+      securityContext: *security
+      volumeMounts: *domain
+    # Ends after the layout has changed.
+    - name: writer-c
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac03, "375", "@C@", --format=1920x1080@25]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: check
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args:
+        [
+          check-areas, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3ac10, "50",
+          "@PICTURE_1@",
+          "@PICTURE_2@",
+          "@PICTURE_3@",
+          "@PICTURE_4@",
+        ]
+      securityContext: *security
+      volumeMounts: *domain

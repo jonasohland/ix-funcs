@@ -2,7 +2,7 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
 
 These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
@@ -146,7 +146,7 @@ The loop takes a new copy first and then reads the queue. The management layer n
 There are four kinds of asset slots:
 
 ```rust
-let lut = setup.asset::<proto::Lut>("lut", Location::Host, MAX_LUT_SIZE, Need::Required, |lut| lut_size(lut))?;
+let lut = setup.asset::<proto::Lut>("lut", Location::Host, MAX_LUT_SIZE, Need::Required, |lut| Ok(lut_size(lut)))?;
 let zones = setup.asset_message::<proto::Zones>("zones", MAX_ZONES_SIZE, Need::Optional, |zones| check_zones(zones))?;
 let atlas = setup.asset_converted("font", MAX_FONT_SIZE, Need::Required, |data| draw_atlas(data))?;
 let cues = setup.asset_object("cues", MAX_CUES_SIZE, Need::Optional, CueSheet::load)?;
@@ -163,7 +163,7 @@ A loop lists the `id()` of its slots in `assets`, and each slot belongs to one l
 
 A loop has no ticks while one of its required slots is empty. An optional slot can be empty, so `prepare` and the processor must handle this.
 
-The last argument of `asset` returns the number of bytes that the data must have for a description. The size in the desired state is compared with it before the transfer, so a processor can calculate positions in the data from the description. The data starts at an address that is a multiple of 64.
+The last argument of `asset` returns the number of bytes that the data must have for a description, or an error if the function cannot use the description. The size in the desired state is compared with it before the transfer, so a processor can calculate positions in the data from the description. The data starts at an address that is a multiple of 64.
 
 The last argument of `asset_message` checks rules across several fields, as for a table. The struct is allocated on the heap, so it can be large.
 
@@ -620,11 +620,11 @@ On stop, each loop ends after its current tick. The core then drains the sinks. 
 
 - `timeline` loop with 16 video inputs, `Latest`, different formats and rates.
 - The loop starts at the time of the index and takes the newest grain of each flow. It never waits for a source.
-- A source stops: its last grain is shown, and its age increases. The processor decides when it shows a "no signal" message.
+- A source stops: its last grain is shown, and its age increases. The processor shows "NO SIGNAL" when the age is above a limit in the parameters.
 - An input with 25 grains per second is copied to the GPU 25 times per second, not 50.
 - A tile changes from 1080p to 2160p: the new format is accepted and fits into the allocated memory.
-- Audio level meters: separate audio inputs with `At`. The processor calculates the levels, keeps the state of the ballistics and draws the meter. The layout of a meter is a parameter, see the example in `c-api.md`.
-- A tile moves: `prepare` calculates its current area, and the processor draws it there.
+- Audio level meters, which `functions/multiviewer` does not have because a loop cannot have audio and video yet: separate audio inputs with `At`. The processor calculates the levels, keeps the state of the ballistics and draws the meter. The layout of a meter is a parameter, see the example in `c-api.md`.
+- A tile moves, which `functions/multiviewer` does not support: `prepare` calculates its current area, and the processor draws it there.
 
 ### Recorder
 

@@ -7,9 +7,12 @@
 #include <utility>
 #include <vector>
 
+#include <ix/av/gpu_canvas.hpp>
 #include <ix/av/gpu_planar.hpp>
 #include <ix/av/gpu_scaler.hpp>
+#include <ix/av/gpu_text.hpp>
 
+#include "../canvas_cases.hpp"
 #include "../planar_cases.hpp"
 #include "../scaler_cases.hpp"
 #include "../transition_cases.hpp"
@@ -210,6 +213,90 @@ void testTransitions(ix::Stream &stream) {
     }
   }
 }
+
+// Runs all tests, each on its own canvas, before it waits.
+template <typename Case, typename Run>
+void expectRounded(ix::Stream &stream, std::vector<Case> const &tests,
+                   std::vector<ExactSamples> const &expected, Run run) {
+  auto const noise = noiseCanvas();
+  auto const size = noise.size() * sizeof(std::int16_t);
+  auto buffers = std::deque<ix::av::GpuPlanarBuffer>{};
+  auto results = std::vector<Samples>(tests.size(), Samples(noise.size()));
+  for (auto i = std::size_t{0}; i < tests.size(); ++i) {
+    auto const canvas = buffers.emplace_back(CANVAS).frame();
+    stream.copy(canvas.y, noise.data(), size);
+    run(tests[i], tests[i].rectangle.in(canvas));
+    stream.copy(results[i].data(), canvas.y, size);
+  }
+  ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                "cudaStreamSynchronize");
+  for (auto i = std::size_t{0}; i < tests.size(); ++i) {
+    if (!isRounded(results[i], expected[i])) {
+      throw std::runtime_error{tests[i].name() + " is wrong"};
+    }
+  }
+}
+
+template <typename Case>
+std::vector<ExactSamples> expectedCanvases(std::vector<Case> const &tests) {
+  auto expected = std::vector<ExactSamples>(tests.size(), exactNoiseCanvas());
+  for (auto i = std::size_t{0}; i < tests.size(); ++i) {
+    tests[i].drawExpected(expected[i]);
+  }
+  return expected;
+}
+
+void testFill(ix::Stream &stream) {
+  auto const tests = fillCases();
+  expectRounded(stream, tests, expectedCanvases(tests),
+                [&stream](FillCase const &test, auto const &target) {
+                  if (test.border == 0) {
+                    ix::av::fill(stream, target, test.ink);
+                  } else {
+                    ix::av::drawBorder(stream, target, test.border, test.ink);
+                  }
+                });
+}
+
+void testConvertColor(ix::Stream &stream) {
+  auto const tests = convertCases();
+  expectRounded(stream, tests, expectedCanvases(tests),
+                [&stream](ConvertCase const &test, auto const &target) {
+                  ix::av::convertColor(stream, target,
+                                       ix::av::colorCoding(test.from),
+                                       ix::av::colorCoding(test.to));
+                });
+}
+
+// Draws all texts in each tick, and also more glyphs than the maximum.
+void testText(ix::Stream &stream) {
+  auto const atlas = TestAtlas{};
+  auto const coverage = ix::GpuMemory{atlas.coverage().size()};
+  stream.copy(coverage.data(), atlas.coverage().data(), coverage.size());
+  auto const tests = textCases();
+  for (auto const maxGlyphs : {1000U, 100U}) {
+    auto expected = std::vector<ExactSamples>{};
+    auto remaining = maxGlyphs;
+    for (auto const &test : tests) {
+      remaining -= test.drawExpected(
+          atlas, expected.emplace_back(exactNoiseCanvas()), remaining);
+    }
+    if ((remaining == 0) != (maxGlyphs == 100)) {
+      throw std::runtime_error{"the texts have a wrong number of glyphs"};
+    }
+    auto painter = ix::av::GpuTextPainter{maxGlyphs};
+    for (auto tick = 0; tick < 2; ++tick) {
+      painter.beginTick();
+      expectRounded(stream, tests, expected,
+                    [&](TextCase const &test, auto const &target) {
+                      painter.draw(
+                          stream, target, atlas.view(),
+                          static_cast<std::uint8_t const *>(coverage.data()),
+                          test.line, test.ink);
+                    });
+    }
+  }
+}
 } // namespace
 
 int main() {
@@ -226,6 +313,9 @@ int main() {
     testSharedBuffer(stream);
     testPlanar(stream);
     testTransitions(stream);
+    testFill(stream);
+    testConvertColor(stream);
+    testText(stream);
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

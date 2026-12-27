@@ -55,8 +55,10 @@ impl MediaFunction for VideoLut {
         let input = setup.video_input("input", Location::Gpu, Accepts::Only(config.input))?;
         let output = setup.video_output("output", Location::Gpu, &config.output)?;
         let max_size = lut_bytes(&MAX_LUT) as usize;
-        let a = setup.asset::<proto::Lut>("lut_a", Location::Host, max_size, Need::Required, lut_bytes)?;
-        let b = setup.asset::<proto::Lut>("lut_b", Location::Host, max_size, Need::Optional, lut_bytes)?;
+        let a =
+            setup.asset::<proto::Lut>("lut_a", Location::Host, max_size, Need::Required, |lut| Ok(lut_bytes(lut)))?;
+        let b =
+            setup.asset::<proto::Lut>("lut_b", Location::Host, max_size, Need::Optional, |lut| Ok(lut_bytes(lut)))?;
         let process = unsafe { Native::new(&*ix_video_lut(), config, setup.gpu()?) }?;
         setup.follow(
             input,

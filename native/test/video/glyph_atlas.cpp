@@ -17,12 +17,14 @@ void check(bool condition, std::string const &what) {
   }
 }
 
+constexpr ix_av_glyph glyph(float advance) { return {advance, 0, 0, 0, 0, 0}; }
+
 struct Data {
   std::int32_t lineHeights[2] = {20, 40};
   ix_av_character characters[3] = {{'a', 2}, {0xe9, 1}, {0x1f600, 2}};
   // The advance is 10 times the size plus the glyph.
-  ix_av_glyph glyphs[6] = {{.advance = 0},  {.advance = 1},  {.advance = 2},
-                           {.advance = 10}, {.advance = 11}, {.advance = 12}};
+  ix_av_glyph glyphs[6]
+      = {glyph(0), glyph(1), glyph(2), glyph(10), glyph(11), glyph(12)};
   std::uint8_t coverage[4] = {1, 2, 3, 4};
 };
 

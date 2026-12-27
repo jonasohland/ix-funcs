@@ -12,7 +12,7 @@ const RAW: Asset<Raw<<Rational as ToNative>::Native>> = Asset { id: AssetId(0), 
 const TEXT: Asset<String> = Asset { id: AssetId(1), value: PhantomData };
 
 fn definitions() -> [AssetDefinition; 2] {
-    let raw = AssetKind::raw::<Rational>(Location::Host, |info| info.numerator.into()).unwrap();
+    let raw = AssetKind::raw::<Rational>(Location::Host, |info| Ok(info.numerator.into())).unwrap();
     let text =
         |data: &[u8]| String::from_utf8(data.into()).map_err(|error| InvalidField::new("text", error.to_string()));
     [
@@ -53,8 +53,11 @@ fn checks_the_description() {
     let incomplete = Any::from_msg(&Rational::default()).unwrap();
     assert_eq!(error(&raw, 10, Some(incomplete)), "info.numerator: is missing");
     assert_eq!(error(&text, 10, Some(info(10))), "info: the slot has no description");
+    let wrong = AssetKind::raw::<Rational>(Location::Host, |_| Err(InvalidField::new("numerator", "is wrong")));
+    let wrong = AssetDefinition::new("wrong", 100, Need::Optional, wrong.unwrap()).unwrap();
+    assert_eq!(error(&wrong, 10, Some(info(10))), "info.numerator: is wrong");
     assert!(AssetDefinition::new("empty", 0, Need::Optional, AssetKind::message::<Rational>(|_| Ok(()))).is_err());
-    assert!(matches!(AssetKind::raw::<Rational>(Location::Gpu, |_| 1), Err(Error::Unsupported(_))));
+    assert!(matches!(AssetKind::raw::<Rational>(Location::Gpu, |_| Ok(1)), Err(Error::Unsupported(_))));
 }
 
 #[test]

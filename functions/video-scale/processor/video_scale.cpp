@@ -14,7 +14,7 @@ ix::av::PictureScaler scaler(ix::av::ScalerKernels const &kernels,
   return {kernels,
           {input.width, input.height},
           {output.width, output.height},
-          sampleLimits(input)};
+          ix::av::sampleLimits(input.range)};
 }
 } // namespace
 

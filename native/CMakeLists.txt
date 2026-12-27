@@ -8,8 +8,8 @@ target_include_directories(ix_gpu PUBLIC include)
 target_link_libraries(ix_gpu PUBLIC ix_proto ix_log CUDA::cudart_static)
 target_compile_definitions(ix_gpu PRIVATE IX_LOG_TARGET="ix_native::gpu")
 
-add_library(ix_av STATIC av/color.cpp av/copy.cpp av/gpu_planar.cu av/gpu_scaler.cu av/invert.cu av/lut.cu
-    av/transition.cu)
+add_library(ix_av STATIC av/color.cpp av/copy.cpp av/gpu_canvas.cu av/gpu_planar.cu av/gpu_scaler.cu av/gpu_text.cu
+    av/invert.cu av/lut.cu av/transition.cu)
 target_include_directories(ix_av PUBLIC av/include)
 target_link_libraries(ix_av PUBLIC ix_gpu ix_video)
 target_compile_definitions(ix_av PRIVATE IX_LOG_TARGET="ix_native::av")
@@ -28,6 +28,7 @@ add_library(ix_video STATIC
     av/scaler_kernels_avx2.cpp
     av/scaler_kernels_avx512.cpp
     av/scaler_kernels_neon.cpp
+    av/text_layout.cpp
     av/v210_kernels.cpp
     av/v210_kernels_avx2.cpp
     av/v210_kernels_neon.cpp

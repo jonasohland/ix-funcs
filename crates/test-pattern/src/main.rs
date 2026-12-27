@@ -1,10 +1,16 @@
-//! Writes and checks a 1080p50 v210 flow for tests of media functions.
+//! Writes and checks v210 flows, and creates assets, for tests of media functions.
 //!
-//!     test-pattern write <domain> <flow-id> <frames> [--colors|<color>]
+//!     test-pattern write <domain> <flow-id> <frames> [--colors|<color>] [--format=<format>]
 //!     test-pattern check <domain> <flow-id> <frames> [--inverted|--colors]
 //!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern check-mix <domain> <flow-id> <frames> <from> <to>
+//!     test-pattern check-areas <domain> <flow-id> <frames> <picture>... [--tolerance=<n>]
 //!     test-pattern compare <domain> <flow-id> <frames> <other-flow-id>
+//!     test-pattern picture <file> <color> [--format=<format>]
+//!     test-pattern bundle <file> <content>...
+//!
+//! A format is `<width>x<height>@<rate>`, for example `1280x720@50` or `1920x1080@60000/1001`. The default
+//! is `1920x1080@50`. The other commands read the format from the flow.
 //!
 //! With `--colors`, all samples are valid colors, so their RGB values are between 0 and 1.
 //!
@@ -16,42 +22,56 @@
 //! `check-mix` does the same, but the grains between both colors can each have any one color. It writes
 //! them as `mixed <index> <Y> <Cb> <Cr>`.
 //!
-//! `compare` checks that two flows with the same size have the same content. The size can be different
-//! from the pattern.
+//! `check-areas` checks rectangles that each have one color. A picture is a list of areas with spaces
+//! between them, for example `"0,0,960,540=black 960,0,960,540=200,400,600"`. An area is
+//! `<x>,<y>,<width>,<height>=<color>` in pixels, with an even x and width. The rest of the picture is not
+//! checked. The flow must have the pictures one after the other, without other grains between them, and the
+//! last one for the number of frames. Grains before the first picture are ignored. Each picture must begin
+//! within 30 seconds after the one before it. The command writes `picture <number> begins at the grain
+//! <index>, time <TAI time in nanoseconds>` for each of them. A sample can be different from the color by
+//! the tolerance, which is 0 by default.
+//!
+//! `compare` checks that two flows with the same size have the same content.
+//!
+//! `picture` writes one v210 picture, and `bundle` writes an `ix.control.v1.Bundle` with the files, for
+//! example fonts. Both are data of assets.
+
+mod areas;
+mod format;
 
 use std::{
     error::Error,
+    path::Path,
     sync::Arc,
     thread::sleep,
     time::{Duration, Instant},
 };
 
+use ix_control::v1::{Bundle, File};
 use ix_core::{
     Availability, Grain, Validity,
     mxl::Instance,
     sink::FlowSink,
     source::{FlowSource, Source},
-    video::{VideoFormat, to_definition},
+    video::{VideoFormat, VideoLayout, from_definition, to_definition},
 };
-use ix_proto::v1::native::{IX_COLORSPACE_BT709, IX_PIXEL_V210, IX_RANGE_NARROW, IX_TRANSFER_SDR, ix_rational};
+use prost::Message;
 
-const PERIOD: u64 = 20_000_000;
-const FORMAT: VideoFormat = VideoFormat {
-    pixel: IX_PIXEL_V210,
-    width: 1920,
-    height: 1080,
-    rate: ix_rational { numerator: 50, denominator: 1 },
-    colorspace: IX_COLORSPACE_BT709,
-    transfer: IX_TRANSFER_SDR,
-    range: IX_RANGE_NARROW,
+use crate::{
+    areas::{Picture, Sequence},
+    format::{index_at, parse_format, time_of},
 };
+
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(1);
 
 /// A v210 word has three 10-bit samples. The upper two bits are zero.
 const SAMPLE_BITS: u32 = 0x3fff_ffff;
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+/// Y, Cb and Cr.
+const BLACK: [u32; 3] = [64, 512, 512];
+
+type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 /// The content of a word depends on its position and on the index of the grain.
 #[derive(Clone, Copy, PartialEq)]
@@ -66,7 +86,7 @@ enum Pattern {
 }
 
 impl Pattern {
-    const BLACK: Self = Self::flat([64, 512, 512]);
+    const BLACK: Self = Self::flat(BLACK);
 
     const fn flat([y, cb, cr]: [u32; 3]) -> Self {
         Self::Flat([word([cb, y, cr]), word([y, cb, y]), word([cr, y, cb]), word([y, cr, y])])
@@ -74,16 +94,10 @@ impl Pattern {
 
     fn parse(color: &str) -> Result<Self> {
         match color {
-            "black" => return Ok(Self::BLACK),
-            "bits" => return Ok(Self::Bits),
-            _ => {}
+            "black" => Ok(Self::BLACK),
+            "bits" => Ok(Self::Bits),
+            _ => Ok(Self::flat(parse_color(color)?)),
         }
-        let samples = color.split(',').map(str::parse).collect::<std::result::Result<Vec<u32>, _>>()?;
-        let [y, cb, cr] = samples[..] else { return Err("a color does not have three samples".into()) };
-        if samples.iter().any(|sample| *sample > 1023) {
-            return Err("a sample is above 1023".into());
-        }
-        Ok(Self::flat([y, cb, cr]))
     }
 
     fn word(self, index: u64, position: usize) -> u32 {
@@ -114,6 +128,21 @@ impl Pattern {
     }
 }
 
+/// Reads `<Y>,<Cb>,<Cr>`.
+fn parse_color(color: &str) -> Result<[u32; 3]> {
+    let samples = parse_numbers(color)?;
+    if samples.iter().any(|sample| *sample > 1023) {
+        return Err("a sample is above 1023".into());
+    }
+    Ok(samples)
+}
+
+/// Reads numbers with commas between them.
+fn parse_numbers<const N: usize>(text: &str) -> Result<[u32; N]> {
+    let numbers = text.split(',').map(str::parse).collect::<std::result::Result<Vec<u32>, _>>()?;
+    numbers.try_into().map_err(|_| format!("{text} does not have {N} numbers").into())
+}
+
 const fn word([a, b, c]: [u32; 3]) -> u32 {
     a | b << 10 | c << 20
 }
@@ -121,13 +150,25 @@ const fn word([a, b, c]: [u32; 3]) -> u32 {
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match &arguments[..] {
+        ["picture", path, options @ ..] => return write_picture(path, options),
+        ["bundle", path, files @ ..] if !files.is_empty() => return write_bundle(path, files),
+        _ => {}
+    }
     let [command, domain, flow_id, frames, options @ ..] = &arguments[..] else { return usage() };
     let instance = || Instance::open(domain);
     let frames = frames.parse()?;
     match (*command, options) {
-        ("write", []) => write(instance()?, flow_id, frames, Pattern::Bits),
-        ("write", ["--colors"]) => write(instance()?, flow_id, frames, Pattern::Colors),
-        ("write", [color]) => write(instance()?, flow_id, frames, Pattern::parse(color)?),
+        ("write", options) => {
+            let (format, options) = split_option(options, "--format=");
+            let pattern = match options[..] {
+                [] => Pattern::Bits,
+                ["--colors"] => Pattern::Colors,
+                [color] => Pattern::parse(color)?,
+                _ => return usage(),
+            };
+            write(instance()?, flow_id, frames, pattern, &parse_format(format)?)
+        }
         ("check", []) => check(instance()?, flow_id, frames, Pattern::Bits),
         ("check", ["--inverted"]) => check(instance()?, flow_id, frames, Pattern::Inverted),
         ("check", ["--colors"]) => check(instance()?, flow_id, frames, Pattern::Colors),
@@ -137,24 +178,59 @@ fn main() -> Result<()> {
         ("check-mix", [from, to]) => {
             check_change(instance()?, flow_id, frames, Pattern::parse(from)?, Pattern::parse(to)?, true)
         }
+        ("check-areas", options) => {
+            let (tolerance, pictures) = split_option(options, "--tolerance=");
+            let tolerance = tolerance.map_or(Ok(0), str::parse)?;
+            let pictures = pictures.into_iter().map(Picture::parse).collect::<Result<Vec<_>>>()?;
+            if pictures.is_empty() {
+                return usage();
+            }
+            check_areas(instance()?, flow_id, frames, &pictures, tolerance)
+        }
         ("compare", [other]) => compare(instance()?, [flow_id, other], frames),
         _ => usage(),
     }
 }
 
 fn usage() -> Result<()> {
-    Err("usage: test-pattern write|check|check-change|check-mix|compare <domain> <flow-id> <frames> [options]".into())
+    Err("usage: test-pattern write|check|check-change|check-mix|check-areas|compare <domain> <flow-id> <frames> \
+         [options], or test-pattern picture|bundle <file> <arguments>"
+        .into())
+}
+
+/// Returns the value of the last option with this name, and the other options.
+fn split_option<'a>(options: &[&'a str], name: &str) -> (Option<&'a str>, Vec<&'a str>) {
+    let (values, others): (Vec<_>, Vec<_>) = options.iter().copied().partition(|option| option.starts_with(name));
+    (values.last().map(|option| &option[name.len()..]), others)
 }
 
 fn words(grain: &Grain) -> usize {
     grain.size / size_of::<u32>()
 }
 
-fn write(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) -> Result<()> {
-    let mut sink = FlowSink::create(instance.clone(), &to_definition(&FORMAT, flow_id, "test-pattern", "Video"))?;
-    let first = instance.time() / PERIOD + 1;
+fn write_picture(path: &str, options: &[&str]) -> Result<()> {
+    let (format, options) = split_option(options, "--format=");
+    let [color] = options[..] else { return usage() };
+    let pattern = Pattern::parse(color)?;
+    let words = VideoLayout::new(&parse_format(format)?)?.size() / size_of::<u32>();
+    let data: Vec<u8> = (0..words).flat_map(|position| pattern.word(0, position).to_le_bytes()).collect();
+    Ok(std::fs::write(path, data)?)
+}
+
+fn write_bundle(path: &str, files: &[&str]) -> Result<()> {
+    let read = |file: &&str| -> Result<File> {
+        let name = Path::new(file).file_name().ok_or("a path has no file name")?;
+        Ok(File { path: name.to_string_lossy().into(), data: std::fs::read(file)? })
+    };
+    let files = files.iter().map(read).collect::<Result<_>>()?;
+    Ok(std::fs::write(path, Bundle { files }.encode_to_vec())?)
+}
+
+fn write(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern, format: &VideoFormat) -> Result<()> {
+    let mut sink = FlowSink::create(instance.clone(), &to_definition(format, flow_id, "test-pattern", "Video"))?;
+    let first = index_at(instance.time(), format.rate) + 1;
     for index in first..first + frames {
-        sleep(Duration::from_nanos((index * PERIOD).saturating_sub(instance.time())));
+        sleep(Duration::from_nanos(time_of(index, format.rate).saturating_sub(instance.time())));
         let grain = sink.open(index)?.ok_or("the index is not after the head of the flow")?;
         let data = grain.data.cast::<u32>();
         for position in 0..words(&grain) {
@@ -162,7 +238,7 @@ fn write(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) 
         }
         sink.commit(Validity::Valid)?;
     }
-    println!("wrote {frames} grains");
+    println!("wrote {frames} grains, time of the last one {}", time_of(first + frames - 1, format.rate));
     Ok(())
 }
 
@@ -170,7 +246,7 @@ fn write(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) 
 fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     let mut source = open_flow(&instance, flow_id, deadline)?;
-    let first = instance.time() / PERIOD;
+    let first = current_index(&instance, flow_id)?;
     let (mut good, mut bad, mut lost) = (0, 0, 0);
     for index in first.. {
         if good + bad + lost >= frames {
@@ -210,7 +286,7 @@ fn check_change(
     let mut source = open_flow(&instance, flow_id, deadline)?;
     let mut before = 0;
     let mut change = None;
-    for index in instance.time() / PERIOD.. {
+    for index in current_index(&instance, flow_id)?.. {
         match wait_for(&mut source, index, deadline)? {
             Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
             Availability::Closed => return Err("the flow is closed".into()),
@@ -239,13 +315,62 @@ fn check_change(
     unreachable!("the range of indexes has no end")
 }
 
+/// The lost grains before the first picture are ignored.
+fn check_areas(
+    instance: Arc<Instance>,
+    flow_id: &str,
+    frames: u64,
+    pictures: &[Picture],
+    tolerance: u32,
+) -> Result<()> {
+    let mut deadline = Instant::now() + TIMEOUT;
+    let mut source = open_flow(&instance, flow_id, deadline)?;
+    let VideoFormat { width, height, .. } = from_definition(&instance.flow_definition(flow_id)?)?;
+    if !pictures.iter().all(|picture| picture.fits(width, height)) {
+        return Err(format!("an area is outside of the picture with {width}x{height} pixels").into());
+    }
+    let mut sequence = Sequence::new(pictures);
+    for index in current_index(&instance, flow_id)?.. {
+        let begun = sequence.begun;
+        match wait_for(&mut source, index, Instant::now() + TIMEOUT)? {
+            Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
+            Availability::Closed => return Err("the flow is closed".into()),
+            Availability::Lost if begun == 0 => continue,
+            Availability::Lost => return Err(format!("the grain {index} is lost").into()),
+            Availability::Ready => {}
+        }
+        let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
+        let word = |position| unsafe { grain.data.cast::<u32>().add(position).read() };
+        let result = sequence.add(|picture| picture.find_error(word, width, tolerance));
+        if begun > 0 {
+            result.map_err(|error| format!("the grain {index} is {error}"))?;
+        }
+        if sequence.begun > begun {
+            println!("picture {} begins at the grain {index}, time {}", sequence.begun, source.tick(index).time);
+            deadline = Instant::now() + TIMEOUT;
+        }
+        match sequence.next() {
+            Some(next) if Instant::now() >= deadline => {
+                let error = next.find_error(word, width, tolerance).unwrap_or_default();
+                return Err(format!("picture {} has not begun, grain {index}: {error}", sequence.begun + 1).into());
+            }
+            None if sequence.count >= frames => {
+                println!("checked {frames} grains with picture {}", sequence.begun);
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    unreachable!("the range of indexes has no end")
+}
+
 /// Starts with the first grain that both flows have.
 fn compare(instance: Arc<Instance>, flow_ids: [&str; 2], frames: u64) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     let [first, second] = flow_ids.map(|flow_id| open_flow(&instance, flow_id, deadline));
     let mut sources = [first?, second?];
     let mut compared = 0;
-    for index in instance.time() / PERIOD.. {
+    for index in current_index(&instance, flow_ids[0])?.. {
         let mut is_lost = false;
         for source in &mut sources {
             match wait_for(source, index, deadline)? {
@@ -277,6 +402,12 @@ fn compare(instance: Arc<Instance>, flow_ids: [&str; 2], frames: u64) -> Result<
     unreachable!("the range of indexes has no end")
 }
 
+/// The newest index of the flow whose time is not after the current time.
+fn current_index(instance: &Instance, flow_id: &str) -> Result<u64> {
+    let format = from_definition(&instance.flow_definition(flow_id)?)?;
+    Ok(index_at(instance.time(), format.rate))
+}
+
 fn open_flow(instance: &Arc<Instance>, flow_id: &str, deadline: Instant) -> Result<FlowSource> {
     loop {
         match FlowSource::open(instance.clone(), flow_id) {
@@ -293,5 +424,26 @@ fn wait_for(source: &mut FlowSource, index: u64, deadline: Instant) -> Result<Av
             Availability::Pending if Instant::now() < deadline => sleep(POLL),
             availability => return Ok(availability),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_colors() {
+        assert_eq!(parse_color("200,400,1023").unwrap(), [200, 400, 1023]);
+        for text in ["", "1,2", "1,2,3,4", "1,2,1024", "1,2,x", "-1,2,3"] {
+            assert!(parse_color(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn options_can_have_any_position() {
+        let split = |options: &[&'static str]| split_option(options, "--format=");
+        assert_eq!(split(&["--colors"]), (None, vec!["--colors"]));
+        assert_eq!(split(&["--format=a", "black"]), (Some("a"), vec!["black"]));
+        assert_eq!(split(&["black", "--format="]), (Some(""), vec!["black"]));
     }
 }

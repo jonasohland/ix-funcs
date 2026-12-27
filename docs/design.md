@@ -254,7 +254,7 @@ The first version can work without TLS in tests. TLS is added before a control p
 
 ### Tests
 
-`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function, or a list of states at times relative to its start, and writes the answers to the log. The times in a schedule and in its parameters can also be relative to its start. It sends an empty snapshot for tables, so all rows have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
+`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function, or a list of states at times relative to its start, and writes the answers to the log. The times in a schedule and in its parameters can also be relative to its start. The list can also have rows of tables. The program sends the newest rows as a snapshot, and later only the rows that change. Rows that are not in the list have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
 
 `ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 
@@ -288,7 +288,7 @@ crates/
   ix-function-testing/ runs a media function with the mock in tests
   ix-testing/         helpers for tests
   mock-control-plane/ control plane for tests, as a library and a command
-  test-pattern/       writes and checks a flow in tests
+  test-pattern/       writes and checks flows and creates assets in tests
 native/
   include/ix/         C++ headers, and types.h with the data shared with Rust
   capi/               C functions between Rust and C++
@@ -318,7 +318,7 @@ Flows have v210 video. A processor with several steps can convert its inputs to 
 
 The conversions for the host are in `planar_v210.hpp`. They can convert a part of the lines, so that a processor on the CPU works on a few lines at a time that stay in the cache. The conversions for the GPU are in `gpu_planar.hpp` and convert complete pictures. Both also support v210a, but they do not change the color or the range of the alpha channel. The first sample of a word of the alpha channel is assumed to be in the lowest bits, because the documentation of MXL does not define the order.
 
-A processor with one step, such as `video-invert`, reads v210 directly. The scaler for the CPU uses `PlanarLayout` for its buffer of lines.
+A processor with one step, such as `video-invert`, reads v210 directly. `multiviewer` scales v210 inputs into parts of a planar picture, draws on it and converts it to v210 at the end. The scaler for the CPU uses `PlanarLayout` for its buffer of lines.
 
 Median times of the conversions. The CPU is a Xeon Gold 5318Y with the AVX2 kernels on one thread:
 
@@ -352,7 +352,7 @@ The workflow presets of CMake also run the C++ tests. `native/test/gpu` needs a 
 - `ix-core` has the feature `native` for processors in C++, and `gpu` for inputs, outputs and C++ processors on the GPU. The image of a function without `gpu` has no CUDA libraries. The C++ build always needs the CUDA compiler.
 - Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.
 - The Rust crates of MXL are a Cargo dependency with the same commit as the flake input. They use `mxl-sdk` through `MXL_PREBUILT_DIR`. This was tested with a small program. MXL is loaded at run time, so the path of the library is set in the binary when it is built.
-- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut`, `GpuPictureScaler`, the transitions and the planar conversions are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
+- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut`, `GpuPictureScaler`, the transitions, the planar conversions and the steps in `gpu_canvas.hpp` and `gpu_text.hpp` are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
 
 `functions/video-invert` tests the complete path: the CMake and Cargo builds, a Rust binary with the static C++ and CUDA libraries, the Nix image and two chained instances on each GPU node. `functions/video-invert/test/run.sh` runs the test. The code that it shares with the tests of other functions is in `test/pods.sh`. The tests of the core run without a GPU, also in the Nix build.
 

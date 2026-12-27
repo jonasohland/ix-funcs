@@ -1,0 +1,130 @@
+syntax = "proto3";
+
+package ix.multiviewer.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  // The format of the output. The width is even.
+  ix.v1.VideoFormat format = 1;
+  // The largest input. A flow can be smaller, and can have any rate and color. Only its matrix and range
+  // are converted to those of the output, but not its transfer characteristic or gamut.
+  Size max_input = 2;
+  // The size of the em square in pixels for each size that the function can draw. At least one.
+  repeated uint32 font_sizes = 3 [(ix.max_count) = 8, (ix.min) = 4, (ix.max) = 512];
+}
+
+message Size {
+  option (ix.native) = true;
+
+  optional uint32 width = 1 [(ix.min) = 16, (ix.max) = 16384];
+  optional uint32 height = 2 [(ix.min) = 16, (ix.max) = 16384];
+}
+
+message Params {
+  option (ix.native) = true;
+
+  // Is only visible if the asset `background` is empty.
+  DarkColor background = 1;
+  // In drawing order, so a later tile covers an earlier one.
+  repeated Tile tiles = 2 [(ix.max_count) = 16];
+  // A source is lost if its newest grain is older than this, or if it has no grain. Its tile then has the
+  // text "NO SIGNAL" in the center, on top of the last picture or of black. The time must be longer than
+  // the latency of the functions upstream plus the duration of a grain.
+  optional uint32 signal_timeout_ms = 3 [(ix.default) = "1000", (ix.min) = 100, (ix.max) = 60000];
+}
+
+// R'G'B' like `ix.v1.Color`, but the default is black.
+message DarkColor {
+  option (ix.native) = true;
+
+  optional float red = 1 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  optional float green = 2 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  optional float blue = 3 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  // Is not used for `Params.background`.
+  optional float opacity = 4 [(ix.default) = "1", (ix.min) = 0, (ix.max) = 1];
+}
+
+message Tile {
+  option (ix.native) = true;
+
+  // The number in the name of the input, so 1 is `input_1`. Several tiles can have the same input.
+  optional uint32 input = 1 [(ix.min) = 1, (ix.max) = 16];
+  // The part of the output. The left and right edges are rounded to the nearest even pixel, and the upper
+  // and lower edges to the nearest line. Tiles whose edges are equal here have no gap and no overlap. A
+  // tile has at least 2 x 1 pixels.
+  Rect area = 2;
+  // The part of the input. It is stretched to the area.
+  Rect crop = 3;
+  Border border = 4;
+  LabelStyle label = 5;
+}
+
+// Fractions of the width and height of a picture. The rectangle is inside of the picture. The smallest
+// width and height is 1 / 128.
+message Rect {
+  option (ix.native) = true;
+
+  optional float x = 1 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  optional float y = 2 [(ix.default) = "0", (ix.min) = 0, (ix.max) = 1];
+  optional float width = 3 [(ix.default) = "1", (ix.min) = 0.0078125, (ix.max) = 1];
+  optional float height = 4 [(ix.default) = "1", (ix.min) = 0.0078125, (ix.max) = 1];
+}
+
+// Is inside of the area of the tile and covers the edges of the picture.
+message Border {
+  option (ix.native) = true;
+
+  // In pixels, and even. If it is 0, the tile has no border and does not show the tally.
+  optional uint32 thickness = 1 [(ix.default) = "4", (ix.max) = 256];
+  // The color without a tally.
+  DarkColor color = 2;
+}
+
+// The label is a box at the lower edge of the tile, inside of the border. The box has the height of a line
+// of text. The text is centered, or begins at the left edge and is cut off at the right edge if it is too
+// long.
+message LabelStyle {
+  option (ix.native) = true;
+
+  // The other fields also apply to the text "NO SIGNAL", which is drawn in any case.
+  optional bool visible = 1 [(ix.default) = "true"];
+  // The position in `Config.font_sizes`.
+  optional uint32 size_index = 2 [(ix.default) = "0", (ix.max) = 7];
+  ix.v1.Color text_color = 3;
+  // The color without an alarm.
+  DarkColor box_color = 4;
+}
+
+// The color of the border. TALLY_OFF is `Border.color`.
+enum Tally {
+  TALLY_UNSPECIFIED = 0;
+  TALLY_OFF = 1;
+  TALLY_RED = 2;
+  TALLY_GREEN = 3;
+  TALLY_AMBER = 4;
+}
+
+// A row of the table `sources`. It has 16 rows, and the row 0 is for `input_1`.
+message Source {
+  option (ix.native) = true;
+
+  // UTF-8. Only the first line is drawn. There is no label if it is empty.
+  optional string label = 1 [(ix.default) = "", (ix.max_length) = 127];
+  optional Tally tally = 2 [(ix.default) = "TALLY_OFF"];
+  // The box of the label is red. This is only visible in tiles with a label.
+  optional bool alarm = 3 [(ix.default) = "false"];
+}
+
+// Describes the asset `background`, which is optional. The data is a v210 picture with the size and color
+// of the output. Each line has 128 bytes for each started block of 48 pixels.
+message Background {
+  option (ix.native) = true;
+
+  // Both are those of `Config.format`.
+  optional uint32 width = 1;
+  optional uint32 height = 2;
+}

@@ -26,7 +26,7 @@ std::size_t bufferSize(ix_video_scale_config const &config) {
 } // namespace
 
 VideoScaleGpu::VideoScaleGpu(Config const &config)
-    : _limits{sampleLimits(config.input)}
+    : _limits{ix::av::sampleLimits(config.input.range)}
     , _buffer{bufferSize(config)}
     , _scalers{
           {pictureSize(config.input), pictureSize(config.large), _buffer},

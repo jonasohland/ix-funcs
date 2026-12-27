@@ -1,6 +1,6 @@
 # C API between the core and C++ processors
 
-Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for status, data and assets on the GPU. `functions/video-invert`, `functions/video-lut`, `functions/audio-matrix`, `functions/video-mixer` and `functions/video-scale` use them. `video-mixer` has values and several inputs. `video-lut` has assets, and `audio-matrix` has audio and tables and runs on the CPU. The generator is `crates/ix-codegen`.
+Rough draft, 2026-12-24. The core is described in `core.md`. The split between Rust and C++ and the generator are agreed. The calls in this document are proposed. They are implemented in `native/capi`, except for status, data and assets on the GPU. `functions/video-invert`, `functions/video-lut`, `functions/audio-matrix`, `functions/multiviewer`, `functions/video-mixer` and `functions/video-scale` use them. `video-mixer` has values and several inputs. `multiviewer` has 16 inputs, a table and assets. `video-lut` has assets, and `audio-matrix` has audio and tables and runs on the CPU. The generator is `crates/ix-codegen`.
 
 A processor is the C++ part of a loop. It gets the inputs, outputs and parameters of one tick and does the processing. Loops, flows, connections, the schedule and events are in Rust and are not part of this API. A media function without C++ code does not use it.
 
@@ -58,7 +58,7 @@ If a processor needs a different struct than the message from the control plane,
 
 ### Example
 
-Part of the parameters of a multiviewer. A tile can have a level meter on top of the picture.
+Parameters of a multiviewer whose tiles can have level meters on top of the picture. `functions/multiviewer` has no level meters and overlays, and its messages are in `multiviewer.proto`.
 
 ```proto
 message Layout {

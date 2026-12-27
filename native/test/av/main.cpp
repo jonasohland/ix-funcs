@@ -11,10 +11,13 @@
 #include <string>
 #include <vector>
 
+#include <ix/av/gpu_canvas.hpp>
 #include <ix/av/gpu_planar.hpp>
 #include <ix/av/gpu_scaler.hpp>
+#include <ix/av/gpu_text.hpp>
 #include <ix/av/lut.hpp>
 
+#include "../canvas_cases.hpp"
 #include "../planar_cases.hpp"
 #include "../scaler_cases.hpp"
 #include "../transition_cases.hpp"
@@ -430,6 +433,186 @@ void testTransitions() {
           "a mix changes samples that are the same");
   }
 }
+
+void testInk() {
+  auto const bt709 = coding(IX_COLORSPACE_BT709, IX_RANGE_NARROW);
+  auto const same = [&bt709](ix_color const &color, Ink const &expected) {
+    auto const result = ink(bt709, color);
+    return result.color.y == expected.color.y
+           && result.color.cb == expected.color.cb
+           && result.color.cr == expected.color.cr
+           && result.opacity == expected.opacity;
+  };
+  auto const nan = std::numeric_limits<float>::quiet_NaN();
+  check(same({1, 0, 0, 0.25F}, {{250, 409, 960}, 0.25F}), "red ink");
+  check(same({9, 9, 9, 9}, {{1019, 512, 512}, 1}), "limits of an ink");
+  check(same({nan, nan, nan, nan}, {{4, 4, 4}, 0}), "NaN in an ink");
+
+  auto const limits = sampleLimits(IX_RANGE_NARROW);
+  auto const full = sampleLimits(IX_RANGE_FULL);
+  check(limits.min == 4 && limits.max == 1019 && full.min == 0
+            && full.max == 1023,
+        "sample limits");
+}
+
+template <typename Step>
+void forEachPair(MutablePlanarFrame<ix::Gpu> const &target, Step step) {
+  for (auto line = 0U; line < target.height; ++line) {
+    for (auto pair = 0U; pair < target.width / 2; ++pair) {
+      step(line, pair);
+    }
+  }
+}
+
+MutablePlanarFrame<ix::Gpu> canvasPart(ix::test::Samples &canvas,
+                                       ix::test::Rectangle const &rectangle) {
+  return rectangle.in(
+      MutablePlanarFrame<ix::Gpu>::at(ix::test::CANVAS, canvas.data()));
+}
+
+void testFill() {
+  for (auto const &test : ix::test::fillCases()) {
+    auto canvas = ix::test::noiseCanvas();
+    auto expected = ix::test::exactNoiseCanvas();
+    test.drawExpected(expected);
+    auto const target = canvasPart(canvas, test.rectangle);
+    auto const fillPart = [&test](MutablePlanarFrame<ix::Gpu> const &part) {
+      forEachPair(part, [&](std::uint32_t line, std::uint32_t pair) {
+        fillPair(part, test.ink, line, pair);
+      });
+    };
+    if (test.border == 0) {
+      fillPart(target);
+    } else {
+      std::ranges::for_each(borderParts(target, test.border), fillPart);
+    }
+    check(ix::test::isRounded(canvas, expected), test.name() + " is wrong");
+  }
+}
+
+void convertOnCpu(MutablePlanarFrame<ix::Gpu> const &target,
+                  ColorCoding const &from, ColorCoding const &to) {
+  if (from == to) {
+    return;
+  }
+  auto const step = ConvertStep{target, from, to};
+  forEachPair(target, [&step](std::uint32_t line, std::uint32_t pair) {
+    convertLuma(step, line, pair);
+  });
+  forEachPair(target, [&step](std::uint32_t line, std::uint32_t pair) {
+    convertChroma(step, line, pair);
+  });
+}
+
+void testConvertColor() {
+  for (auto const &test : ix::test::convertCases()) {
+    auto canvas = ix::test::noiseCanvas();
+    auto expected = ix::test::exactNoiseCanvas();
+    test.drawExpected(expected);
+    convertOnCpu(canvasPart(canvas, test.rectangle), colorCoding(test.from),
+                 colorCoding(test.to));
+    check(ix::test::isRounded(canvas, expected), test.name() + " is wrong");
+  }
+}
+
+// A flat color has the same code values as if it had been created with the
+// coding of the output.
+void testFlatColors() {
+  auto const layout = PlanarLayout{8, 1, false};
+  for (auto const &fromColor : ix::test::videoColors()) {
+    for (auto const &toColor : ix::test::videoColors()) {
+      auto const from = colorCoding(fromColor);
+      auto const to = colorCoding(toColor);
+      for (auto i = 0U; i < 27; ++i) {
+        auto const level = [](std::uint32_t digit) {
+          return static_cast<float>(digit % 3) / 2;
+        };
+        auto const color = ix_color{level(i), level(i / 3), level(i / 9), 1};
+        auto const isGray = color.red == color.green && color.red == color.blue;
+        auto samples = std::vector<std::int16_t>(layout.sampleCount());
+        auto const target
+            = MutablePlanarFrame<ix::Gpu>::at(layout, samples.data());
+        forEachPair(target, [&](std::uint32_t line, std::uint32_t pair) {
+          fillPair(target, ink(from, color), line, pair);
+        });
+        convertOnCpu(target, from, to);
+        // The code values of the input are rounded and limited.
+        auto const near = [](std::int16_t sample, float expected,
+                             float tolerance) {
+          return std::abs(static_cast<float>(sample) - expected) <= tolerance;
+        };
+        auto const expected = ink(to, color).color;
+        auto const limited = from.max < 1023 && from.yZero == 0;
+        auto const tolerance = limited ? 6.0F : 2.0F;
+        for (auto x = 0U; x < layout.width; ++x) {
+          check(
+              near(target.y[x], expected.y, tolerance)
+                  && near(target.cb[x / 2], expected.cb, isGray ? 0 : tolerance)
+                  && near(target.cr[x / 2], expected.cr,
+                          isGray ? 0 : tolerance),
+              "a flat color is wrong after the conversion");
+        }
+      }
+    }
+  }
+}
+
+std::uint32_t drawTextOnCpu(ix::test::TestAtlas const &atlas,
+                            ix::test::TextCase const &test,
+                            ix::test::Samples &canvas,
+                            std::uint32_t maxGlyphs) {
+  auto const target = canvasPart(canvas, test.rectangle);
+  auto const size = PictureSize{target.width, target.height};
+  auto glyphs = std::vector<PlacedGlyph>(maxGlyphs);
+  glyphs.resize(placeGlyphs(atlas.view(), test.line, size, glyphs));
+  auto const count = static_cast<std::uint32_t>(glyphs.size());
+  if (count > 0) {
+    auto const step = TextStep{glyphs.data(), count, atlas.coverage().data(),
+                               target, test.ink};
+    auto const area = textArea(glyphs, size);
+    for (auto line = 0U; line < area.lineCount; ++line) {
+      for (auto pair = 0U; pair < area.pairCount; ++pair) {
+        drawTextPair(step, area.firstLine + line, area.firstPair + pair);
+      }
+    }
+  }
+  return count;
+}
+
+void testText() {
+  auto const atlas = ix::test::TestAtlas{};
+  for (auto const &test : ix::test::textCases()) {
+    for (auto const maxGlyphs : {100U, 2U, 0U}) {
+      auto canvas = ix::test::noiseCanvas();
+      auto expected = ix::test::exactNoiseCanvas();
+      auto const count = test.drawExpected(atlas, expected, maxGlyphs);
+      check(drawTextOnCpu(atlas, test, canvas, maxGlyphs) == count
+                && ix::test::isRounded(canvas, expected),
+            test.name() + " is wrong");
+    }
+  }
+  check(close(textWidth(atlas.view(), 0, "AB "), 17.3F), "width of a text");
+}
+
+// The same values as in the tests of Mask in crates/ix-av.
+void testTextChroma() {
+  auto const layout = PlanarLayout{12, 1, false};
+  auto samples = std::vector<std::int16_t>(layout.sampleCount(), 500);
+  auto const target = MutablePlanarFrame<ix::Gpu>::at(layout, samples.data());
+  auto const glyph = PlacedGlyph{5, 0, 1, 1, 0};
+  auto const covered = std::uint8_t{255};
+  auto const step = TextStep{&glyph, 1, &covered, target, ix::test::OPAQUE_INK};
+  forEachPair(target, [&step](std::uint32_t line, std::uint32_t pair) {
+    drawTextPair(step, line, pair);
+  });
+  for (auto x = 0U; x < layout.width; ++x) {
+    auto const isNear = x / 2 == 2 || x / 2 == 3;
+    check(target.y[x] == (x == 5 ? 900 : 500)
+              && target.cb[x / 2] == (isNear ? 525 : 500)
+              && target.cr[x / 2] == (isNear ? 475 : 500),
+          "chroma of a text");
+  }
+}
 } // namespace
 
 int main() {
@@ -443,6 +626,12 @@ int main() {
     testTiles();
     testPlanar();
     testTransitions();
+    testInk();
+    testFill();
+    testConvertColor();
+    testFlatColors();
+    testText();
+    testTextChroma();
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

@@ -40,6 +40,15 @@ struct ColorCoding {
   // The limits of the code values.
   float min;
   float max;
+
+  bool operator==(ColorCoding const &) const = default;
+};
+
+// A color as 10-bit code values without a fraction.
+struct Ink {
+  Ycbcr color;
+  // From 0 to 1.
+  float opacity;
 };
 
 // Throws an exception if the color space or the range is not known. FULLPROTECT
@@ -47,6 +56,8 @@ struct ColorCoding {
 // 1023.
 ColorCoding colorCoding(ix_video_color const &color);
 ColorCoding colorCoding(ix_video_format const &format);
+
+Ink ink(ColorCoding const &coding, ix_color const &color);
 
 __host__ __device__ inline Rgb toRgb(ColorCoding const &coding,
                                      Ycbcr const &color) {

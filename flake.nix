@@ -66,6 +66,11 @@
             inherit (self.packages.${system}) ix-native;
           };
           audio-matrix-image = image pkgs self.packages.${system}.audio-matrix;
+          multiviewer = rustPackage {
+            name = "multiviewer";
+            inherit (self.packages.${system}) ix-native;
+          };
+          multiviewer-image = image pkgs self.packages.${system}.multiviewer;
           video-invert = rustPackage {
             name = "video-invert";
             inherit (self.packages.${system}) ix-native;

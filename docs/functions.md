@@ -1,8 +1,8 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. `multiviewer` is not implemented, the others are. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. All functions are implemented. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
-`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are tested with `video-text`, `audio-matrix` and `native/test/processor`, but not with a processor on a GPU.
+`functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are tested with `video-text`, `audio-matrix` and `native/test/processor`, and with a processor on a GPU in `multiviewer`.
 
 ## Overview
 
@@ -15,13 +15,13 @@ The order is the recommended one.
 | `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Nothing, it is implemented |
 | `video-scale` | Makes two smaller versions of a source on the CPU or the GPU | Input with several sizes, several outputs | Nothing, it is implemented |
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | Nothing, it is implemented |
-| `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | `Select::Latest` |
+| `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | Nothing, it is implemented |
 
 `video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` is the first function with several outputs and the first C++ processor for video without a GPU.
 
 ## Functions
 
-The messages of `multiviewer` are sketches. Field numbers, limits and defaults are left out for all functions.
+Field numbers, limits and defaults are left out for all functions.
 
 ### video-lut
 
@@ -120,7 +120,7 @@ Makes two smaller versions of a source for previews, proxies and multiviewers.
 
 The complete definitions are in `video_scale.proto`. The input uses `Accepts::Within`. A flow with another rate or color, or a larger one, gets the status `STATE_NOT_ACCEPTED`.
 
-There is one processor for each device, `VideoScale` and `VideoScaleGpu`, because the locations of the slots are constants. Both have the same results. An instance with `DEVICE_GPU` cannot be created if the process has no GPU. The multiviewer can use the scaler for the GPU.
+There is one processor for each device, `VideoScale` and `VideoScaleGpu`, because the locations of the slots are constants. Both have the same results. An instance with `DEVICE_GPU` cannot be created if the process has no GPU. `multiviewer` uses the scaler for the GPU.
 
 The filter is Lanczos with three lobes, which is wider if the output is smaller than the input. The weights have 14 bits. Samples outside of the crop are not used. The chroma of 4:2:2 has the positions of the even pixels, in the input and in the output. A picture that is not scaled keeps its samples, except those that are outside of the limits of the range.
 
@@ -141,7 +141,7 @@ The first tick with a new crop or input size also calculates the weights. On `ix
 
 On the aarch64 development machine, NEON needs 2.2 ms for 1080p and 8.5 ms for 2160p. The portable kernels need 3.4 ms and 13.7 ms.
 
-The scaler for the GPU is in `native/av/gpu_scaler.cu`. It has one kernel for the vertical filter and two for the horizontal filter, with the same integer calculation as on the CPU. One of these two writes v210, which `video-scale` uses, and the other one writes a rectangle of a planar picture. The size of the output can change with each call. All scalers in a stream can share the buffer for the result of the vertical filter. The host calculates the weights with `FilterBank`, and the stream copies them to the GPU before the first grain that uses them.
+The scaler for the GPU is in `native/av/gpu_scaler.cu`. It has one kernel for the vertical filter and two for the horizontal filter, with the same integer calculation as on the CPU. One of these two writes v210, which `video-scale` uses, and the other one writes a rectangle of a planar picture, which `multiviewer` uses. The size of the output can change with each call. All scalers in a stream can share the buffer for the result of the vertical filter. The host calculates the weights with `FilterBank`, and the stream copies them to the GPU before the first grain that uses them.
 
 Median time on the GPU for the same outputs. The copies are those of the input and both outputs between the GPU and registered host memory:
 
@@ -188,17 +188,59 @@ Tests:
 
 ### multiviewer
 
-Shows up to 16 sources with labels and tally. `core.md` has more details in the section Multiviewer.
+Shows up to 16 sources with labels, tally and alarms in one picture.
 
-- Inputs and output: up to 16 inputs with different formats and one output, on the GPU.
-- Config: the format of the output and the largest size of an input.
-- Parameters: the `Layout` from `c-api.md`.
-- Tables: `tiles` with `{string label; tally; alarm}`.
-- Assets: an optional background picture and a glyph atlas. The picture is raw data. The control plane sends a font, and `asset_converted` creates the atlas from it with `glyph_atlas` in `crates/ix-av`. A processor reads it with `ix::av::GlyphAtlas`. An atlas has at most 16 MiB: DejaVu Sans needs 10.3 MiB in the sizes 24, 32 and 48, and is too large with the size 64 in addition.
+- Inputs and output: `input_1` to `input_16` and `output`, all on the GPU.
+- Config: `{VideoFormat format; Size max_input; repeated uint32 font_sizes}`. `format` is the one of the output, and its width is even. A flow can be smaller than `max_input`, and can have any rate and color. There are 1 to 8 font sizes, in pixels of the em square.
+- Parameters: `{DarkColor background; repeated Tile tiles; uint32 signal_timeout_ms = 1000}`. There are up to 16 tiles with `Tile {uint32 input; Rect area; Rect crop; Border border {thickness; color}; LabelStyle label {visible; size_index; text_color; box_color}}`. Several tiles can have the same input.
+- Tables: `sources` with `Source {string label; Tally tally = OFF | RED | GREEN | AMBER; bool alarm}` and 16 rows. The row 0 is for `input_1`. The rows belong to the inputs and not to the tiles, because a table has no times. A label therefore stays correct when the schedule changes the layout.
+- Assets: `font` is required. It is a `Bundle` of fonts, as for `video-text`. `background` is optional. It is a v210 picture with the size and color of the output, as raw data with the description `Background {uint32 width; uint32 height}`.
 
-Level meters also need audio. For a background picture in 2160p, asset slots on the GPU are useful.
+The complete definitions are in `multiviewer.proto`.
 
-Test: flat sources with tiles on whole pixels.
+The loop is a `timeline` with `Select::Latest`, so it never waits for a source. `prepare` skips the inputs that no tile uses. A grain that is written at the time of a tick is shown in the next tick. Each grain is copied to the GPU once: in a test, 600 grains with 25 Hz were copied 599 times in 1212 ticks.
+
+The tiles are opaque and are drawn in their order, so a later one covers an earlier one. `area` and `crop` are fractions of the output and the input. The left and right edges of an area are rounded to the nearest even pixel, and the upper and lower edges to the nearest line. Tiles with a common edge therefore have no gap and no overlap. The picture is stretched to the area with the scaler of `video-scale`.
+
+The matrix and the range of a source are converted to those of the output, but not its transfer characteristic or gamut. An HLG or PQ source needs `video-lut` before the multiviewer if the output is SDR.
+
+- Border: it is inside of the area and covers the edges of the picture. Its thickness is even. The tally replaces its color. A tile whose border has the thickness 0 shows no tally.
+- Label: a box with the height of a line of text, at the lower edge inside of the border. The text is centered, or begins at the left edge and is cut off if it is too long. Only the first line of the label is drawn, and there is no box if the label is empty.
+- Alarm: the box of the label is red. A tile without a label does not show it.
+- Lost source: the newest grain is older than `signal_timeout_ms`, or there is none. The tile has the text "NO SIGNAL" in a box in the center, on top of the last picture or of black. This does not depend on `label.visible`. The processor also writes a warning to the log when an input that a tile uses is lost.
+
+`asset_converted` creates a glyph atlas from the font with `glyph_atlas` in `crates/ix-av`, and the processor reads it with `ix::av::GlyphAtlas`. An atlas has at most 16 MiB: DejaVu Sans needs 10.3 MiB in the sizes 24, 32 and 48, and is too large with the size 64 in addition. The processor copies the atlas and the background to the GPU when their versions change.
+
+The processor draws on a planar picture and converts it to v210 at the end. The steps are in `gpu_scaler.hpp`, `gpu_canvas.hpp` and `gpu_text.hpp` in `native/av`.
+
+These things are not implemented:
+
+- Level meters, because a loop cannot have audio and video yet.
+- Tiles that move or are transparent, and v210a inputs.
+- A report of lost sources to the control plane.
+- Asset slots on the GPU. They would be useful for a background in 2160p.
+
+Processing time of the complete function, from the start of the tick to the commit of the output, with an output in 1080p50 and a tile with a border and a label for each source. The writers were on the same node and wrote complete pictures. The memory of the node is then also used by the writers, which makes the uploads slower:
+
+| Sources | `ixdev-gpu0`, RTX 4000 Ada, median and maximum | `ixdev-gpu1`, RTX A5000, median and maximum |
+|---|---|---|
+| 16 in 1080p50 | 6.4 ms, 6.8 ms | 10.2 ms, 12.5 ms |
+| 8 in 2160p50 | not measured | 17.5 ms, 22.0 ms |
+| 9 in 2160p50 | not measured | 19.6 ms, 27.0 ms |
+| 12 in 2160p50 | 16.3 ms, 16.8 ms | not measured |
+| 14 in 2160p50 | 19.2 ms, 19.7 ms | not measured |
+| 16 in 2160p50 | 21.3 ms, 24.2 ms, ticks are skipped | not measured |
+
+No ticks were skipped in the other rows. A tick can be longer than 20 ms if the next ones are shorter, because the deadline is 100 ms after the time of the tick. With writers that write each buffer of the flow only once, 16 sources in 2160p50 need 17.1 ms on `ixdev-gpu0` without skipped ticks. On `ixdev-gpu1` they need 33.7 ms, 10 sources need 21.4 ms, and both skip ticks.
+
+A new layout also calculates the filters of all tiles whose size changes. With 16 sources in 1080p50, whose sizes all changed once per second, the longest tick needed 10.8 ms on `ixdev-gpu0` and 18.6 ms on `ixdev-gpu1`, and no output grain was lost.
+
+Tests:
+
+- `functions/multiviewer/processor/test` tests the positions of the tiles, borders and texts, the colors of tally and alarm, and the rule for lost sources, on the CPU.
+- `cargo test -p multiviewer` tests the checks of the config and the parameters, the selection of the inputs and the assets. It does not process video, because the function needs a GPU.
+- `native/test/av` runs the calculations of the drawing steps on the CPU, and `native/test/gpu` runs them on a GPU.
+- `functions/multiviewer/test/run.sh` runs an instance in a pod on each GPU node. Flat sources in 1080p50, 720p50 and 1080p25 are on a background picture, and the colors of the tiles, borders and boxes must be exact. A row of the table changes the tally and the alarm. The test compares the grain at which the layout changes with the time in the schedule, and the grain at which a stopped source is lost with the time of its last grain. It checks one character, which is a full block, but no other text.
 
 ## Coverage
 
@@ -217,9 +259,9 @@ Test: flat sources with tiles on whole pixels.
 | Updates with more than 256 rows | | | yes | | | |
 | Raw asset with a description | yes | | | | | yes |
 | Message asset | | yes | | | | |
-| Rust object, `Bundle` | | yes | | | | |
-| Required and optional assets | yes | yes | | | | partly |
-| Values calculated for a C++ processor | | | | | yes | yes |
+| Rust object, `Bundle` | | yes | | | | partly |
+| Required and optional assets | yes | yes | | | | yes |
+| Values calculated for a C++ processor | | | | | yes | |
 | No output before tables and assets are complete | partly | yes | partly | | | yes |
 | Rejected states, restart of the function or the control plane | yes | yes | yes | yes | yes | yes |
 
@@ -239,7 +281,6 @@ These gaps were found by reading the code, not with tests.
 Needed for one of the functions:
 
 - `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. A `follow` loop must therefore use `Accepts::Only` or `Accepts::Within`, but `Setup` does not check this. A `timeline` loop converts the index. `Setup` also does not check that the rate of a `timeline` loop is the rate of its outputs.
-- The `mock-control-plane` program sends only default rows for tables, so it cannot show the fields of `video-text`, and `audio-matrix` is silent with it. The library can send all rows. `test-pattern` has only 1080p50.
 - A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. `video-lut` copies the input without a LUT, but the control plane does not get a message about it.
 
 Needed only for functions with several loops:
@@ -250,6 +291,7 @@ Needed only for functions with several loops:
 
 Independent of the functions:
 
+- A `float` field can reject its own limit if the limit is not exact in binary. With `(ix.min) = 0.01`, the value 0.01 is rejected, because `crates/ix-proto/src/convert.rs` compares the `f32` of the value, which is slightly smaller, with the `f64` of the limit. This applies to the width and height of the crop in `video-scale`.
 - If two asset slots have the same SHA-256, the function fetches the data twice.
 - While a table or a required asset is missing, a loop does not check its source, so a closed flow is not reported.
 - If the config changes and the new state also has an unknown input, output or slot, the function finds this only after it has stopped the old instance. The planned manifests solve this.

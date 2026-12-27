@@ -67,7 +67,10 @@ impl<T: Send + 'static> AssetKind<T> {
 }
 
 impl<Info: Send + 'static> AssetKind<Raw<Info>> {
-    pub fn raw<M>(location: Location, size: impl Fn(&Info) -> u64 + Send + Sync + 'static) -> Result<Self>
+    pub fn raw<M>(
+        location: Location,
+        size: impl Fn(&Info) -> Result<u64, InvalidField> + Send + Sync + 'static,
+    ) -> Result<Self>
     where
         M: Name + Default + ToNative<Native = Info>,
     {
@@ -76,7 +79,7 @@ impl<Info: Send + 'static> AssetKind<Raw<Info>> {
         }
         let prepare = move |info: Option<&prost_types::Any>, actual: usize| {
             let (_, info) = unpack::<M>(info, "info")?;
-            let expected = size(&info);
+            let expected = size(&info).map_err(|error| error.within("info"))?;
             if actual as u64 != expected {
                 let reason = format!("{actual} bytes do not match the description, which needs {expected}");
                 return Err(InvalidField::new("size", reason));

@@ -9,11 +9,11 @@ use ix_control::v1::{
         State::{Applied, Rejected},
     },
 };
-use ix_core::source::Source;
+use ix_core::{Availability, source::Source};
 use ix_function_testing::row;
-use ix_testing::{Domain, proto, read, write};
-use mock_control_plane::{ControlPlane, Session, Watch};
-use tokio::time::timeout;
+use ix_testing::{Domain, proto, read, wait_for, write};
+use mock_control_plane::{ControlPlane, Session, Watch, steps_from_json};
+use tokio::time::{Instant, timeout};
 
 use crate::{
     common::{INPUT, OTHER, OUTPUT, accept, expect_applied, expect_input, instance, params, receive, start},
@@ -42,6 +42,15 @@ pub async fn expect_tables(session: &mut Session, version: u64, state: table_sta
                 assert_eq!(status.state(), state, "{status:?}");
                 return status;
             }
+        }
+    }
+}
+
+async fn expect_applied_tables(session: &mut Session) {
+    loop {
+        if let Message::Tables(status) = receive(session).await {
+            assert_eq!(status.state(), Applied, "{status:?}");
+            return;
         }
     }
 }
@@ -183,4 +192,59 @@ async fn calls_again_after_wrong_update_messages() {
         }
     }
     function.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_can_be_written_as_json() {
+    let domain = Domain::new();
+    let mut input = domain.create_flow(INPUT);
+    let (control_plane, function, mut session) = start::<Offsets>(&domain).await;
+    expect_applied(&mut session, 1, instance()).await;
+    expect_input(&mut session, INPUT, State::Connected).await;
+    let row = |index: u32, value: u32| {
+        format!(
+            r#"{{"table": "offsets", "index": {index}, "value": {{
+                "@type": "type.googleapis.com/ix.testing.v1.Offset", "value": {value}
+            }}}}"#
+        )
+    };
+    let json = format!(
+        r#"[{{"after": 0, "state": {{}}, "rows": [{}, {}]}}, {{"after": 0.5, "rows": [{}]}}]"#,
+        row(0, 10),
+        row(1, 20),
+        row(0, 30)
+    );
+    let steps = steps_from_json(&json, 0).unwrap();
+    let expect_bytes = |index, expected: [u8; 3]| {
+        let mut output = domain.open_flow(OUTPUT);
+        assert_eq!(wait_for(&mut output, index), Availability::Ready);
+        let grain = output.grain(index).unwrap().unwrap();
+        assert_eq!([0, 1, 2].map(|offset| unsafe { grain.data.add(offset).read() }), expected);
+    };
+
+    let begin = Instant::now();
+    let watch = accept_watch(&control_plane, 1).await;
+    let sender = tokio::spawn({
+        let steps = steps.clone();
+        async move { watch.send_rows(&steps, begin).await }
+    });
+    expect_applied_tables(&mut session).await;
+    write(&mut input, 1000, 1);
+    expect_bytes(1000, [11, 21, 1]);
+    expect_applied_tables(&mut session).await;
+    assert!(begin.elapsed() >= Duration::from_millis(500));
+    write(&mut input, 1001, 1);
+    expect_bytes(1001, [31, 21, 1]);
+
+    // A new call gets the newest rows in its snapshot.
+    drop(session);
+    let mut session = accept(&control_plane).await;
+    timeout(Duration::from_secs(5), sender).await.unwrap().unwrap().unwrap();
+    let watch = accept_watch(&control_plane, 1).await;
+    let sender = tokio::spawn(async move { watch.send_rows(&steps, begin).await });
+    expect_applied_tables(&mut session).await;
+    write(&mut input, 1002, 1);
+    expect_bytes(1002, [31, 21, 1]);
+    function.stop().await;
+    timeout(Duration::from_secs(5), sender).await.unwrap().unwrap().unwrap();
 }
