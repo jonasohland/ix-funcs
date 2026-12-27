@@ -4,7 +4,7 @@ Rough draft, 2026-12-24. The general architecture is in `design.md`, the interfa
 
 `crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
 
-These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
 ## Model
 
@@ -274,6 +274,8 @@ A clip source has these transport parameters: clip, start time, start position a
 
 ## Input
 
+`video_input` declares an input with `Select::At`, and `video_input_with` one with another selection. `InputOptions` does not exist yet.
+
 ```rust
 setup.video_input("tile0", Location::Gpu, InputOptions {
     accepts: Accepts::UpTo { pixels: vec![V210, V210A], width: 3840, height: 2160 },
@@ -288,7 +290,7 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 | Kind | Video, audio, data or clip | |
 | Location | `Host` or `Gpu`, for video and clips. Audio and data are always in host memory | |
 | `accepts` | `Only`: one format, including the grain rate. `Within`: the same, but the size can be smaller. `UpTo`: pixel formats and a maximum size, with any grain rate | None, must be set |
-| `select` | `At`: the grain at the output time. `Latest`: the newest grain | `At` |
+| `select` | `At`: the grain at the output time. `Latest`: the newest complete grain, only in `timeline` loops | `At` |
 | `before`, `after` | Number of additional grains around the position | 0 |
 
 `VideoFormat` has the pixel format, the size, the grain rate, and three properties for the color. Their names and values in a flow definition come from the NMOS parameter registers:
@@ -299,7 +301,7 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 | `transfer` | `transfer_characteristic` | SDR, HLG, PQ | SDR |
 | `range` | `component_range` | NARROW, FULL, FULLPROTECT | NARROW |
 
-FULLPROTECT is not allowed with BT2100. A flow without one of the attributes has the default, also when an output continues an existing flow. An input with `Only` or `Within` does not accept a flow with another color. An input with `UpTo` accepts all of them, but the processor does not get the color of a frame yet.
+FULLPROTECT is not allowed with BT2100. A flow without one of the attributes has the default, also when an output continues an existing flow. An input with `Only` or `Within` does not accept a flow with another color. An input with `UpTo` accepts all of them.
 
 Memory is allocated for the maximum of `accepts`. The accepted formats can come from the configuration of the instance.
 
@@ -307,16 +309,23 @@ The kind fixes the source. A video input reads an MXL flow. A clip input reads a
 
 `after` adds latency, because the function has to wait for later grains. The deadline offset must include it. `Latest` cannot be combined with `before` or `after`, and never waits.
 
+With `Latest`, the input uses the newest grain that is complete and valid, whatever its index and the rate of the flow are. This grain stays without a limit, also after its flow is closed or replaced, until the control plane disconnects the input.
+
 ### What the processor gets
 
 | Value | Content |
 |---|---|
 | Frames | The grain at the position and the window around it. Always valid memory |
+| Color | The color space, transfer characteristic and range of each frame |
 | State | `Live`, `Repeated`, `Replaced`, `Skipped` or `Unconnected` |
 | Age | Time between the tick and the grain |
-| Phase | Phase of the position |
+| Phase | Phase of the position. Is 0 with `Latest` |
 
 A processor that does not need the state can ignore it. `Repeated` is the last good grain. In the last three states, the frame is black.
+
+The color belongs to the frame, because a new connection of an `UpTo` input can change it. A repeated grain from an earlier connection keeps the color of its flow. A black frame has the color of the format in `Only` or `Within`, and BT709, SDR and NARROW with `UpTo`.
+
+With `Latest`, a grain is `Live` as long as its flow is open and has no newer grain that is invalid or lost. This also applies if earlier ticks have used the grain, so the grains of a slower flow are always `Live`. A stopped source is also `Live` while its flow is open, and only its age increases. A processor therefore detects a stopped source by the age and not by the state. A newer grain that is not complete yet does not change the state. The grain is `Repeated` if a newer one is invalid or lost, if the flow was closed, or if a new flow has no good grain yet. Only `Repeated` and `Replaced` count as replaced grains in the statistics.
 
 In C++, the type of a frame contains the memory location, so a step for the CPU does not compile with a GPU frame. The compiler cannot check this between Rust and C++. The processor declares the location of each slot, and `Setup` compares it.
 
@@ -387,7 +396,7 @@ The memory is always valid. If the sink cannot take a grain, the output provides
 
 Each loop with GPU slots has one CUDA stream. The processor and the copies of the inputs and outputs add their work to it.
 
-The format is fixed when the instance is created. The output creates the flow definition from it. MXL does not read the color attributes in it, but other functions do.
+The format is fixed when the instance is created, and the frame of the output has its color. The output creates the flow definition from it. MXL does not read the color attributes in it, but other functions do.
 
 ### Sink
 
@@ -471,13 +480,13 @@ An ST 2110 sender is a queue sink. Its thread sends each grain at the time of th
 A function declares each loop with one of these calls:
 
 - `setup.follow(input, ...)`: the loop runs for each grain of one input and waits for it without a deadline. The output keeps its index. A lost grain is not replaced. The loop writes an output grain that is marked as invalid, or a block of silence, so that functions downstream do not wait for it. If the producer stops, the loop produces nothing.
-- `setup.timeline(rate, max_repeats, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing. An input without a flow is not waited for.
+- `setup.timeline(rate, max_repeats, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing. An input without a flow or with `Latest` is not waited for.
 
 The lower limit in `timeline` matters for functions whose inputs are always ready, such as a clip player or a multiviewer. Without it they would run faster than real time.
 
 A `follow` loop can have more inputs, for example a graphic that is keyed over the followed video. They must use `Latest`, so that they never delay the loop. `Setup` reports an error for other inputs. A function that has to align several inputs uses `timeline`.
 
-A missing grain is replaced with the newest one before it, if this one is not more than `max_repeats` ticks old, and otherwise with black. The age is calculated from the times of the grain and the tick, so an input that was skipped does not repeat an old grain. The last good frame is kept when the flow is closed or replaced, but not when the control plane disconnects the input. The loop also has ticks if no input is connected.
+A missing grain is replaced with the newest one before it, if this one is not more than `max_repeats` ticks old, and otherwise with black. This limit does not apply to an input with `Latest`. The age is calculated from the times of the grain and the tick, so an input that was skipped does not repeat an old grain. The last good frame is kept when the flow is closed or replaced, but not when the control plane disconnects the input. The loop also has ticks if no input is connected.
 
 An input that is skipped is not read, but the loop still checks if its flow is closed, so that it is opened again before it is needed.
 

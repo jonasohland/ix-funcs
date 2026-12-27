@@ -68,3 +68,4 @@ private:
 void testTables();
 void testAssets();
 void testAudio();
+void testVideo();

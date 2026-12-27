@@ -1,4 +1,4 @@
-ix_add_proto(ix_proto ${PROJECT_SOURCE_DIR}/proto ix/v1/media.proto)
+ix_add_proto(ix_proto ${PROJECT_SOURCE_DIR}/proto ix/v1/media.proto ix/av/v1/glyph_atlas.proto)
 
 add_library(ix_log STATIC log/log.cpp)
 target_include_directories(ix_log PUBLIC include)
@@ -45,8 +45,8 @@ add_library(ix_capi_gpu STATIC capi/gpu.cpp)
 target_link_libraries(ix_capi_gpu PUBLIC ix_capi ix_gpu)
 
 # Linked by the tests of the Rust crates.
-add_library(ix_test STATIC test/log.cpp)
-target_link_libraries(ix_test PRIVATE ix_log)
+add_library(ix_test STATIC test/glyph_atlas.cpp test/log.cpp)
+target_link_libraries(ix_test PRIVATE ix_log ix_video)
 target_compile_definitions(ix_test PRIVATE IX_LOG_TARGET="ix_native::test")
 
 add_executable(ix_test_processor_capi
@@ -54,6 +54,7 @@ add_executable(ix_test_processor_capi
     test/processor/audio.cpp
     test/processor/main.cpp
     test/processor/tables.cpp
+    test/processor/video.cpp
 )
 target_link_libraries(ix_test_processor_capi PRIVATE ix_capi)
 add_test(NAME processor COMMAND ix_test_processor_capi)
@@ -73,7 +74,7 @@ add_executable(ix_test_audio test/audio/main.cpp)
 target_link_libraries(ix_test_audio PRIVATE ix_audio)
 add_test(NAME audio COMMAND ix_test_audio)
 
-add_executable(ix_test_video test/video/main.cpp test/video/planar.cpp)
+add_executable(ix_test_video test/video/glyph_atlas.cpp test/video/main.cpp test/video/planar.cpp)
 target_link_libraries(ix_test_video PRIVATE ix_video)
 add_test(NAME video COMMAND ix_test_video)
 

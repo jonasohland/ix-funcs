@@ -15,7 +15,7 @@ pub(crate) use self::follow::LoopParts;
 use crate::{
     Error, Result,
     assets::{AssetDefinition, AssetSender},
-    input::{Connector, Input, video_input},
+    input::{Connector, Input, Select, video_input},
     mxl::Instance,
     output::VideoOutput,
     running::{Event, Links, Running, nanoseconds},
@@ -120,9 +120,21 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
 
     /// The input is not connected to a flow until `Running::connect` is called.
     pub fn video_input(&mut self, name: &str, location: Location, accepts: Accepts) -> Result<InputId> {
+        self.video_input_with(name, location, accepts, Select::At)
+    }
+
+    /// The same as `video_input`, with another selection of the grains. An input with `Select::Latest` must
+    /// belong to a `timeline` loop.
+    pub fn video_input_with(
+        &mut self,
+        name: &str,
+        location: Location,
+        accepts: Accepts,
+        select: Select,
+    ) -> Result<InputId> {
         self.check_input_name(name)?;
         let gpu = self.gpu_for(location)?;
-        let input = video_input(name, accepts, gpu)?;
+        let input = video_input(name, accepts, select, gpu)?;
         Ok(self.add_input(name, DeclaredInput::Video(Box::new(input))))
     }
 

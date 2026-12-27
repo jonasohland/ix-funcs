@@ -49,7 +49,7 @@ public:
                 PictureSize output, SampleLimits limits);
 
   // The number of lines that the buffer must have.
-  std::uint32_t lineCount() const { return _vertical.maxTaps(); }
+  std::uint32_t lineCount() const { return _lineCount; }
 
   // The first and last line that the region needs.
   std::uint32_t firstLine() const { return _firstLine; }
@@ -87,6 +87,7 @@ private:
   ScalerKernels const &_kernels;
   PictureSize _size;
   SampleLimits _limits;
+  std::uint32_t _lineCount;
 
   PictureSize _input = {};
   PictureRegion _region = {};

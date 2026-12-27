@@ -38,7 +38,8 @@ pub struct InputStatus {
     pub state: InputState,
     /// The time in nanoseconds between the grain and the tick. Is 0 without a grain.
     pub age: i64,
-    /// From 0 to 1, the position of the tick between the grain and the next one.
+    /// From 0 to 1, the position of the tick between the grain and the next one. Is 0 with
+    /// `Select::Latest`.
     pub phase: f32,
 }
 
@@ -53,9 +54,11 @@ impl InputStatus {
 /// The frame is black in the last three states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputState {
-    /// The media of the tick.
+    /// The media of the tick. With `Select::Latest`, this is the newest complete grain of the flow, also if an
+    /// earlier tick has used it. The age then increases if the source stops.
     Live,
-    /// The media of the tick is missing, so this is the newest one before it.
+    /// The media of the tick is missing, so this is the newest one before it. With `Select::Latest`, a newer
+    /// grain is invalid or lost, or the grain is from an earlier connection.
     Repeated,
     Replaced,
     /// The input is not needed in this tick.

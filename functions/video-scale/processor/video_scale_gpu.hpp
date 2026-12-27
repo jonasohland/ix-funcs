@@ -24,6 +24,9 @@ public:
                ix::Inputs in, ix::Outputs out, ix::Stream &stream);
 
 private:
+  ix::av::SampleLimits _limits;
+  // Both scalers use it.
+  ix::GpuMemory _buffer;
   // In the order of the outputs.
   ix::av::GpuPictureScaler _scalers[std::size(outputs)];
 };

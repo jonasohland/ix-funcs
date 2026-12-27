@@ -1,0 +1,50 @@
+// The memory layout of the glyph atlas, which `glyph_atlas` in `crates/ix-av` writes and
+// `ix::av::GlyphAtlas` reads. The control plane does not use these messages.
+syntax = "proto3";
+
+package ix.av.v1;
+
+import "ix/options.proto";
+
+// Describes the data of an atlas. The offsets are in bytes from the start of the data, which has these
+// parts without gaps:
+//
+// - the line height of each size as an int32
+// - a `Character` for each known character, sorted by code point
+// - a `Glyph` for each glyph in the first size, then for each glyph in the next size, and so on
+// - the coverage of all glyphs with one byte for each pixel. 255 is a pixel that is completely covered
+message GlyphAtlas {
+  option (ix.native) = true;
+
+  optional uint32 size_count = 1;
+  optional uint32 character_count = 2;
+  // In each size. The glyph 0 is for unknown characters.
+  optional uint32 glyph_count = 3;
+  optional uint32 characters_offset = 4;
+  optional uint32 glyphs_offset = 5;
+  optional uint32 coverage_offset = 6;
+  optional uint32 coverage_size = 7;
+}
+
+message Character {
+  option (ix.native) = true;
+
+  optional uint32 code_point = 1;
+  // The position in the glyphs of a size.
+  optional uint32 glyph = 2;
+}
+
+message Glyph {
+  option (ix.native) = true;
+
+  // The distance to the next glyph in pixels.
+  optional float advance = 1;
+  // The position of the upper left pixel, relative to the start of the glyph on the baseline.
+  optional int32 left = 2;
+  optional int32 top = 3;
+  // Both are 0 if the glyph has no pixels, for example for a space.
+  optional uint32 width = 4;
+  optional uint32 height = 5;
+  // The position of the first pixel in the coverage. The rows have no gaps.
+  optional uint32 offset = 6;
+}

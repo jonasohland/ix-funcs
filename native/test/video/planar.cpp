@@ -143,6 +143,14 @@ void testErrors() {
   check(
       fails([&] { unpack(kernels, withoutAlpha.frame(), 1, planar.frame()); }),
       "unpack accepts lines after the end");
+  auto const part = [&](std::uint32_t x, std::uint32_t line,
+                        std::uint32_t width, std::uint32_t height) {
+    return fails([&] { planar.frame().part(x, line, width, height); });
+  };
+  check(!part(0, 0, 48, 4) && !part(46, 3, 2, 1) && part(1, 0, 2, 1)
+            && part(46, 0, 4, 1) && part(50, 0, 0, 1) && part(0, 3, 2, 2)
+            && part(2, 0, UINT32_MAX, 1),
+        "part accepts a wrong rectangle");
 }
 } // namespace
 

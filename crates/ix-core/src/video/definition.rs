@@ -4,7 +4,7 @@ use ix_proto::v1::native::{
 };
 use serde_json::{Value, json};
 
-use super::VideoFormat;
+use super::{VideoColor, VideoFormat};
 use crate::{Error, Result};
 
 /// An attribute of a flow definition and the names of its values.
@@ -51,6 +51,12 @@ impl Attribute {
     pub fn name_of(&self, id: u32) -> &'static str {
         self.values.iter().find(|(known, _)| *known == id).map_or("unknown", |(_, name)| name)
     }
+}
+
+impl VideoColor {
+    /// The color of a flow without color attributes.
+    pub(crate) const DEFAULT: Self =
+        Self { colorspace: COLORSPACE.default, transfer: TRANSFER.default, range: RANGE.default };
 }
 
 /// Compares a field of two flow definitions. A missing color attribute is equal to its default.

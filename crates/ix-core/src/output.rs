@@ -7,7 +7,7 @@ use crate::{
     mxl::Instance,
     processor::{Media, MediaKind, Slot},
     sink::FlowSink,
-    video::{Frame, Location, VideoFormat, VideoLayout, check_format, to_definition},
+    video::{Frame, Location, VideoColor, VideoFormat, VideoLayout, check_format, to_definition},
 };
 
 /// An output of a loop.
@@ -102,6 +102,7 @@ pub(crate) struct VideoOutput {
     name: String,
     gpu: Option<GpuOutput>,
     layout: VideoLayout,
+    color: VideoColor,
     sink: FlowSink,
     open: Option<Grain>,
 }
@@ -129,7 +130,7 @@ impl VideoOutput {
             }),
             None => None,
         };
-        Ok(Self { name: name.into(), gpu, layout, sink, open: None })
+        Ok(Self { name: name.into(), gpu, layout, color: VideoColor::new(format), sink, open: None })
     }
 
     fn location(&self) -> Location {
@@ -145,7 +146,7 @@ impl VideoOutput {
             Some(gpu) => gpu.memory.address().cast(),
             None => grain.data,
         };
-        Ok(Frame::new(self.layout, self.location(), data))
+        Ok(Frame::new(self.layout, self.color, self.location(), data))
     }
 
     fn download(&mut self, stream: Option<&mut Stream>) -> Result<()> {

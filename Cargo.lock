@@ -581,9 +581,11 @@ name = "ix-av"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "ix-codegen",
  "ix-core",
  "ix-proto",
  "ix-testing",
+ "prost",
  "thiserror",
 ]
 
@@ -685,6 +687,8 @@ name = "ix-processor"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "ix-av",
+ "ix-testing",
  "thiserror",
  "tracing",
  "tracing-core",

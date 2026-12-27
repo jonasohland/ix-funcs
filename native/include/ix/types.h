@@ -25,9 +25,17 @@ typedef struct ix_video_layout {
   uint32_t strides[2]; /* bytes, the second plane is the alpha channel */
 } ix_video_layout;
 
+/* The values of the enums in ix/v1/media.native.h. */
+typedef struct ix_video_color {
+  uint32_t colorspace; /* ix_colorspace */
+  uint32_t transfer;   /* ix_transfer */
+  uint32_t range;      /* ix_range */
+} ix_video_color;
+
 typedef struct ix_video_frame {
   ix_video_layout layout;
   void const *planes[2];
+  ix_video_color color;
 } ix_video_frame;
 
 typedef enum ix_input_state {

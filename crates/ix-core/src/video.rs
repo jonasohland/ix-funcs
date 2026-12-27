@@ -4,7 +4,7 @@ mod definition;
 
 use ix_proto::{
     InvalidField,
-    v1::native::{IX_COLORSPACE_BT2100, IX_PIXEL_V210, IX_RANGE_FULLPROTECT, IX_RANGE_NARROW, ix_rational},
+    v1::native::{IX_COLORSPACE_BT2100, IX_PIXEL_V210, IX_RANGE_FULLPROTECT, ix_rational},
 };
 
 pub use ix_proto::v1::native::ix_video_format as VideoFormat;
@@ -64,6 +64,20 @@ impl VideoLayout {
     }
 }
 
+/// The color properties of a frame. The values are those of the enums in `ix_proto::v1::native`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoColor {
+    pub colorspace: u32,
+    pub transfer: u32,
+    pub range: u32,
+}
+
+impl VideoColor {
+    pub fn new(format: &VideoFormat) -> Self {
+        Self { colorspace: format.colorspace, transfer: format.transfer, range: format.range }
+    }
+}
+
 /// The memory of one frame. It can be shared with other processes, so there is no reference to it.
 /// A processor must not write to the frame of an input.
 #[derive(Clone, Copy, Debug)]
@@ -72,20 +86,21 @@ pub struct Frame {
     pub location: Location,
     /// The second one is null if the frame has no alpha channel.
     pub planes: [*mut u8; 2],
+    pub color: VideoColor,
 }
 
 // Another thread can use the memory, for example a worker of a processor.
 unsafe impl Send for Frame {}
 
 impl Frame {
-    pub(crate) fn new(layout: VideoLayout, location: Location, data: *mut u8) -> Self {
-        Self { layout, location, planes: [data, std::ptr::null_mut()] }
+    pub(crate) fn new(layout: VideoLayout, color: VideoColor, location: Location, data: *mut u8) -> Self {
+        Self { layout, location, planes: [data, std::ptr::null_mut()], color }
     }
 
     /// A placeholder until the first tick.
     pub(crate) fn empty(location: Location) -> Self {
         let layout = VideoLayout { pixel: IX_PIXEL_V210, width: 0, height: 0, strides: [0, 0] };
-        Self::new(layout, location, std::ptr::null_mut())
+        Self::new(layout, VideoColor::DEFAULT, location, std::ptr::null_mut())
     }
 }
 
@@ -132,13 +147,13 @@ impl Accepts {
         )))
     }
 
-    /// The layout and the range of the largest accepted frame.
-    pub(crate) fn largest_frame(&self) -> Result<(VideoLayout, u32)> {
+    /// The layout and the color of a black frame with the largest accepted size.
+    pub(crate) fn largest_frame(&self) -> Result<(VideoLayout, VideoColor)> {
         match self {
-            Self::Only(format) | Self::Within(format) => Ok((VideoLayout::new(format)?, format.range)),
+            Self::Only(format) | Self::Within(format) => Ok((VideoLayout::new(format)?, VideoColor::new(format))),
             Self::UpTo { pixels, width, height } => {
                 let pixel = *pixels.first().ok_or_else(|| Error::Setup("the input accepts no pixel format".into()))?;
-                Ok((VideoLayout::with_size(pixel, *width, *height)?, IX_RANGE_NARROW))
+                Ok((VideoLayout::with_size(pixel, *width, *height)?, VideoColor::DEFAULT))
             }
         }
     }
@@ -175,7 +190,8 @@ fn same(a: &VideoFormat, b: &VideoFormat) -> bool {
 #[cfg(test)]
 mod tests {
     use ix_proto::v1::native::{
-        IX_COLORSPACE_BT709, IX_COLORSPACE_BT2020, IX_RANGE_FULL, IX_TRANSFER_HLG, IX_TRANSFER_PQ, IX_TRANSFER_SDR,
+        IX_COLORSPACE_BT709, IX_COLORSPACE_BT2020, IX_RANGE_FULL, IX_RANGE_NARROW, IX_TRANSFER_HLG, IX_TRANSFER_PQ,
+        IX_TRANSFER_SDR,
     };
 
     use super::*;

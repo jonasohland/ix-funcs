@@ -32,7 +32,7 @@ mod work;
 
 pub use assets::{Asset, AssetBuffer, AssetError, AssetId, AssetLoader, AssetSpec, Assets, LoadedAsset, Need, Raw};
 pub use function::{MediaFunction, NativeParams};
-pub use input::{FlowRequest, OldFlows, OpenFlow};
+pub use input::{FlowRequest, OldFlows, OpenFlow, Select};
 pub use running::{Event, Running};
 pub use schedule::Schedule;
 pub use setup::{Context, Loop, Setup};

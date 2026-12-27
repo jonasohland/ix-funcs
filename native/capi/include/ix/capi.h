@@ -62,6 +62,7 @@ typedef struct ix_input {
 typedef struct ix_video_output {
   ix_video_layout layout;
   void *planes[2];
+  ix_video_color color; /* of the output format */
 } ix_video_output;
 
 typedef struct ix_audio_output {

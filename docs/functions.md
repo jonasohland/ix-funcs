@@ -141,7 +141,7 @@ The first tick with a new crop or input size also calculates the weights. On `ix
 
 On the aarch64 development machine, NEON needs 2.2 ms for 1080p and 8.5 ms for 2160p. The portable kernels need 3.4 ms and 13.7 ms.
 
-The scaler for the GPU is in `native/av/gpu_scaler.cu`. It has one kernel for the vertical filter and one for the horizontal filter, with the same integer calculation as on the CPU. The host calculates the weights with `FilterBank`, and the stream copies them to the GPU before the first grain that uses them.
+The scaler for the GPU is in `native/av/gpu_scaler.cu`. It has one kernel for the vertical filter and two for the horizontal filter, with the same integer calculation as on the CPU. One of these two writes v210, which `video-scale` uses, and the other one writes a rectangle of a planar picture. The size of the output can change with each call. All scalers in a stream can share the buffer for the result of the vertical filter. The host calculates the weights with `FilterBank`, and the stream copies them to the GPU before the first grain that uses them.
 
 Median time on the GPU for the same outputs. The copies are those of the input and both outputs between the GPU and registered host memory:
 
@@ -194,7 +194,7 @@ Shows up to 16 sources with labels and tally. `core.md` has more details in the 
 - Config: the format of the output and the largest size of an input.
 - Parameters: the `Layout` from `c-api.md`.
 - Tables: `tiles` with `{string label; tally; alarm}`.
-- Assets: an optional background picture and a glyph atlas. The picture is raw data. The control plane sends a font, and `asset_converted` creates the atlas from it with the code in `crates/ix-av`, which needs a function for this.
+- Assets: an optional background picture and a glyph atlas. The picture is raw data. The control plane sends a font, and `asset_converted` creates the atlas from it with `glyph_atlas` in `crates/ix-av`. A processor reads it with `ix::av::GlyphAtlas`. An atlas has at most 16 MiB: DejaVu Sans needs 10.3 MiB in the sizes 24, 32 and 48, and is too large with the size 64 in addition.
 
 Level meters also need audio. For a background picture in 2160p, asset slots on the GPU are useful.
 

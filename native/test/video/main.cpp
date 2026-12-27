@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <exception>
 #include <numbers>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -15,6 +16,7 @@
 #include <ix/av/picture_scaler.hpp>
 #include <ix/av/v210.hpp>
 
+#include "glyph_atlas.hpp"
 #include "planar.hpp"
 
 namespace {
@@ -308,10 +310,61 @@ void testChanges(ScalerKernels const &kernels) {
           "the result depends on the previous picture");
   }
 }
+
+// Compares a bank with new ones for the exact sizes. If the sizes can have all
+// values, the memory is not larger than necessary.
+void testFilterBank(std::uint32_t maxInputSize, std::uint32_t maxOutputSize,
+                    std::vector<std::uint32_t> const &inputSizes,
+                    std::vector<std::uint32_t> const &outputSizes,
+                    bool allSizes) {
+  auto bank = FilterBank{maxInputSize, maxOutputSize};
+  auto largest = std::size_t{0};
+  for (auto const inputSize : inputSizes) {
+    for (auto const outputSize : outputSizes) {
+      auto const name = std::to_string(inputSize) + " to "
+                        + std::to_string(outputSize) + " samples: ";
+      auto const length = static_cast<double>(inputSize);
+      for (auto const &[start, size] :
+           {std::pair{0.0, length}, {length * 0.3, length * 0.6}}) {
+        auto const source = pictureSources({1, inputSize}, {0, start, 1, size},
+                                           {2, outputSize})
+                                .vertical;
+        bank.update(source);
+        auto expected = FilterBank{inputSize, outputSize};
+        expected.update(source);
+        check(bank.weights().size() <= bank.maxWeights()
+                  && bank.starts().size() <= bank.maxStarts(),
+              name + "the memory is too small");
+        check(bank.taps() == expected.taps()
+                  && std::ranges::equal(bank.starts(), expected.starts())
+                  && std::ranges::equal(bank.weights(), expected.weights()),
+              name + "the filter depends on the maximum sizes");
+        largest = std::max(largest, bank.weights().size());
+      }
+    }
+  }
+  check(!allSizes || largest == bank.maxWeights(),
+        "the memory of a filter is too large");
+}
+
+void testFilterBanks() {
+  auto const upTo = [](std::uint32_t last) {
+    auto sizes = std::vector<std::uint32_t>(last);
+    std::iota(sizes.begin(), sizes.end(), 1U);
+    return sizes;
+  };
+  for (auto const &[input, output] :
+       {std::pair{64U, 40U}, {33U, 70U}, {7U, 7U}, {100U, 1U}}) {
+    testFilterBank(input, output, upTo(input), upTo(output), true);
+  }
+  testFilterBank(3840, 1920, {1, 1279, 1280, 1920, 3839, 3840},
+                 {1, 2, 9, 480, 719, 720, 1439, 1440, 1441, 1920}, false);
+}
 } // namespace
 
 int main() {
   try {
+    testFilterBanks();
     for (auto const &kernels : scalerKernels()) {
       std::printf("kernels: %s\n", kernels.name);
       testReference(kernels);
@@ -319,6 +372,7 @@ int main() {
       testSameSize(kernels);
       testChanges(kernels);
     }
+    testGlyphAtlas();
     testPlanar();
     return 0;
   } catch (std::exception const &exception) {

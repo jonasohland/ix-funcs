@@ -30,26 +30,49 @@ std::uint32_t tapsFor(double step) {
 std::uint32_t padded(std::uint32_t count, std::uint32_t granularity) {
   return (count + granularity - 1) / granularity * granularity;
 }
+
+// A smaller output has more taps, so the largest output does not always have
+// the most weights.
+std::size_t maxWeightCount(std::uint32_t maxInputSize,
+                           std::uint32_t maxOutputSize) {
+  auto count = std::size_t{0};
+  for (auto size = std::uint32_t{1}; size <= maxOutputSize; ++size) {
+    auto const taps = FilterBank::maxTaps(maxInputSize, size);
+    count = std::max(count,
+                     std::size_t{padded(size, FilterBank::OUTPUT_GRANULARITY)}
+                         * padded(taps, FilterBank::TAP_GRANULARITY));
+  }
+  return count;
+}
 } // namespace
 
-FilterBank::FilterBank(std::uint32_t maxInputSize, std::uint32_t outputSize)
-    : _outputSize{outputSize}
-    , _maxTaps{std::min(tapsFor(static_cast<double>(maxInputSize) / outputSize),
-                        maxInputSize)}
-    , _starts(padded(outputSize, OUTPUT_GRANULARITY))
-    , _weights(_starts.size() * padded(_maxTaps, TAP_GRANULARITY))
-    , _exact(_maxTaps) {}
+std::uint32_t FilterBank::maxTaps(std::uint32_t inputSize,
+                                  std::uint32_t outputSize) {
+  return std::min(tapsFor(static_cast<double>(inputSize) / outputSize),
+                  inputSize);
+}
+
+FilterBank::FilterBank(std::uint32_t maxInputSize, std::uint32_t maxOutputSize)
+    : _maxInputSize{maxInputSize}
+    , _starts(padded(maxOutputSize, OUTPUT_GRANULARITY))
+    , _weights(maxWeightCount(maxInputSize, maxOutputSize))
+    , _exact(maxInputSize) {}
 
 void FilterBank::update(FilterSource const &source) {
   auto const first = static_cast<std::int64_t>(source.first);
   auto const last = static_cast<std::int64_t>(source.last);
-  assert(first <= last);
+  assert(first <= last && last < _maxInputSize);
+  assert(source.outputSize > 0 && source.outputSize <= _starts.size());
   auto const scale = filterScale(source.step);
   auto const filterTaps = tapsFor(source.step);
   _taps = static_cast<std::uint32_t>(
-      std::min<std::int64_t>({filterTaps, last - first + 1, _maxTaps}));
+      std::min<std::int64_t>({filterTaps, last - first + 1,
+                              maxTaps(_maxInputSize, source.outputSize)}));
   _paddedTaps = padded(_taps, TAP_GRANULARITY);
-  std::ranges::fill(_weights, std::int16_t{0});
+  _outputSize = source.outputSize;
+  _paddedOutputSize = padded(_outputSize, OUTPUT_GRANULARITY);
+  std::fill_n(_starts.begin(), _paddedOutputSize, 0U);
+  std::fill_n(_weights.begin(), weights().size(), std::int16_t{0});
 
   for (auto index = std::uint32_t{0}; index < outputSize(); ++index) {
     auto const center = source.start + source.step * index;

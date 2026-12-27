@@ -5,6 +5,7 @@
 
 #include <cuda_runtime.h>
 
+#include <ix/types.h>
 #include <ix/v1/media.native.h>
 
 namespace ix::av {
@@ -44,6 +45,7 @@ struct ColorCoding {
 // Throws an exception if the color space or the range is not known. FULLPROTECT
 // is scaled like FULL, but does not use the code values 0 to 3 and 1020 to
 // 1023.
+ColorCoding colorCoding(ix_video_color const &color);
 ColorCoding colorCoding(ix_video_format const &format);
 
 __host__ __device__ inline Rgb toRgb(ColorCoding const &coding,

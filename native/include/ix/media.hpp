@@ -10,6 +10,7 @@
 namespace ix {
 using Tick = ix_tick;
 using VideoLayout = ix_video_layout;
+using VideoColor = ix_video_color;
 
 struct Host {
   static constexpr auto location = IX_LOCATION_HOST;
@@ -22,11 +23,13 @@ struct Gpu {
 template <typename Location> struct Frame {
   VideoLayout layout;
   void const *planes[2];
+  VideoColor color = {};
 };
 
 template <typename Location> struct MutableFrame {
   VideoLayout layout;
   void *planes[2];
+  VideoColor color = {};
 };
 
 // Declares an input or output of a processor.
@@ -67,7 +70,7 @@ struct Input {
   Frame<Location> video(std::int32_t offset = 0) const {
     assert(slot.media == IX_MEDIA_VIDEO && slot.location == Location::location);
     auto const &frame = frames[offset];
-    return {frame.layout, {frame.planes[0], frame.planes[1]}};
+    return {frame.layout, {frame.planes[0], frame.planes[1]}, frame.color};
   }
 
   AudioBlock<float const> const &audio() const {
@@ -80,11 +83,12 @@ struct Output {
   Slot slot;
   VideoLayout layout = {};
   void *planes[2] = {};
+  VideoColor color = {};
   AudioBlock<float> samples = {};
 
   template <typename Location> MutableFrame<Location> video() const {
     assert(slot.media == IX_MEDIA_VIDEO && slot.location == Location::location);
-    return {layout, {planes[0], planes[1]}};
+    return {layout, {planes[0], planes[1]}, color};
   }
 
   AudioBlock<float> const &audio() const {

@@ -142,7 +142,7 @@ where
         let mut wait_for = None;
         for (input, selection) in self.inputs.iter_mut().zip(&self.selected.0) {
             // An input that is skipped is also checked, so that a closed flow is opened again.
-            match input.check(tick.index, self.rate.raw())? {
+            match input.check(tick.index, self.rate.raw(), selection.skipped)? {
                 Arrival::Pending(notification) if !selection.skipped && wait_for.is_none() => {
                     let left = deadline.saturating_sub(self.work.mxl.time());
                     if left > 0 {

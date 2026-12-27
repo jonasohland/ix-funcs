@@ -7,7 +7,7 @@ mod tests;
 
 use std::process::ExitCode;
 
-use ix_av::{FontError, Fonts};
+use ix_av::Fonts;
 use ix_control::v1::Bundle;
 use ix_core::{
     Loop, MediaFunction, Need, Result, Setup,
@@ -38,12 +38,7 @@ fn check_size_index(index: u32, count: u32, path: &str) -> Result<(), InvalidFie
 /// The files of the bundle are fonts.
 fn load_fonts(data: &[u8], sizes: &[u32]) -> Result<Fonts, InvalidField> {
     let bundle = Bundle::decode(data).map_err(|error| InvalidField::new("data", error.to_string()))?;
-    Fonts::new(bundle.files.into_iter().map(|file| file.data), sizes).map_err(|error| match error {
-        FontError::Format(index) => {
-            InvalidField::new(format!("files[{index}].data"), "is not a TrueType or OpenType font")
-        }
-        error => InvalidField::new("files", error.to_string()),
-    })
+    Ok(Fonts::new(bundle.files.into_iter().map(|file| file.data), sizes)?)
 }
 
 impl MediaFunction for VideoText {

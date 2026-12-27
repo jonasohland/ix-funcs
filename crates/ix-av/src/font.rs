@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
+use ix_proto::InvalidField;
+
+use crate::atlas::MAX_ATLAS_SIZE;
 
 /// The maximum number of pixels of all glyphs.
 const MAX_PIXELS: usize = 256 << 20;
@@ -14,21 +17,34 @@ pub enum FontError {
     /// The position of the wrong file.
     #[error("the file {0} is not a TrueType or OpenType font")]
     Format(usize),
-    #[error("the glyphs have more than {MAX_PIXELS} pixels in all sizes")]
-    TooLarge,
+    /// The maximum number of pixels.
+    #[error("the glyphs have more than {0} pixels in all sizes")]
+    TooLarge(usize),
+    #[error("the glyph atlas has more than {MAX_ATLAS_SIZE} bytes")]
+    AtlasTooLarge,
+}
+
+/// The paths are those of an `ix.control.v1.Bundle` with the files.
+impl From<FontError> for InvalidField {
+    fn from(error: FontError) -> Self {
+        match error {
+            FontError::Format(index) => Self::new(format!("files[{index}].data"), "is not a TrueType or OpenType font"),
+            error => Self::new("files", error.to_string()),
+        }
+    }
 }
 
 pub struct Fonts {
     /// The positions of the characters in `FontSize::glyphs`. 0 is the glyph for all other characters.
-    positions: HashMap<char, usize>,
-    sizes: Vec<FontSize>,
+    pub(crate) positions: HashMap<char, usize>,
+    pub(crate) sizes: Vec<FontSize>,
     /// One byte for each pixel of the glyphs. 255 is a pixel that is completely covered.
-    coverage: Vec<u8>,
+    pub(crate) coverage: Vec<u8>,
 }
 
 pub struct FontSize {
     pub line_height: i32,
-    glyphs: Vec<Glyph>,
+    pub(crate) glyphs: Vec<Glyph>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -41,13 +57,21 @@ pub struct Glyph {
     pub width: usize,
     pub height: usize,
     /// The position of the first pixel in `Fonts::coverage`.
-    offset: usize,
+    pub(crate) offset: usize,
 }
 
 impl Fonts {
     /// A character is drawn with the first font that has it. The first font also has the glyph for
     /// unknown characters and the distance between two lines. A size is that of the em square in pixels.
     pub fn new(files: impl IntoIterator<Item = Vec<u8>>, sizes: &[u32]) -> Result<Self, FontError> {
+        Self::with_max_pixels(files, sizes, MAX_PIXELS)
+    }
+
+    pub(crate) fn with_max_pixels(
+        files: impl IntoIterator<Item = Vec<u8>>,
+        sizes: &[u32],
+        max_pixels: usize,
+    ) -> Result<Self, FontError> {
         let mut fonts = Vec::new();
         for (index, data) in files.into_iter().enumerate() {
             let font = FontVec::try_from_vec(data).ok().filter(|font| font.units_per_em().is_some());
@@ -77,7 +101,7 @@ impl Fonts {
                 line_height: (font.height() + font.line_gap()).round() as i32,
                 glyphs: glyphs
                     .iter()
-                    .map(|(font, id)| draw(font, *id, size, &mut coverage))
+                    .map(|(font, id)| draw(font, *id, size, max_pixels, &mut coverage))
                     .collect::<Result<_, _>>()?,
             });
         }
@@ -105,7 +129,7 @@ fn scale(font: &FontVec, size: u32) -> PxScale {
     PxScale::from(size as f32 * font.height_unscaled() / units_per_em)
 }
 
-fn draw(font: &FontVec, id: GlyphId, size: u32, coverage: &mut Vec<u8>) -> Result<Glyph, FontError> {
+fn draw(font: &FontVec, id: GlyphId, size: u32, max_pixels: usize, coverage: &mut Vec<u8>) -> Result<Glyph, FontError> {
     let scale = scale(font, size);
     let advance = font.as_scaled(scale).h_advance(id);
     // A space has no outline.
@@ -115,8 +139,8 @@ fn draw(font: &FontVec, id: GlyphId, size: u32, coverage: &mut Vec<u8>) -> Resul
     let bounds = outline.px_bounds();
     let (width, height) = (bounds.width() as usize, bounds.height() as usize);
     let offset = coverage.len();
-    if width.saturating_mul(height) > MAX_PIXELS - offset {
-        return Err(FontError::TooLarge);
+    if width.saturating_mul(height) > max_pixels - offset {
+        return Err(FontError::TooLarge(max_pixels));
     }
     coverage.resize(offset + width * height, 0);
     let pixels = &mut coverage[offset..];

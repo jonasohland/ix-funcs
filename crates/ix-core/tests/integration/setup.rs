@@ -1,5 +1,5 @@
 use ix_core::{
-    Asset, AssetId, Error, Loop, Need, Result, Schedule, Setup, Tables, Tick,
+    Asset, AssetId, Error, Loop, Need, Result, Schedule, Select, Setup, Tables, Tick,
     processor::{Info, MediaKind, Processor, Slot, Slots},
     setup::{InputId, OutputId},
     video::{Accepts, Location},
@@ -63,6 +63,16 @@ fn rejects_an_input_of_two_loops() {
     let slots = slots(&mut setup);
     try_follow(&mut setup, slots, vec![], InvertOnCpu).unwrap();
     assert!(message(try_follow(&mut setup, slots, vec![], InvertOnCpu)).contains("two loops"));
+}
+
+#[test]
+fn a_follow_loop_rejects_an_input_with_the_newest_grain() {
+    let domain = Domain::new();
+    let mut setup = setup(&domain);
+    let input = setup.video_input_with("input", Location::Host, accepts(), Select::Latest).unwrap();
+    let output = setup.video_output("output", Location::Host, &format()).unwrap();
+    let error = message(try_follow(&mut setup, (input, output), vec![], InvertOnCpu));
+    assert!(error.contains("must be declared with timeline"), "{error}");
 }
 
 #[test]

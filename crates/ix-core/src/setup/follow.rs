@@ -7,7 +7,7 @@ use crate::{
     audio::{AudioBuffer, check_block_size},
     follow::FollowLoop,
     gpu::Stream,
-    input::{Connector, Input, audio_input},
+    input::{Connector, Input, Select, audio_input},
     output::{AudioOutput, Output},
     processor::{Media, Processor, Slots},
     schedule::ScheduleLink,
@@ -99,6 +99,12 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         };
         if input.0 != followed.0 {
             return error("the loop does not have the input that it follows");
+        }
+        if let Some(DeclaredInput::Video(declared)) = &self.inputs[input.0]
+            && declared.0.select == Select::Latest
+        {
+            let name = &self.input_names[input.0];
+            return error(format!("the input {name} has Select::Latest, so the loop must be declared with timeline"));
         }
         let Loop { inputs, outputs, tables, assets, prepare, process } = declaration;
         let mut parts = self.take_parts(&inputs, &outputs, (&tables, &assets), process, block_size)?;

@@ -6,6 +6,7 @@
 #include <ix/av/filter_bank.hpp>
 #include <ix/av/host_device.hpp>
 #include <ix/av/picture_region.hpp>
+#include <ix/av/planar.hpp>
 #include <ix/av/scaler_kernels.hpp>
 #include <ix/av/v210.hpp>
 #include <ix/gpu.hpp>
@@ -32,15 +33,12 @@ struct ScaleStep {
   // The result of the vertical filter. Each line has all samples of Y, then of
   // Cb and then of Cr.
   std::int16_t *filtered;
-  std::uint32_t *output;
   FilterView vertical;
   FilterView luma;
   FilterView chroma;
   SampleLimits limits;
-  // Of a line, including the padding.
+  // Of a line of the input, including the padding.
   std::uint32_t inputGroups;
-  std::uint32_t outputGroups;
-  std::uint32_t outputWidth;
 
   static constexpr std::uint32_t CHROMA = V210Group::PIXELS / 2;
   // The number of samples in a group.
@@ -57,6 +55,13 @@ struct ScaleStep {
   IX_HOST_DEVICE std::uint32_t crOffset() const {
     return cbOffset() + inputGroups * CHROMA;
   }
+};
+
+struct V210Output {
+  std::uint32_t *words;
+  // Of a line, including the padding.
+  std::uint32_t groups;
+  std::uint32_t width;
 };
 
 // The vertical filter for one group of the input and one line of the output.
@@ -93,26 +98,36 @@ IX_HOST_DEVICE inline void filterVertically(ScaleStep const &step,
   }
 }
 
+// The horizontal filter for one sample of the output.
+IX_HOST_DEVICE inline std::int16_t outputSample(std::int16_t const *samples,
+                                                FilterView const &filter,
+                                                std::uint32_t index,
+                                                SampleLimits limits) {
+  auto const *const first = samples + filter.starts[index];
+  auto const *const weights = filter.weightsOf(index);
+  auto sum = std::int32_t{0};
+  for (auto tap = 0U; tap < filter.taps; ++tap) {
+    sum += std::int32_t{first[tap]} * weights[tap];
+  }
+  return toOutput(sum, limits);
+}
+
 // The horizontal filter for one group of the output. Pixels after the width are
 // 0.
 IX_HOST_DEVICE inline void filterHorizontally(ScaleStep const &step,
+                                              V210Output const &output,
                                               std::uint32_t line,
                                               std::uint32_t group) {
   auto const *const y = step.filteredLine(line);
   auto const filter = [&step](std::int16_t const *samples,
                               FilterView const &view, std::uint32_t index) {
-    auto const *const first = samples + view.starts[index];
-    auto const *const weights = view.weightsOf(index);
-    auto sum = std::int32_t{0};
-    for (auto tap = 0U; tap < view.taps; ++tap) {
-      sum += std::int32_t{first[tap]} * weights[tap];
-    }
-    return static_cast<std::uint32_t>(toOutput(sum, step.limits));
+    return static_cast<std::uint32_t>(
+        outputSample(samples, view, index, step.limits));
   };
 
   auto const firstPixel = group * V210Group::PIXELS;
   auto result = V210Group{};
-  for (auto i = 0U; i < V210Group::PIXELS && firstPixel + i < step.outputWidth;
+  for (auto i = 0U; i < V210Group::PIXELS && firstPixel + i < output.width;
        ++i) {
     auto const x = firstPixel + i;
     result.y[i] = filter(y, step.luma, x);
@@ -121,15 +136,30 @@ IX_HOST_DEVICE inline void filterHorizontally(ScaleStep const &step,
       result.cr[i / 2] = filter(y + step.crOffset(), step.chroma, x / 2);
     }
   }
-  packV210(result, step.output
-                       + (std::size_t{line} * step.outputGroups + group)
+  packV210(result, output.words
+                       + (std::size_t{line} * output.groups + group)
                              * V210Group::WORDS);
+}
+
+// The horizontal filter for two pixels of the output, which share a sample of
+// Cb and Cr.
+IX_HOST_DEVICE inline void
+filterHorizontally(ScaleStep const &step, MutablePlanarFrame<Gpu> const &output,
+                   std::uint32_t line, std::uint32_t pair) {
+  auto const *const y = step.filteredLine(line);
+  auto *const luma = output.yLine(line) + std::size_t{pair} * 2;
+  luma[0] = outputSample(y, step.luma, pair * 2, step.limits);
+  luma[1] = outputSample(y, step.luma, pair * 2 + 1, step.limits);
+  output.cbLine(line)[pair]
+      = outputSample(y + step.cbOffset(), step.chroma, pair, step.limits);
+  output.crLine(line)[pair]
+      = outputSample(y + step.crOffset(), step.chroma, pair, step.limits);
 }
 
 // A FilterBank with a copy on the GPU.
 class GpuFilter {
 public:
-  GpuFilter(std::uint32_t maxInputSize, std::uint32_t outputSize);
+  GpuFilter(std::uint32_t maxInputSize, std::uint32_t maxOutputSize);
 
   // Adds the copy to the stream. The previous copy must have finished.
   void update(Stream &stream, FilterSource const &source);
@@ -145,36 +175,53 @@ private:
   GpuMemory _gpu;
 };
 
-// Scales a region of a v210 picture to a fixed size on the GPU. The results are
-// the same as those of PictureScaler.
+// Scales a region of a v210 picture on the GPU. The results are the same as
+// those of PictureScaler. All memory is allocated in the constructor.
 class GpuPictureScaler {
 public:
-  // The width of the output is even.
-  GpuPictureScaler(PictureSize maxInput, PictureSize output,
-                   SampleLimits limits);
+  // In bytes.
+  static std::size_t bufferSize(PictureSize maxInput, PictureSize maxOutput);
 
-  // Adds the work to the stream. The work of the previous call must have
-  // finished. The region is inside of the input. The filters are calculated on
-  // the host if the region or the size of the input is new.
+  // The buffer has at least the size from bufferSize, and must exist as long as
+  // the scaler. All scalers that add their work to the same stream can share
+  // it.
+  GpuPictureScaler(PictureSize maxInput, PictureSize maxOutput,
+                   GpuMemory const &buffer);
+
+  // Both functions fill the complete output, whose width is even, and add the
+  // work to the stream. The work of the previous call must have finished. The
+  // region is inside of the input. The filters are calculated on the host if
+  // the region, the size of the input or the size of the output is new.
   void scale(Stream &stream, Frame<Gpu> const &input,
-             PictureRegion const &region, MutableFrame<Gpu> const &output);
+             PictureRegion const &region, SampleLimits limits,
+             MutableFrame<Gpu> const &output);
+
+  // The output has no alpha channel. It can be a part of a larger picture.
+  void scale(Stream &stream, Frame<Gpu> const &input,
+             PictureRegion const &region, SampleLimits limits,
+             MutablePlanarFrame<Gpu> const &output);
 
 private:
-  void setSource(Stream &stream, PictureSize input,
-                 PictureRegion const &region);
+  // Updates the filters and adds the vertical one to the stream.
+  ScaleStep begin(Stream &stream, Frame<Gpu> const &input,
+                  PictureRegion const &region, SampleLimits limits,
+                  PictureSize output);
+  void updateFilters(Stream &stream, PictureSize input,
+                     PictureRegion const &region, PictureSize output);
 
   PictureSize _maxInput;
-  PictureSize _size;
-  SampleLimits _limits;
+  PictureSize _maxOutput;
+  GpuMemory const &_buffer;
 
+  // The filters are for these values.
   PictureSize _input = {};
   PictureRegion _region = {};
+  PictureSize _output = {};
   // The groups of the input that the region needs.
   std::uint32_t _firstGroup = 0;
   std::uint32_t _groupCount = 0;
   GpuFilter _luma;
   GpuFilter _chroma;
   GpuFilter _vertical;
-  GpuMemory _filtered;
 };
 } // namespace ix::av

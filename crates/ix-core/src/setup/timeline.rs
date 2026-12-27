@@ -12,7 +12,8 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     /// `Context::deadline_offset`. An input without a flow is not waited for.
     ///
     /// A missing grain is replaced with the last good one for up to `max_repeats` ticks, and then with
-    /// black.
+    /// black. The loop does not wait for an input with `Select::Latest`, and `max_repeats` does not apply
+    /// to it.
     pub fn timeline<Values, Prepare, Process>(
         &mut self,
         rate: ix_rational,
@@ -37,12 +38,12 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         let mut inputs = Vec::with_capacity(ids.len());
         for ((input, _), connector) in parts.inputs.into_iter().zip(&parts.link.connectors) {
             let frame = connector.largest_frame()?;
-            let (layout, range) = frame.ok_or_else(|| Error::Unsupported("the input has no video".into()))?;
+            let (layout, color) = frame.ok_or_else(|| Error::Unsupported("the input has no video".into()))?;
             let gpu = match input.slot().location {
                 Location::Host => None,
                 Location::Gpu => Some((self.gpu()?, parts.work.stream.as_mut().expect("the loop has a stream"))),
             };
-            inputs.push(AlignedInput::new(input, black.get(layout, range, gpu)?, max_age));
+            inputs.push(AlignedInput::new(input, black.get(layout, color, gpu)?, max_age));
         }
         let offset = self.deadline_offset.clone();
         let runner = TimelineLoop::new(parts.work, prepare, inputs, Inputs::new(&ids), rate, offset);

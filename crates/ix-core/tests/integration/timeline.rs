@@ -5,11 +5,15 @@ use std::{
 };
 
 use ix_core::{
-    Assets, Availability, Error, Event, Inputs, Loop, Result, Tables, Tick,
+    Assets, Availability, Error, Event, Inputs, Loop, Result, Select, Tables, Tick, Validity,
     processor::{Info, InputState, Processor},
     sink::FlowSink,
     source::Source,
-    video::{Accepts, Location, VideoFormat},
+    video::{self, Accepts, Location, VideoColor, VideoFormat},
+};
+use ix_proto::v1::native::{
+    IX_COLORSPACE_BT709, IX_COLORSPACE_BT2020, IX_COLORSPACE_BT2100, IX_RANGE_FULL, IX_RANGE_NARROW, IX_TRANSFER_HLG,
+    IX_TRANSFER_PQ, IX_TRANSFER_SDR,
 };
 use ix_testing::{Domain, wait_for, write};
 
@@ -28,6 +32,8 @@ struct Seen {
     index: u64,
     states: [InputState; 2],
     frames: [[u8; 2]; 2],
+    colors: [VideoColor; 2],
+    output_color: VideoColor,
     ages: [i64; 2],
     phases: [f32; 2],
     /// TAI time at which the processor was called, relative to the tick.
@@ -53,6 +59,8 @@ impl Processor<u8, ()> for Observe {
             index: info.tick.index,
             states: [0, 1].map(|input| status(input).state),
             frames: [0, 1].map(first_bytes),
+            colors: [0, 1].map(|input: usize| info.inputs[input].video().color),
+            output_color: output.color,
             ages: [0, 1].map(|input| status(input).age),
             phases: [0, 1].map(|input| status(input).phase),
             delay: Duration::from_nanos(delay),
@@ -78,10 +86,19 @@ const BLACK: [u8; 2] = [0, 2];
 
 impl Mixer {
     fn start(accepts: Accepts, offset: Duration) -> Self {
+        Self::start_with(accepts, Select::At, offset)
+    }
+
+    /// Both inputs accept each rate and use the newest grain.
+    fn start_latest() -> Self {
+        Self::start_with(any_rate(), Select::Latest, LONG)
+    }
+
+    fn start_with(accepts: Accepts, select: Select, offset: Duration) -> Self {
         let domain = Domain::new();
         let mut setup = setup(&domain);
-        let [first, second] =
-            ["first", "second"].map(|name| setup.video_input(name, Location::Host, accepts.clone()).unwrap());
+        let [first, second] = ["first", "second"]
+            .map(|name| setup.video_input_with(name, Location::Host, accepts.clone(), select).unwrap());
         let output = setup.video_output("output", Location::Host, &format()).unwrap();
         let (sender, seen) = channel();
         let prepare = move |_: Tick, params: &u8, _: &Tables, _: &Assets, inputs: &mut Inputs| {
@@ -120,6 +137,11 @@ impl Mixer {
         self.seen_when(|seen| seen.index >= index)
     }
 
+    /// The first tick that begins after this call.
+    fn seen_next(&self) -> Seen {
+        self.seen_at(self.now() + 1)
+    }
+
     fn seen_when(&self, matches: impl Fn(&Seen) -> bool) -> Seen {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -134,6 +156,27 @@ impl Mixer {
 
 fn only() -> Accepts {
     Accepts::Only(format())
+}
+
+fn any_rate() -> Accepts {
+    let VideoFormat { pixel, width, height, .. } = format();
+    Accepts::UpTo { pixels: vec![pixel], width, height }
+}
+
+const SDR: VideoColor =
+    VideoColor { colorspace: IX_COLORSPACE_BT709, transfer: IX_TRANSFER_SDR, range: IX_RANGE_NARROW };
+const HLG: VideoColor =
+    VideoColor { colorspace: IX_COLORSPACE_BT2100, transfer: IX_TRANSFER_HLG, range: IX_RANGE_NARROW };
+const PQ: VideoColor = VideoColor { colorspace: IX_COLORSPACE_BT2020, transfer: IX_TRANSFER_PQ, range: IX_RANGE_FULL };
+
+fn with_color(color: VideoColor) -> VideoFormat {
+    let VideoColor { colorspace, transfer, range } = color;
+    VideoFormat { colorspace, transfer, range, ..format() }
+}
+
+fn create_flow_with_color(domain: &Domain, id: &str, color: VideoColor) -> FlowSink {
+    let definition = video::to_definition(&with_color(color), id, "test", "source");
+    FlowSink::create(domain.mxl.clone(), &definition).unwrap()
 }
 
 const LONG: Duration = Duration::from_secs(1);
@@ -283,8 +326,7 @@ fn a_disconnected_input_is_black_at_once() {
 
 #[test]
 fn uses_each_grain_of_a_slower_flow_twice() {
-    let VideoFormat { pixel, width, height, .. } = format();
-    let mixer = Mixer::start(Accepts::UpTo { pixels: vec![pixel], width, height }, LONG);
+    let mixer = Mixer::start(any_rate(), LONG);
     let mut slow = mixer.domain.create_flow_with_rate(INPUT, 25);
     let mut fast = mixer.domain.create_flow(OTHER);
     let start = (mixer.now() / 2 + 3) * 2;
@@ -353,4 +395,219 @@ fn only_a_timeline_has_several_inputs() {
     let followed = inputs[0];
     let declaration = Loop { inputs, outputs, tables: vec![], assets: vec![], prepare, process: InvertOnCpu };
     assert!(matches!(setup.follow(followed, declaration), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn latest_does_not_wait_and_keeps_the_grain_of_a_stopped_source() {
+    let mixer = Mixer::start_latest();
+    let [mut first, mut second] = [INPUT, OTHER].map(|id| mixer.domain.create_flow(id));
+    let last = mixer.now();
+    write(&mut first, last, 1);
+    write(&mut second, last, 2);
+    mixer.connect("first", INPUT);
+    mixer.connect("second", OTHER);
+    let start = mixer.now() + 1;
+    for index in start..start + 5 * u64::from(MAX_REPEATS) {
+        let seen = mixer.seen_at(index);
+        assert_eq!((seen.index, seen.states, seen.frames), (index, [InputState::Live; 2], [[1; 2], [2; 2]]));
+        assert_eq!((seen.ages, seen.phases), ([((index - last) * PERIOD) as i64; 2], [0.0; 2]));
+        assert!(seen.delay < Duration::from_millis(100), "{seen:?}");
+    }
+    let stats = mixer.function.stop();
+    assert_eq!((stats.replaced, stats.skipped, stats.overwritten), (0, 0, 0));
+    let (_, longest) = stats.latency().unwrap();
+    assert!(longest < 200e3, "{longest} us");
+}
+
+#[test]
+fn latest_uses_the_newest_grain_of_slower_and_faster_flows() {
+    let mixer = Mixer::start_latest();
+    let mut slow = mixer.domain.create_flow_with_rate(INPUT, 25);
+    let mut fast = mixer.domain.create_flow_with_rate(OTHER, 100);
+    let now = mixer.now();
+    // The last ones are after the time of the tick.
+    let slow_indexes = [now / 2 - 1, now / 2, now / 2 + 10];
+    let fast_indexes = [now * 2 - 3, now * 2, now * 2 + 50];
+    write(&mut slow, slow_indexes[0] - 1, 0);
+    write(&mut fast, fast_indexes[0] - 1, 0);
+    mixer.connect("first", INPUT);
+    mixer.connect("second", OTHER);
+    for (slow_index, fast_index) in slow_indexes.into_iter().zip(fast_indexes) {
+        write(&mut slow, slow_index, slow_index as u8);
+        write(&mut fast, fast_index, fast_index as u8);
+        let first = mixer.seen_next();
+        for seen in [mixer.seen_at(first.index + 1), first] {
+            assert_eq!(seen.states, [InputState::Live; 2]);
+            assert_eq!(seen.frames, [[slow_index as u8; 2], [fast_index as u8; 2]]);
+            let times = [slow_index * PERIOD * 2, fast_index * PERIOD / 2];
+            assert_eq!(seen.ages, times.map(|time| (seen.index * PERIOD) as i64 - time as i64));
+        }
+    }
+    assert_eq!(mixer.function.stop().replaced, 0);
+}
+
+#[test]
+fn latest_uses_the_newest_good_grain() {
+    let mixer = Mixer::start_latest();
+    let mut first = mixer.domain.create_flow(INPUT);
+    let good = mixer.now();
+    write(&mut first, good - 1, 4);
+    write(&mut first, good, 5);
+    mixer.connect("first", INPUT);
+
+    first.open(good + 1).unwrap().unwrap();
+    let seen = mixer.seen_next();
+    assert_eq!((seen.states[0], seen.frames[0]), (InputState::Live, [5; 2]));
+
+    let check_repeated = || {
+        let seen = mixer.seen_next();
+        assert_eq!((seen.states[0], seen.frames[0]), (InputState::Repeated, [5; 2]));
+        assert_eq!(seen.ages[0], ((seen.index - good) * PERIOD) as i64);
+    };
+    first.commit(Validity::Invalid).unwrap();
+    check_repeated();
+    // The ring buffer has less than 100 grains, so the good one is not in it anymore.
+    first.open(good + 100).unwrap().unwrap();
+    first.commit(Validity::Invalid).unwrap();
+    check_repeated();
+
+    write(&mut first, good + 101, 6);
+    let seen = mixer.seen_next();
+    assert_eq!((seen.states[0], seen.frames[0]), (InputState::Live, [6; 2]));
+    assert!(mixer.function.stop().replaced >= 2);
+}
+
+#[test]
+fn latest_keeps_a_grain_that_a_stopped_source_overwrites_later() {
+    let mixer = Mixer::start_latest();
+    let mut first = mixer.domain.create_flow(INPUT);
+    let good = mixer.now();
+    write(&mut first, good, 5);
+    mixer.connect("first", INPUT);
+    assert_eq!(mixer.seen_at(good + 15).states[0], InputState::Live);
+    first.open(good + 100).unwrap().unwrap();
+    first.commit(Validity::Invalid).unwrap();
+    let seen = mixer.seen_next();
+    assert_eq!((seen.states[0], seen.frames[0]), (InputState::Repeated, [5; 2]));
+    assert_eq!(mixer.function.stop().overwritten, 0);
+}
+
+#[test]
+fn latest_keeps_the_last_grain_until_the_input_is_disconnected() {
+    let mixer = Mixer::start_latest();
+    let check = |state: InputState, value: u8, index: u64| {
+        let seen = mixer.seen_next();
+        assert_eq!((seen.states[0], seen.frames[0]), (state, [value; 2]));
+        assert_eq!(seen.ages[0], ((seen.index - index) * PERIOD) as i64);
+    };
+    let mut first = mixer.domain.create_flow(INPUT);
+    let last = mixer.now();
+    write(&mut first, last - 1, 4);
+    mixer.connect("first", INPUT);
+    check(InputState::Live, 4, last - 1);
+    write(&mut first, last, 5);
+    drop(first);
+    assert_eq!(mixer.function.event(), Event::Closed { input: "first".into(), flow_id: INPUT.into() });
+    check(InputState::Repeated, 5, last);
+    mixer.seen_at(mixer.now() + 3 * u64::from(MAX_REPEATS));
+    check(InputState::Repeated, 5, last);
+
+    let mut first = mixer.domain.create_flow(INPUT);
+    mixer.connect("first", INPUT);
+    check(InputState::Repeated, 5, last);
+    let last = mixer.now();
+    write(&mut first, last, 6);
+    check(InputState::Live, 6, last);
+
+    let mut other = mixer.domain.create_flow(OTHER);
+    mixer.connect("first", OTHER);
+    check(InputState::Repeated, 6, last);
+    let last = mixer.now();
+    write(&mut other, last, 7);
+    check(InputState::Live, 7, last);
+
+    drop(other);
+    assert_eq!(mixer.function.event(), Event::Closed { input: "first".into(), flow_id: OTHER.into() });
+    check(InputState::Repeated, 7, last);
+    mixer.function.running.disconnect("first").unwrap();
+    assert_eq!(mixer.function.event(), Event::Disconnected { input: "first".into() });
+    let seen = mixer.seen_next();
+    assert_eq!((seen.states[0], seen.frames[0], seen.ages[0]), (InputState::Unconnected, BLACK, 0));
+    mixer.function.stop();
+}
+
+#[test]
+fn latest_opens_the_flow_of_a_skipped_input_again() {
+    let mut mixer = Mixer::start_latest();
+    mixer.set_params(SKIP_SECOND);
+    let mut second = mixer.domain.create_flow(OTHER);
+    write(&mut second, mixer.now(), 1);
+    mixer.connect("second", OTHER);
+    let seen = mixer.seen_next();
+    assert_eq!((seen.states[1], seen.frames[1]), (InputState::Skipped, BLACK));
+    drop(second);
+    assert_eq!(mixer.function.event(), Event::Closed { input: "second".into(), flow_id: OTHER.into() });
+
+    let mut second = mixer.domain.create_flow(OTHER);
+    write(&mut second, mixer.now(), 2);
+    mixer.connect("second", OTHER);
+    mixer.set_params(0);
+    let seen = mixer.seen_when(|seen| seen.states[1] != InputState::Skipped);
+    assert_eq!((seen.states[1], seen.frames[1]), (InputState::Live, [2; 2]));
+    mixer.function.stop();
+}
+
+#[test]
+fn a_frame_has_the_color_of_its_flow() {
+    for select in [Select::At, Select::Latest] {
+        let mixer = Mixer::start_with(any_rate(), select, LONG);
+        let mut first = create_flow_with_color(&mixer.domain, INPUT, HLG);
+        let mut second = create_flow_with_color(&mixer.domain, OTHER, PQ);
+        let index = mixer.now() + 5;
+        for writer in [&mut first, &mut second] {
+            write(writer, index - 1, 0);
+        }
+        mixer.connect("first", INPUT);
+        mixer.connect("second", OTHER);
+        mixer.wait_until(index);
+        write(&mut first, index, 1);
+        write(&mut second, index, 2);
+        let seen = mixer.seen_when(|seen| seen.frames == [[1; 2], [2; 2]]);
+        assert_eq!((seen.states, seen.colors), ([InputState::Live; 2], [HLG, PQ]));
+        assert_eq!(seen.output_color, SDR);
+        mixer.function.stop();
+    }
+}
+
+#[test]
+fn a_kept_frame_has_the_color_of_its_earlier_flow() {
+    let mixer = Mixer::start_latest();
+    let mut hlg = create_flow_with_color(&mixer.domain, INPUT, HLG);
+    let mut pq = create_flow_with_color(&mixer.domain, OTHER, PQ);
+    let check = |state: InputState, value: u8, color: VideoColor| {
+        let seen = mixer.seen_next();
+        assert_eq!((seen.states[0], seen.frames[0], seen.colors[0]), (state, [value; 2], color));
+    };
+    write(&mut hlg, mixer.now(), 1);
+    mixer.connect("first", INPUT);
+    check(InputState::Live, 1, HLG);
+    mixer.connect("first", OTHER);
+    check(InputState::Repeated, 1, HLG);
+    write(&mut pq, mixer.now(), 2);
+    check(InputState::Live, 2, PQ);
+    mixer.function.running.disconnect("first").unwrap();
+    assert_eq!(mixer.function.event(), Event::Disconnected { input: "first".into() });
+    let seen = mixer.seen_next();
+    assert_eq!((seen.states[0], seen.frames[0], seen.colors[0]), (InputState::Unconnected, BLACK, SDR));
+    mixer.function.stop();
+}
+
+#[test]
+fn a_black_frame_has_the_color_of_the_accepted_format() {
+    for accepts in [Accepts::Only(with_color(PQ)), Accepts::Within(with_color(PQ))] {
+        let mixer = Mixer::start(accepts, LONG);
+        let seen = mixer.seen_at(0);
+        assert_eq!((seen.states, seen.colors), ([InputState::Unconnected; 2], [PQ; 2]));
+        mixer.function.stop();
+    }
 }

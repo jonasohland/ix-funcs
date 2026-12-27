@@ -36,10 +36,11 @@ PictureScaler::PictureScaler(ScalerKernels const &kernels, PictureSize maxInput,
     : _kernels{kernels}
     , _size{output}
     , _limits{limits}
+    , _lineCount{FilterBank::maxTaps(maxInput.height, output.height)}
     , _luma{FilterBank{maxInput.width, output.width}}
     , _chroma{FilterBank{(maxInput.width + 1) / 2, output.width / 2}}
     , _vertical{maxInput.height, output.height}
-    , _rows(_vertical.maxTaps() + 1)
+    , _rows(_lineCount + 1)
     , _filtered(aligned(maxInput.width) + ScalerKernels::PADDING)
     , _y(output.width + ScalerKernels::PADDING)
     , _cb(output.width / 2 + ScalerKernels::PADDING)

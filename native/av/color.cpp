@@ -27,9 +27,9 @@ ColorCoding weights(std::uint32_t colorspace) {
 }
 } // namespace
 
-ColorCoding colorCoding(ix_video_format const &format) {
-  auto coding = weights(format.colorspace);
-  switch (format.range) {
+ColorCoding colorCoding(ix_video_color const &color) {
+  auto coding = weights(color.colorspace);
+  switch (color.range) {
   case IX_RANGE_NARROW:
     coding.yZero = 64;
     coding.yRange = 876;
@@ -45,9 +45,15 @@ ColorCoding colorCoding(ix_video_format const &format) {
     throw std::invalid_argument{"the range is not known"};
   }
   // SDI reserves four code values at both ends.
-  auto const reserved = format.range == IX_RANGE_FULL ? 0.0F : 4.0F;
+  auto const reserved = color.range == IX_RANGE_FULL ? 0.0F : 4.0F;
   coding.min = reserved;
   coding.max = 1023 - reserved;
   return coding;
+}
+
+ColorCoding colorCoding(ix_video_format const &format) {
+  return colorCoding(ix_video_color{.colorspace = format.colorspace,
+                                    .transfer = format.transfer,
+                                    .range = format.range});
 }
 } // namespace ix::av

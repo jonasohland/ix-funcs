@@ -1,6 +1,7 @@
 // Runs steps on the first GPU. Returns 77 if there is none.
 
 #include <cstdio>
+#include <deque>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -33,7 +34,8 @@ std::vector<std::uint32_t> scaleOnGpu(ix::Stream &stream,
   stream.copy(from.data(), input.data(), from.size());
   stream.copy(to.data(), output.data(), to.size());
   scaler.scale(stream, {v210Layout(test.input), {from.data(), nullptr}},
-               test.region, {v210Layout(test.output), {to.data(), nullptr}});
+               test.region, LIMITS,
+               {v210Layout(test.output), {to.data(), nullptr}});
   stream.copy(output.data(), to.data(), to.size());
   ix::checkCuda(cudaStreamSynchronize(stream.native()),
                 "cudaStreamSynchronize");
@@ -48,23 +50,92 @@ void expectSame(ix::Stream &stream, ix::av::GpuPictureScaler &scaler,
   }
 }
 
+ix::GpuMemory scaleBuffer(ix::av::PictureSize maxInput,
+                          ix::av::PictureSize maxOutput) {
+  return ix::GpuMemory{
+      ix::av::GpuPictureScaler::bufferSize(maxInput, maxOutput)};
+}
+
 void testScaler(ix::Stream &stream) {
   for (auto const &test : scalerCases()) {
-    auto scaler = ix::av::GpuPictureScaler{test.input, test.output, LIMITS};
+    auto const buffer = scaleBuffer(test.input, test.output);
+    auto scaler = ix::av::GpuPictureScaler{test.input, test.output, buffer};
     expectSame(stream, scaler, test);
   }
 }
 
 // One scaler for changing sizes and regions.
 void testScalerChanges(ix::Stream &stream) {
+  auto const input = ix::av::PictureSize{192, 96};
   auto const output = ix::av::PictureSize{96, 48};
-  auto scaler = ix::av::GpuPictureScaler{{192, 96}, output, LIMITS};
+  auto const buffer = scaleBuffer(input, output);
+  auto scaler = ix::av::GpuPictureScaler{input, output, buffer};
   for (auto const &test : {ScalerCase{{192, 96}, output, {0, 0, 192, 96}},
                            {{64, 30}, output, {0, 0, 64, 30}},
                            {{64, 30}, output, {20, 10, 40, 20}},
+                           {{64, 30}, {38, 20}, {20, 10, 40, 20}},
+                           {{192, 96}, {2, 48}, {20, 10, 40, 20}},
                            {{192, 96}, output, {20, 10, 40, 20}},
                            {{192, 96}, output, {0, 0, 192, 96}}}) {
     expectSame(stream, scaler, test);
+  }
+}
+
+// A scaler and the test that it runs.
+using Tile = std::pair<ix::av::GpuPictureScaler *, TileCase>;
+
+// Adds all tiles to the stream before it waits, and compares the complete
+// canvas.
+void expectTiles(ix::Stream &stream, std::vector<Tile> const &tiles) {
+  auto expected = noiseCanvas();
+  auto samples = expected;
+  auto const canvas = ix::av::GpuPlanarBuffer{CANVAS};
+  auto const size = samples.size() * sizeof(std::int16_t);
+  auto words = std::vector<std::vector<std::uint32_t>>{};
+  auto inputs = std::deque<ix::GpuMemory>{};
+  stream.copy(canvas.frame().y, samples.data(), size);
+  for (auto const &[scaler, test] : tiles) {
+    auto const &input = words.emplace_back(noise(test.scaler.input));
+    auto const &memory = inputs.emplace_back(bytes(input));
+    drawTileOnCpu(test, input, expected);
+    stream.copy(memory.data(), input.data(), memory.size());
+    scaler->scale(stream,
+                  {v210Layout(test.scaler.input), {memory.data(), nullptr}},
+                  test.scaler.region, test.limits,
+                  canvas.frame().part(test.x, test.y, test.scaler.output.width,
+                                      test.scaler.output.height));
+  }
+  stream.copy(samples.data(), canvas.frame().y, size);
+  ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                "cudaStreamSynchronize");
+  if (samples != expected) {
+    throw std::runtime_error{"the tile " + tiles.back().second.name()
+                             + " is different from the CPU"};
+  }
+}
+
+void testTiles(ix::Stream &stream) {
+  for (auto const &test : tileCases()) {
+    auto const &[input, output, region] = test.scaler;
+    auto const buffer = scaleBuffer(input, output);
+    auto scaler = ix::av::GpuPictureScaler{input, output, buffer};
+    expectTiles(stream, {{&scaler, test}});
+  }
+}
+
+// Two scalers with one buffer, and with changing sizes and positions.
+void testSharedBuffer(ix::Stream &stream) {
+  auto const buffer = scaleBuffer(MAX_TILE_INPUT, CANVAS_SIZE);
+  auto first = ix::av::GpuPictureScaler{MAX_TILE_INPUT, CANVAS_SIZE, buffer};
+  auto second = ix::av::GpuPictureScaler{MAX_TILE_INPUT, CANVAS_SIZE, buffer};
+  auto const tests = tileCases();
+  for (auto i = std::size_t{1}; i < tests.size(); ++i) {
+    expectTiles(stream, {{&first, tests[i - 1]}, {&second, tests[i]}});
+  }
+  auto moved = tests.front();
+  for (auto const x : {0U, 2U, 544U}) {
+    moved.x = x;
+    expectTiles(stream, {{&first, moved}});
   }
 }
 
@@ -151,6 +222,8 @@ int main() {
     auto stream = ix::Stream{0};
     testScaler(stream);
     testScalerChanges(stream);
+    testTiles(stream);
+    testSharedBuffer(stream);
     testPlanar(stream);
     testTransitions(stream);
     return 0;

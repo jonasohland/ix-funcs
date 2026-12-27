@@ -15,6 +15,8 @@ tracing.workspace = true
 tracing-core.workspace = true
 
 [dev-dependencies]
+ix-av.workspace = true
+ix-testing.workspace = true
 tracing-subscriber.workspace = true
 
 [build-dependencies]

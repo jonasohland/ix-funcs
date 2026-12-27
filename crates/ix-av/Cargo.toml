@@ -8,7 +8,11 @@ publish.workspace = true
 ab_glyph.workspace = true
 ix-core.workspace = true
 ix-proto.workspace = true
+prost.workspace = true
 thiserror.workspace = true
+
+[build-dependencies]
+ix-codegen = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 ix-testing.workspace = true

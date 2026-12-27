@@ -102,8 +102,17 @@ fn layout(frame: &Frame) -> ffi::ix_video_layout {
     ffi::ix_video_layout { pixel: layout.pixel, width: layout.width, height: layout.height, strides: layout.strides }
 }
 
+fn color(frame: &Frame) -> ffi::ix_video_color {
+    let color = frame.color;
+    ffi::ix_video_color { colorspace: color.colorspace, transfer: color.transfer, range: color.range }
+}
+
 fn video_frame(frame: &Frame) -> ffi::ix_video_frame {
-    ffi::ix_video_frame { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast_const().cast()) }
+    ffi::ix_video_frame {
+        layout: layout(frame),
+        planes: frame.planes.map(|plane| plane.cast_const().cast()),
+        color: color(frame),
+    }
 }
 
 fn input(media: ffi::ix_media, status: &InputStatus) -> ffi::ix_input {
@@ -148,8 +157,11 @@ fn audio_output(block: &AudioBuffer, channels: &[*mut f32]) -> ffi::ix_output {
 
 fn video_output(frame: &Frame) -> ffi::ix_output {
     let mut output = ffi::ix_output { media: ffi::IX_MEDIA_VIDEO, ..Default::default() };
-    output.__bindgen_anon_1.video =
-        ffi::ix_video_output { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast()) };
+    output.__bindgen_anon_1.video = ffi::ix_video_output {
+        layout: layout(frame),
+        planes: frame.planes.map(|plane| plane.cast()),
+        color: color(frame),
+    };
     output
 }
 
@@ -254,5 +266,27 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
         };
         unsafe { self.handle.process(&native) }?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_proto::v1::native::{IX_COLORSPACE_BT2100, IX_PIXEL_V210, IX_RANGE_FULL, IX_TRANSFER_HLG};
+
+    use super::*;
+    use crate::video::{VideoColor, VideoLayout};
+
+    #[test]
+    fn passes_the_color_of_inputs_and_outputs() {
+        let layout = VideoLayout { pixel: IX_PIXEL_V210, width: 48, height: 1, strides: [128, 0] };
+        let color = VideoColor { colorspace: IX_COLORSPACE_BT2100, transfer: IX_TRANSFER_HLG, range: IX_RANGE_FULL };
+        let frame = Frame::new(layout, color, Location::Host, std::ptr::null_mut());
+        let output = unsafe { video_output(&frame).__bindgen_anon_1.video };
+        for native in [video_frame(&frame).color, output.color] {
+            assert_eq!(
+                (native.colorspace, native.transfer, native.range),
+                (IX_COLORSPACE_BT2100, IX_TRANSFER_HLG, IX_RANGE_FULL)
+            );
+        }
     }
 }

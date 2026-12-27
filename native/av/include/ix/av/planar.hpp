@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <type_traits>
 
 #include <ix/av/aligned.hpp>
@@ -121,6 +122,25 @@ template <typename Location, typename Sample> struct BasicPlanarFrame {
             lumaStride,    chromaStride,
             yLine(first),  cbLine(first),
             crLine(first), alpha == nullptr ? nullptr : alphaLine(first)};
+  }
+
+  // A rectangle of the picture. x is even. Throws an exception if it is not
+  // inside of the picture.
+  BasicPlanarFrame part(std::uint32_t x, std::uint32_t line,
+                        std::uint32_t partWidth,
+                        std::uint32_t partHeight) const {
+    if (x % 2 != 0 || x > width || partWidth > width - x || line > height
+        || partHeight > height - line) {
+      throw std::invalid_argument{"the rectangle is not valid"};
+    }
+    return {partWidth,
+            partHeight,
+            lumaStride,
+            chromaStride,
+            yLine(line) + x,
+            cbLine(line) + x / 2,
+            crLine(line) + x / 2,
+            alpha == nullptr ? nullptr : alphaLine(line) + x};
   }
 
   // From a mutable frame to one that is not.

@@ -119,7 +119,7 @@ CMake enforces this. The headers in `native/capi` belong to the library `ix_capi
 
 The C++ code can use the plain data in `types.h` and the generated structs directly. A second definition of the same data in C++ would have to be kept equal by hand.
 
-Shared messages such as `ix.v1.VideoFormat` are in `proto/ix/v1/media.proto`, with the header `ix/v1/media.native.h`. A video format is what the control plane configures. `ix_video_layout` in `types.h` is how a frame is stored in memory, including its strides, and Rust calculates it from the format or the flow.
+Shared messages such as `ix.v1.VideoFormat` are in `proto/ix/v1/media.proto`, with the header `ix/v1/media.native.h`. A video format is what the control plane configures. `ix_video_layout` in `types.h` is how a frame is stored in memory, including its strides, and Rust calculates it from the format or the flow. `ix_video_color` has the color space, transfer characteristic and range of a frame. It is separate from the layout, because two frames with different colors can have the same layout.
 
 ## Headers
 
@@ -153,10 +153,19 @@ typedef struct ix_video_layout
     uint32_t strides[2]; /* bytes, the second plane is the alpha channel */
 } ix_video_layout;
 
+/* The values of the enums in ix/v1/media.native.h. */
+typedef struct ix_video_color
+{
+    uint32_t colorspace; /* ix_colorspace */
+    uint32_t transfer;   /* ix_transfer */
+    uint32_t range;      /* ix_range */
+} ix_video_color;
+
 typedef struct ix_video_frame
 {
     ix_video_layout layout;
     void const* planes[2];
+    ix_video_color color;
 } ix_video_frame;
 
 typedef enum ix_input_state
@@ -295,6 +304,7 @@ typedef struct ix_video_output
 {
     ix_video_layout layout;
     void* planes[2];
+    ix_video_color color; /* of the output format */
 } ix_video_output;
 
 typedef struct ix_audio_output

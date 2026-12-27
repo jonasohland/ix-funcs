@@ -37,6 +37,7 @@ inline Output fromC(Slot const &slot, ix_output const &output) {
     result.layout = output.video.layout;
     result.planes[0] = output.video.planes[0];
     result.planes[1] = output.video.planes[1];
+    result.color = output.video.color;
   }
   return result;
 }

@@ -91,7 +91,7 @@ fn blend_group(mut group: Group, coverage: &GroupCoverage, ink: &Ink) -> Group {
 
 #[cfg(test)]
 mod tests {
-    use ix_core::video::VideoLayout;
+    use ix_core::video::{VideoColor, VideoLayout};
     use ix_proto::ToNative;
 
     use super::*;
@@ -101,10 +101,11 @@ mod tests {
 
     /// Blends one row and returns its groups.
     fn blend(mask: &mut Mask) -> Vec<Group> {
-        let layout = VideoLayout::new(&ix_testing::format().to_native().unwrap()).unwrap();
+        let format = ix_testing::format().to_native().unwrap();
+        let (layout, color) = (VideoLayout::new(&format).unwrap(), VideoColor::new(&format));
         let mut data = vec![BACKGROUND.pack(); layout.size() / size_of::<[u32; WORDS]>()];
         let planes = [data.as_mut_ptr().cast(), std::ptr::null_mut()];
-        mask.blend(&Frame { layout, location: Location::Host, planes }, 0, &INK);
+        mask.blend(&Frame { layout, location: Location::Host, planes, color }, 0, &INK);
         data[..layout.width as usize / PIXELS].iter().map(|words| Group::unpack(*words)).collect()
     }
 

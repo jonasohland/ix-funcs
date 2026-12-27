@@ -269,40 +269,92 @@ FilterView view(FilterBank const &bank) {
           bank.paddedTaps()};
 }
 
+std::uint32_t groupsPerLine(PictureSize size) {
+  return ix::test::v210Layout(size).strides[0] / 16;
+}
+
+std::size_t filteredSize(PictureSize input, PictureSize output) {
+  return std::size_t{groupsPerLine(input)} * ScaleStep::SAMPLES * output.height;
+}
+
+struct Filters {
+  FilterBank luma;
+  FilterBank chroma;
+  FilterBank vertical;
+
+  Filters(PictureSize maxInput, PictureSize maxOutput)
+      : luma{maxInput.width, maxOutput.width}
+      , chroma{(maxInput.width + 1) / 2, maxOutput.width / 2}
+      , vertical{maxInput.height, maxOutput.height} {}
+
+  // Runs the vertical filter.
+  ScaleStep begin(ix::test::ScalerCase const &test,
+                  std::vector<std::uint32_t> const &input,
+                  std::vector<std::int16_t> &filtered, SampleLimits limits) {
+    auto const sources = pictureSources(test.input, test.region, test.output);
+    luma.update(sources.luma);
+    chroma.update(sources.chroma);
+    vertical.update(sources.vertical);
+    auto const step = ScaleStep{
+        input.data(), filtered.data(), view(vertical),           view(luma),
+        view(chroma), limits,          groupsPerLine(test.input)};
+    for (auto line = 0U; line < test.output.height; ++line) {
+      for (auto group = 0U; group < step.inputGroups; ++group) {
+        filterVertically(step, line, group);
+      }
+    }
+    return step;
+  }
+};
+
 // Compares with the scaler for the CPU.
 void testScaler() {
   for (auto const &test : ix::test::scalerCases()) {
     auto const input = ix::test::noise(test.input);
-    auto const sources = pictureSources(test.input, test.region, test.output);
-    auto luma = FilterBank{test.input.width, test.output.width};
-    auto chroma = FilterBank{(test.input.width + 1) / 2, test.output.width / 2};
-    auto vertical = FilterBank{test.input.height, test.output.height};
-    luma.update(sources.luma);
-    chroma.update(sources.chroma);
-    vertical.update(sources.vertical);
-
-    auto const groups = [](PictureSize size) {
-      return ix::test::v210Layout(size).strides[0] / 16;
-    };
-    auto const inputGroups = groups(test.input);
-    auto filtered = std::vector<std::int16_t>(
-        std::size_t{inputGroups} * ScaleStep::SAMPLES * test.output.height);
-    auto output = std::vector<std::uint32_t>(ix::test::wordCount(test.output),
-                                             0xffffffffU);
-    auto const step = ScaleStep{
-        input.data(),        filtered.data(),  output.data(),    view(vertical),
-        view(luma),          view(chroma),     ix::test::LIMITS, inputGroups,
-        groups(test.output), test.output.width};
+    auto filters = Filters{test.input, test.output};
+    auto filtered
+        = std::vector<std::int16_t>(filteredSize(test.input, test.output));
+    auto words = std::vector<std::uint32_t>(ix::test::wordCount(test.output),
+                                            0xffffffffU);
+    auto const step = filters.begin(test, input, filtered, ix::test::LIMITS);
+    auto const output = V210Output{words.data(), groupsPerLine(test.output),
+                                   test.output.width};
     for (auto line = 0U; line < test.output.height; ++line) {
-      for (auto group = 0U; group < inputGroups; ++group) {
-        filterVertically(step, line, group);
-      }
-      for (auto group = 0U; group < step.outputGroups; ++group) {
-        filterHorizontally(step, line, group);
+      for (auto group = 0U; group < output.groups; ++group) {
+        filterHorizontally(step, output, line, group);
       }
     }
-    check(output == ix::test::scaleOnCpu(test, input),
+    check(words == ix::test::scaleOnCpu(test, input),
           test.name() + " is different from the CPU");
+  }
+}
+
+// Compares the complete canvas. The filters for changing sizes have the same
+// results as new ones, and all share the buffer for the vertical filter.
+void testTiles() {
+  using namespace ix::test;
+  auto filtered
+      = std::vector<std::int16_t>(filteredSize(MAX_TILE_INPUT, CANVAS_SIZE));
+  auto reused = Filters{MAX_TILE_INPUT, CANVAS_SIZE};
+  for (auto const &test : tileCases()) {
+    auto const input = noise(test.scaler.input);
+    auto expected = noiseCanvas();
+    drawTileOnCpu(test, input, expected);
+    auto created = Filters{test.scaler.input, test.scaler.output};
+    for (auto *const filters : {&created, &reused}) {
+      auto canvas = noiseCanvas();
+      auto const [width, height] = test.scaler.output;
+      auto const output = MutablePlanarFrame<ix::Gpu>::at(CANVAS, canvas.data())
+                              .part(test.x, test.y, width, height);
+      auto const step
+          = filters->begin(test.scaler, input, filtered, test.limits);
+      for (auto line = 0U; line < height; ++line) {
+        for (auto pair = 0U; pair < width / 2; ++pair) {
+          filterHorizontally(step, output, line, pair);
+        }
+      }
+      check(canvas == expected, "the tile " + test.name() + " is wrong");
+    }
   }
 }
 
@@ -388,6 +440,7 @@ int main() {
     testIdentity();
     testReference();
     testScaler();
+    testTiles();
     testPlanar();
     testTransitions();
     return 0;
