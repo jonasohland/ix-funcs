@@ -306,6 +306,28 @@ cmake/  nix/  docs/
 
 `native/av` has the processing steps and other code that several functions use. Its subdirectories are added when the code exists.
 
+## Planar pictures inside a processor
+
+Flows have v210 video. A processor with several steps can convert its inputs to planar 4:2:2 with 10 bits, process them and convert the result back. The planar format is not a value of `ix.v1.Pixel`, because MXL has no media type for it. It does not exist outside of a processor.
+
+- `PlanarLayout` in `planar.hpp` describes the memory, which is the same on the host and the GPU. The planes are Y, Cb, Cr and the optional alpha channel. A sample is an `int16_t` from 0 to 1023. Each line starts at a multiple of 128 bytes and has padding for the vector instructions.
+- A 1080p picture has 8.7 MB, or 13.0 MB with alpha. In v210 it has 5.5 MB.
+- For alpha, 0 is transparent and 1023 is opaque in each video range.
+- The color is premultiplied with alpha. Y is scaled toward black, which is 64 in narrow range and 0 in full range, and Cb and Cr toward 512. A step that multiplies or blends therefore needs the range of the video. A color correction of a picture with alpha needs the straight color, so it runs before the multiplication.
+
+The conversions for the host are in `planar_v210.hpp`. They can convert a part of the lines, so that a processor on the CPU works on a few lines at a time that stay in the cache. The conversions for the GPU are in `gpu_planar.hpp` and convert complete pictures. Both also support v210a, but they do not change the color or the range of the alpha channel. The first sample of a word of the alpha channel is assumed to be in the lowest bits, because the documentation of MXL does not define the order.
+
+A processor with one step, such as `video-invert`, reads v210 directly. The scaler for the CPU uses `PlanarLayout` for its buffer of lines.
+
+Median times of the conversions. The CPU is a Xeon Gold 5318Y with the AVX2 kernels on one thread:
+
+| Picture | CPU, unpack and pack 8 lines at a time | RTX 4000 Ada, unpack + pack | RTX A5000, unpack + pack |
+|---|---|---|---|
+| 1080p | 1.1 ms | 0.04 + 0.01 ms | 0.03 + 0.03 ms |
+| 1080p with alpha | 1.6 ms | 0.06 + 0.02 ms | 0.04 + 0.04 ms |
+| 2160p | 4.6 ms | 0.18 + 0.17 ms | 0.10 + 0.09 ms |
+| 2160p with alpha | 7.2 ms | 0.27 + 0.27 ms | 0.15 + 0.13 ms |
+
 ## Build and deployment
 
 The parts are built in this order:
@@ -329,7 +351,7 @@ The workflow presets of CMake also run the C++ tests. `native/test/gpu` needs a 
 - `ix-core` has the feature `native` for processors in C++, and `gpu` for inputs, outputs and C++ processors on the GPU. The image of a function without `gpu` has no CUDA libraries. The C++ build always needs the CUDA compiler.
 - Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.
 - The Rust crates of MXL are a Cargo dependency with the same commit as the flake input. They use `mxl-sdk` through `MXL_PREBUILT_DIR`. This was tested with a small program. MXL is loaded at run time, so the path of the library is set in the binary when it is built.
-- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut` and `GpuPictureScaler` are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
+- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut`, `GpuPictureScaler` and the planar conversions are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
 
 `functions/video-invert` tests the complete path: the CMake and Cargo builds, a Rust binary with the static C++ and CUDA libraries, the Nix image and two chained instances on each GPU node. `functions/video-invert/test/run.sh` runs the test. The code that it shares with the tests of other functions is in `test/pods.sh`. The tests of the core run without a GPU, also in the Nix build.
 

@@ -1,5 +1,6 @@
 // Compares the scaler with a calculation in double precision, and the kernels
-// for this CPU with the portable ones.
+// for this CPU with the portable ones. Tests the conversions between v210 and
+// planar pictures.
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,8 @@
 
 #include <ix/av/picture_scaler.hpp>
 #include <ix/av/v210.hpp>
+
+#include "planar.hpp"
 
 namespace {
 using namespace ix::av;
@@ -316,6 +319,7 @@ int main() {
       testSameSize(kernels);
       testChanges(kernels);
     }
+    testPlanar();
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

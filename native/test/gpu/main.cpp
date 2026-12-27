@@ -3,10 +3,13 @@
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
+#include <ix/av/gpu_planar.hpp>
 #include <ix/av/gpu_scaler.hpp>
 
+#include "../planar_cases.hpp"
 #include "../scaler_cases.hpp"
 
 namespace {
@@ -63,6 +66,43 @@ void testScalerChanges(ix::Stream &stream) {
     expectSame(stream, scaler, test);
   }
 }
+
+void testPlanar(ix::Stream &stream) {
+  for (auto const &test : planarCases()) {
+    auto const input = noisePicture(test);
+    auto const expected = unpackOnCpu(input, test.planarAlpha);
+    auto output = V210Picture{outputLayout(test)};
+    auto const from = ix::GpuMemory{bytes(input.words)};
+    auto const to = ix::GpuMemory{bytes(output.words)};
+    auto const buffer = ix::av::GpuPlanarBuffer{expected.layout()};
+    auto const planes
+        = [](ix::GpuMemory const &memory, V210Picture const &picture) {
+            auto *const words = static_cast<std::uint32_t *>(memory.data());
+            return std::pair{words, words + picture.alphaOffset()};
+          };
+    auto const [fromFill, fromAlpha] = planes(from, input);
+    auto const [toFill, toAlpha] = planes(to, output);
+    auto samples = std::vector<std::int16_t>(expected.layout().sampleCount());
+
+    stream.copy(from.data(), input.words.data(), from.size());
+    ix::av::unpack(stream, {input.layout, {fromFill, fromAlpha}},
+                   buffer.frame());
+    ix::av::pack(stream, buffer.frame(), {output.layout, {toFill, toAlpha}});
+    stream.copy(samples.data(), buffer.frame().y,
+                samples.size() * sizeof(std::int16_t));
+    stream.copy(output.words.data(), to.data(), to.size());
+    ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                  "cudaStreamSynchronize");
+
+    auto const planar
+        = ix::av::PlanarFrame<ix::Host>::at(expected.layout(), samples.data());
+    if (!samePictures(planar, expected.frame())
+        || output.words != packOnCpu(test, expected).words) {
+      throw std::runtime_error{"the conversion of " + test.name()
+                               + " is different from the CPU"};
+    }
+  }
+}
 } // namespace
 
 int main() {
@@ -75,6 +115,7 @@ int main() {
     auto stream = ix::Stream{0};
     testScaler(stream);
     testScalerChanges(stream);
+    testPlanar(stream);
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

@@ -1,8 +1,8 @@
 #include <ix/av/picture_scaler.hpp>
 
-#include <algorithm>
 #include <cassert>
 
+#include <ix/av/planar_v210.hpp>
 #include <ix/av/v210.hpp>
 
 namespace ix::av {
@@ -19,22 +19,16 @@ std::uint32_t groupCount(std::uint32_t width) {
 
 LineBuffer::LineBuffer(ScalerKernels const &kernels, std::uint32_t maxWidth,
                        std::uint32_t lineCount)
-    : _kernels{kernels}
-    , _lineCount{lineCount}
-    , _cbOffset{aligned(groupCount(maxWidth) * V210Group::PIXELS
-                        + ScalerKernels::PADDING)}
-    , _crOffset{_cbOffset
-                + aligned(groupCount(maxWidth) * V210Group::PIXELS / 2
-                          + ScalerKernels::PADDING)}
-    , _lineLength{_crOffset + (_crOffset - _cbOffset)}
-    , _samples(_lineLength * lineCount) {}
+    : _kernels{kernels.v210}, _lines{{maxWidth, lineCount, false}} {}
 
 void LineBuffer::add(std::uint32_t const *words, std::uint32_t width,
                      std::uint32_t index) {
-  auto *const line = _samples.data() + index % _lineCount * _lineLength;
-  assert(groupCount(width) * V210Group::PIXELS <= _cbOffset);
-  _kernels.unpack(words, groupCount(width), line, line + _cbOffset,
-                  line + _crOffset);
+  auto const &layout = _lines.layout();
+  assert(width <= layout.width);
+  auto const line = index % layout.height;
+  auto const lines = _lines.frame();
+  _kernels.unpack(words, groupCount(width), lines.yLine(line),
+                  lines.cbLine(line), lines.crLine(line));
 }
 
 PictureScaler::PictureScaler(ScalerKernels const &kernels, PictureSize maxInput,
@@ -113,20 +107,7 @@ void PictureScaler::writeLine(LineBuffer const &lines, std::uint32_t index) {
   auto *const words = reinterpret_cast<std::uint32_t *>(
       static_cast<std::byte *>(_output.planes[0])
       + std::size_t{index} * stride);
-  auto const groups = _size.width / V210Group::PIXELS;
-  _kernels.pack(_y.data(), _cb.data(), _cr.data(), groups, words);
-
-  auto *rest = words + std::size_t{groups} * V210Group::WORDS;
-  auto const restPixels = _size.width % V210Group::PIXELS;
-  if (restPixels > 0) {
-    auto const first = groups * V210Group::PIXELS;
-    auto last = V210Group{};
-    std::ranges::copy_n(_y.data() + first, restPixels, last.y);
-    std::ranges::copy_n(_cb.data() + first / 2, restPixels / 2, last.cb);
-    std::ranges::copy_n(_cr.data() + first / 2, restPixels / 2, last.cr);
-    packV210(last, rest);
-    rest += V210Group::WORDS;
-  }
-  std::fill(rest, words + stride / sizeof(std::uint32_t), 0U);
+  packLine(_kernels.v210, _y.data(), _cb.data(), _cr.data(), _size.width, words,
+           stride / sizeof(std::uint32_t));
 }
 } // namespace ix::av

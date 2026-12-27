@@ -5,6 +5,8 @@
 
 #include <ix/av/filter_bank.hpp>
 #include <ix/av/host_device.hpp>
+#include <ix/av/planar.hpp>
+#include <ix/av/v210_kernels.hpp>
 
 namespace ix::av {
 // The range of the code values in an output.
@@ -22,16 +24,15 @@ struct SampleLimits {
 struct ScalerKernels {
   static constexpr std::int32_t FRACTION_BITS = 4;
   // The kernels read and write up to this number of samples after the end of a
-  // row of samples. They do not write after the end of v210 data.
-  static constexpr std::uint32_t PADDING = 16;
+  // row of samples.
+  static constexpr std::uint32_t PADDING = PlanarLayout::PADDING;
   // The number of samples in filterRows is a multiple of this.
-  static constexpr std::uint32_t ROW_GRANULARITY = 64;
+  static constexpr std::uint32_t ROW_GRANULARITY
+      = PlanarLayout::LINE_GRANULARITY;
 
   char const *name;
-
-  // Separates the samples of v210 groups.
-  void (*unpack)(std::uint32_t const *words, std::uint32_t groups,
-                 std::int16_t *y, std::int16_t *cb, std::int16_t *cr);
+  // For the same instruction set.
+  V210Kernels const &v210;
 
   // The vertical filter. The number of rows is even.
   void (*filterRows)(std::span<std::int16_t const *const> rows,
@@ -41,10 +42,6 @@ struct ScalerKernels {
   // The horizontal filter.
   void (*filterRow)(std::int16_t const *input, FilterBank const &filter,
                     SampleLimits limits, std::int16_t *output);
-
-  void (*pack)(std::int16_t const *y, std::int16_t const *cb,
-               std::int16_t const *cr, std::uint32_t groups,
-               std::uint32_t *words);
 };
 
 inline constexpr auto VERTICAL_SHIFT

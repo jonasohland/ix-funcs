@@ -11,9 +11,11 @@
 #include <string>
 #include <vector>
 
+#include <ix/av/gpu_planar.hpp>
 #include <ix/av/gpu_scaler.hpp>
 #include <ix/av/lut.hpp>
 
+#include "../planar_cases.hpp"
 #include "../scaler_cases.hpp"
 
 namespace {
@@ -302,6 +304,44 @@ void testScaler() {
           test.name() + " is different from the CPU");
   }
 }
+
+// Compares with the conversions for the CPU.
+void testPlanar() {
+  using namespace ix::test;
+  for (auto const &test : planarCases()) {
+    auto const input = noisePicture(test);
+    auto const expected = unpackOnCpu(input, test.planarAlpha);
+    auto const layout = expected.layout();
+    auto samples = std::vector<std::int16_t>(layout.sampleCount());
+    auto const planar = MutablePlanarFrame<ix::Gpu>::at(layout, samples.data());
+    auto const &from = input.layout;
+    auto const *const alpha
+        = test.v210Alpha ? input.words.data() + input.alphaOffset() : nullptr;
+    auto const unpackStep
+        = UnpackStep{input.words.data(), alpha, from.strides[0] / 4,
+                     from.strides[1] / 4, planar};
+    for (auto line = 0U; line < from.height; ++line) {
+      for (auto group = 0U; group < (from.width + 5) / 6; ++group) {
+        unpackGroup(unpackStep, line, group);
+      }
+    }
+    check(samePictures(PlanarFrame<ix::Host>::at(layout, samples.data()),
+                       expected.frame()),
+          "unpacked " + test.name() + " is different from the CPU");
+
+    auto output = V210Picture{outputLayout(test)};
+    auto const packStep = PackStep{
+        planar, output.words.data(), output.words.data() + output.alphaOffset(),
+        output.layout.strides[0] / 4, output.layout.strides[1] / 4};
+    for (auto line = 0U; line < from.height; ++line) {
+      for (auto group = 0U; group < packStep.stride / 4; ++group) {
+        packGroup(packStep, line, group);
+      }
+    }
+    check(output.words == packOnCpu(test, expected).words,
+          "packed " + test.name() + " is different from the CPU");
+  }
+}
 } // namespace
 
 int main() {
@@ -312,6 +352,7 @@ int main() {
     testIdentity();
     testReference();
     testScaler();
+    testPlanar();
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

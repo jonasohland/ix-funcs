@@ -126,7 +126,7 @@ The filter is Lanczos with three lobes, which is wider if the output is smaller 
 
 The scaler for the CPU is in `native/av/picture_scaler.cpp`. Both outputs use the same buffer with the last lines of the input. The vertical filter is the first one, so that the slower horizontal filter only has the lines of the output.
 
-The inner loops are in `ScalerKernels`. There are versions for AVX-512 with VNNI, for AVX2, for NEON and a portable one, and all have the same results. The processor selects the fastest one that the CPU supports when it is created, and writes its name to the log.
+The inner loops are in `ScalerKernels`, and those for v210 in `V210Kernels`. There are versions for AVX-512 with VNNI, for AVX2, for NEON and a portable one, and all have the same results. The processor selects the fastest one that the CPU supports when it is created, and writes its name to the log.
 
 Median time for both outputs with 1/2 and 1/4 of the width and height, without the function around the scaler, on one thread:
 

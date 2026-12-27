@@ -1,4 +1,5 @@
 #include "scaler_kernels_x86.hpp"
+#include "v210_kernels_x86.hpp"
 
 #ifdef __x86_64__
 
@@ -19,51 +20,8 @@ constexpr auto VECTOR_SAMPLES = std::uint32_t{16};
 static_assert(FilterBank::TAP_GRANULARITY == VECTOR_SAMPLES);
 static_assert(FilterBank::OUTPUT_GRANULARITY == 8);
 
-// A v210 group fits into 128 bits. Two of its words, `low`, have the samples
-//   Cb0 Y0 | Y1 Cb1 | Cr1 Y3 | Y4 Cr2
-// and the third samples of the words, `high`, are
-//   Cr0 0 | Y2 0 | Cb2 0 | Y5 0
-
 IX_AVX2_INLINE __m256i load(std::int16_t const *samples) {
   return _mm256_loadu_si256(reinterpret_cast<__m256i const *>(samples));
-}
-
-IX_AVX2_INLINE __m128i loadHalf(std::int16_t const *samples) {
-  return _mm_loadu_si128(reinterpret_cast<__m128i const *>(samples));
-}
-
-IX_AVX2_INLINE __m128i loadQuarter(std::int16_t const *samples) {
-  return _mm_loadl_epi64(reinterpret_cast<__m128i const *>(samples));
-}
-
-IX_AVX2 void unpack(std::uint32_t const *words, std::uint32_t groups,
-                    std::int16_t *y, std::int16_t *cb, std::int16_t *cr) {
-  auto const mask = _mm_set1_epi32(0x3ff);
-  auto const lumaLow = _mm_setr_epi8(2, 3, 4, 5, -1, -1, 10, 11, 12, 13, -1, -1,
-                                     -1, -1, -1, -1);
-  auto const lumaHigh = _mm_setr_epi8(-1, -1, -1, -1, 4, 5, -1, -1, -1, -1, 12,
-                                      13, -1, -1, -1, -1);
-  auto const chromaLow
-      = _mm_setr_epi8(0, 1, 6, 7, -1, -1, -1, -1, -1, -1, 8, 9, 14, 15, -1, -1);
-  auto const chromaHigh = _mm_setr_epi8(-1, -1, -1, -1, 8, 9, -1, -1, 0, 1, -1,
-                                        -1, -1, -1, -1, -1);
-  for (auto i = std::uint32_t{0}; i < groups; ++i) {
-    auto const group
-        = _mm_loadu_si128(reinterpret_cast<__m128i const *>(words) + i);
-    auto const low = _mm_or_si128(
-        _mm_and_si128(group, mask),
-        _mm_slli_epi32(_mm_and_si128(_mm_srli_epi32(group, 10), mask), 16));
-    auto const high = _mm_and_si128(_mm_srli_epi32(group, 20), mask);
-    auto const luma = _mm_or_si128(_mm_shuffle_epi8(low, lumaLow),
-                                   _mm_shuffle_epi8(high, lumaHigh));
-    auto const chroma = _mm_or_si128(_mm_shuffle_epi8(low, chromaLow),
-                                     _mm_shuffle_epi8(high, chromaHigh));
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(y + std::size_t{i} * 6), luma);
-    _mm_storel_epi64(reinterpret_cast<__m128i *>(cb + std::size_t{i} * 3),
-                     chroma);
-    _mm_storel_epi64(reinterpret_cast<__m128i *>(cr + std::size_t{i} * 3),
-                     _mm_srli_si128(chroma, 8));
-  }
 }
 
 IX_AVX2_INLINE __m256i sumOfProducts(std::int16_t const *samples,
@@ -154,38 +112,10 @@ IX_AVX2 void filterRows(std::span<std::int16_t const *const> rows,
     }
   }
 }
-
-IX_AVX2 void pack(std::int16_t const *y, std::int16_t const *cb,
-                  std::int16_t const *cr, std::uint32_t groups,
-                  std::uint32_t *words) {
-  auto const lumaLow
-      = _mm_setr_epi8(-1, -1, 0, 1, 2, 3, -1, -1, -1, -1, 6, 7, 8, 9, -1, -1);
-  auto const lumaHigh = _mm_setr_epi8(-1, -1, -1, -1, 4, 5, -1, -1, -1, -1, -1,
-                                      -1, 10, 11, -1, -1);
-  auto const chromaLow = _mm_setr_epi8(0, 1, -1, -1, -1, -1, 2, 3, 10, 11, -1,
-                                       -1, -1, -1, 12, 13);
-  auto const chromaHigh = _mm_setr_epi8(8, 9, -1, -1, -1, -1, -1, -1, 4, 5, -1,
-                                        -1, -1, -1, -1, -1);
-  // Multiplies the second sample of each word by 1 << 10.
-  auto const positions = _mm_set1_epi32(1 | (1024 << 16));
-  for (auto i = std::uint32_t{0}; i < groups; ++i) {
-    auto const luma = loadHalf(y + std::size_t{i} * 6);
-    auto const chroma
-        = _mm_unpacklo_epi64(loadQuarter(cb + std::size_t{i} * 3),
-                             loadQuarter(cr + std::size_t{i} * 3));
-    auto const low = _mm_or_si128(_mm_shuffle_epi8(luma, lumaLow),
-                                  _mm_shuffle_epi8(chroma, chromaLow));
-    auto const high = _mm_or_si128(_mm_shuffle_epi8(luma, lumaHigh),
-                                   _mm_shuffle_epi8(chroma, chromaHigh));
-    _mm_storeu_si128(
-        reinterpret_cast<__m128i *>(words) + i,
-        _mm_or_si128(_mm_madd_epi16(low, positions), _mm_slli_epi32(high, 20)));
-  }
-}
 } // namespace
 
 ScalerKernels const AVX2_KERNELS
-    = {"AVX2", unpack, filterRows, filterRow, pack};
+    = {"AVX2", AVX2_V210_KERNELS, filterRows, filterRow};
 } // namespace ix::av
 
 #endif

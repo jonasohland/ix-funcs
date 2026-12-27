@@ -40,4 +40,30 @@ IX_HOST_DEVICE inline void packV210(V210Group const &group,
   words[2] = word(group.cr[1], group.y[3], group.cb[2]);
   words[3] = word(group.y[4], group.cr[2], group.y[5]);
 }
+
+// The alpha channel of v210a has three samples in each word, with the first one
+// in the lowest bits. A line has no padding.
+struct V210Alpha {
+  static constexpr std::uint32_t PIXELS = 3;
+  static constexpr std::int16_t OPAQUE = 1023;
+};
+
+IX_HOST_DEVICE inline void unpackV210Alpha(std::uint32_t word,
+                                           std::int16_t *samples) {
+  for (auto i = 0U; i < V210Alpha::PIXELS; ++i) {
+    samples[i] = static_cast<std::int16_t>((word >> (10 * i)) & 0x3ffU);
+  }
+}
+
+// The samples must not be above 1023. Only the first `count` are used, and the
+// others are 0.
+IX_HOST_DEVICE inline std::uint32_t packV210Alpha(std::int16_t const *samples,
+                                                  std::uint32_t count
+                                                  = V210Alpha::PIXELS) {
+  auto word = 0U;
+  for (auto i = 0U; i < V210Alpha::PIXELS && i < count; ++i) {
+    word |= static_cast<std::uint32_t>(samples[i]) << (10 * i);
+  }
+  return word;
+}
 } // namespace ix::av

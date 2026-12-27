@@ -8,6 +8,7 @@
 
 #include <ix/av/filter_bank.hpp>
 #include <ix/av/picture_region.hpp>
+#include <ix/av/planar.hpp>
 #include <ix/av/scaler_kernels.hpp>
 #include <ix/media.hpp>
 
@@ -23,24 +24,20 @@ public:
            std::uint32_t index);
 
   std::int16_t const *y(std::uint32_t index) const {
-    return _samples.data() + index % _lineCount * _lineLength;
+    return _lines.frame().yLine(index % _lines.layout().height);
   }
 
   std::int16_t const *cb(std::uint32_t index) const {
-    return y(index) + _cbOffset;
+    return _lines.frame().cbLine(index % _lines.layout().height);
   }
 
   std::int16_t const *cr(std::uint32_t index) const {
-    return y(index) + _crOffset;
+    return _lines.frame().crLine(index % _lines.layout().height);
   }
 
 private:
-  ScalerKernels const &_kernels;
-  std::uint32_t _lineCount;
-  std::size_t _cbOffset;
-  std::size_t _crOffset;
-  std::size_t _lineLength;
-  AlignedVector<std::int16_t> _samples;
+  V210Kernels const &_kernels;
+  PlanarBuffer _lines;
 };
 
 // Scales a region of a v210 picture to a fixed size on the CPU. Several scalers

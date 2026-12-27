@@ -8,7 +8,7 @@ target_include_directories(ix_gpu PUBLIC include)
 target_link_libraries(ix_gpu PUBLIC ix_proto ix_log CUDA::cudart_static)
 target_compile_definitions(ix_gpu PRIVATE IX_LOG_TARGET="ix_native::gpu")
 
-add_library(ix_av STATIC av/color.cpp av/copy.cpp av/gpu_scaler.cu av/invert.cu av/lut.cu)
+add_library(ix_av STATIC av/color.cpp av/copy.cpp av/gpu_planar.cu av/gpu_scaler.cu av/invert.cu av/lut.cu)
 target_include_directories(ix_av PUBLIC av/include)
 target_link_libraries(ix_av PUBLIC ix_gpu ix_video)
 target_compile_definitions(ix_av PRIVATE IX_LOG_TARGET="ix_native::av")
@@ -22,10 +22,14 @@ add_library(ix_video STATIC
     av/filter_bank.cpp
     av/picture_region.cpp
     av/picture_scaler.cpp
+    av/planar_v210.cpp
     av/scaler_kernels.cpp
     av/scaler_kernels_avx2.cpp
     av/scaler_kernels_avx512.cpp
     av/scaler_kernels_neon.cpp
+    av/v210_kernels.cpp
+    av/v210_kernels_avx2.cpp
+    av/v210_kernels_neon.cpp
 )
 target_include_directories(ix_video PUBLIC include av/include)
 target_link_libraries(ix_video PUBLIC ix_proto)
@@ -68,7 +72,7 @@ add_executable(ix_test_audio test/audio/main.cpp)
 target_link_libraries(ix_test_audio PRIVATE ix_audio)
 add_test(NAME audio COMMAND ix_test_audio)
 
-add_executable(ix_test_video test/video/main.cpp)
+add_executable(ix_test_video test/video/main.cpp test/video/planar.cpp)
 target_link_libraries(ix_test_video PRIVATE ix_video)
 add_test(NAME video COMMAND ix_test_video)
 

@@ -1,4 +1,5 @@
 #include "scaler_kernels_x86.hpp"
+#include "v210_kernels_x86.hpp"
 
 #ifdef __x86_64__
 
@@ -136,8 +137,8 @@ IX_AVX512 void filterRows(std::span<std::int16_t const *const> rows,
 } // namespace
 
 // The kernels for v210 are those for AVX2.
-ScalerKernels const AVX512_KERNELS = {"AVX-512", AVX2_KERNELS.unpack,
-                                      filterRows, filterRow, AVX2_KERNELS.pack};
+ScalerKernels const AVX512_KERNELS
+    = {"AVX-512", AVX2_V210_KERNELS, filterRows, filterRow};
 } // namespace ix::av
 
 #endif
