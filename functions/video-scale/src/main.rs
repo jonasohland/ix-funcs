@@ -1,4 +1,4 @@
-//! Scales a v210 flow to two other sizes on the CPU.
+//! Scales a v210 flow to two other sizes on the CPU or the GPU.
 
 #[cfg(test)]
 mod tests;
@@ -12,7 +12,9 @@ use ix_core::{
 };
 use ix_processor::ffi;
 use ix_proto::InvalidField;
-use proto::native::{ix_video_scale_config, ix_video_scale_params, ix_video_scale_rect, ix_video_scale_size};
+use proto::native::{
+    IX_VIDEO_SCALE_DEVICE_GPU, ix_video_scale_config, ix_video_scale_params, ix_video_scale_rect, ix_video_scale_size,
+};
 
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/ix.video_scale.v1.rs"));
@@ -20,6 +22,7 @@ mod proto {
 
 unsafe extern "C" {
     fn ix_video_scale() -> *const ffi::ix_processor_type;
+    fn ix_video_scale_gpu() -> *const ffi::ix_processor_type;
 }
 
 struct VideoScale;
@@ -66,10 +69,16 @@ impl MediaFunction for VideoScale {
     fn setup(config: &ix_video_scale_config, setup: &mut Setup<ix_video_scale_params>) -> Result<()> {
         let format =
             |size: &ix_video_scale_size| VideoFormat { width: size.width, height: size.height, ..config.input };
-        let input = setup.video_input("input", Location::Host, Accepts::Within(config.input))?;
-        let large = setup.video_output("large", Location::Host, &format(&config.large))?;
-        let small = setup.video_output("small", Location::Host, &format(&config.small))?;
-        let process = unsafe { Native::on_host(&*ix_video_scale(), config) }?;
+        let on_gpu = config.device == IX_VIDEO_SCALE_DEVICE_GPU;
+        let location = if on_gpu { Location::Gpu } else { Location::Host };
+        let input = setup.video_input("input", location, Accepts::Within(config.input))?;
+        let large = setup.video_output("large", location, &format(&config.large))?;
+        let small = setup.video_output("small", location, &format(&config.small))?;
+        let process = if on_gpu {
+            unsafe { Native::new(&*ix_video_scale_gpu(), config, setup.gpu()?) }?
+        } else {
+            unsafe { Native::on_host(&*ix_video_scale(), config) }?
+        };
         setup.follow(
             input,
             Loop {

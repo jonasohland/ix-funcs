@@ -71,12 +71,16 @@ void unregisterMemory(std::int32_t gpu, void *memory) noexcept {
   cudaHostUnregister(memory);
 }
 
-GpuMemory::GpuMemory(std::size_t size)
-    : _gpu{currentGpu()}
-    , _size{size}
-    , _data{allocate(_gpu, IX_LOCATION_GPU, size)} {}
+template <ix_location LOCATION>
+CudaMemory<LOCATION>::CudaMemory(std::size_t size)
+    : _gpu{currentGpu()}, _size{size}, _data{allocate(_gpu, LOCATION, size)} {}
 
-GpuMemory::~GpuMemory() { release(_gpu, IX_LOCATION_GPU, _data); }
+template <ix_location LOCATION> CudaMemory<LOCATION>::~CudaMemory() {
+  release(_gpu, LOCATION, _data);
+}
+
+template class CudaMemory<IX_LOCATION_GPU>;
+template class CudaMemory<IX_LOCATION_HOST>;
 
 Stream::Stream(std::int32_t gpu)
     : _gpu{gpu} {

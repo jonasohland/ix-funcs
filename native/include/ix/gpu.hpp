@@ -22,14 +22,14 @@ void release(std::int32_t gpu, ix_location location, void *memory) noexcept;
 void registerMemory(std::int32_t gpu, void *memory, std::size_t size);
 void unregisterMemory(std::int32_t gpu, void *memory) noexcept;
 
-// GPU memory on the current device of the thread that creates the object.
-class GpuMemory {
+// Memory for the current device of the thread that creates the object.
+template <ix_location LOCATION> class CudaMemory {
 public:
-  explicit GpuMemory(std::size_t size);
-  GpuMemory(GpuMemory const &) = delete;
-  GpuMemory &operator=(GpuMemory const &) = delete;
+  explicit CudaMemory(std::size_t size);
+  CudaMemory(CudaMemory const &) = delete;
+  CudaMemory &operator=(CudaMemory const &) = delete;
   // The work that uses the memory must have finished.
-  ~GpuMemory();
+  ~CudaMemory();
 
   void *data() const { return _data; }
 
@@ -40,6 +40,10 @@ private:
   std::size_t _size;
   void *_data;
 };
+
+using GpuMemory = CudaMemory<IX_LOCATION_GPU>;
+// Host memory that is registered with CUDA. A copy from it does not block.
+using RegisteredMemory = CudaMemory<IX_LOCATION_HOST>;
 
 class Stream {
 public:

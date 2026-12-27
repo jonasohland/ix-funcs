@@ -7,27 +7,11 @@
 #include <ix/av/aligned.hpp>
 
 #include <ix/av/filter_bank.hpp>
+#include <ix/av/picture_region.hpp>
 #include <ix/av/scaler_kernels.hpp>
 #include <ix/media.hpp>
 
 namespace ix::av {
-struct PictureSize {
-  std::uint32_t width;
-  std::uint32_t height;
-
-  bool operator==(PictureSize const &) const = default;
-};
-
-// A rectangle in a picture, in pixels. It can begin and end inside of a pixel.
-struct PictureRegion {
-  double left;
-  double top;
-  double width;
-  double height;
-
-  bool operator==(PictureRegion const &) const = default;
-};
-
 // The last lines of a v210 picture, with separate samples.
 class LineBuffer {
 public:

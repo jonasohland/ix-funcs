@@ -13,7 +13,7 @@ The order is the recommended one.
 | `video-lut` | Applies a 3D LUT on the GPU | Raw assets in C++, required and optional slots, scheduled change between two assets | Nothing, it is implemented |
 | `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Nothing, it is implemented |
 | `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Nothing, it is implemented |
-| `video-scale` | Makes two smaller versions of a source on the CPU | Input with several sizes, several outputs | Nothing, it is implemented |
+| `video-scale` | Makes two smaller versions of a source on the CPU or the GPU | Input with several sizes, several outputs | Nothing, it is implemented |
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | `timeline`, loops with several inputs |
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | The same as `video-mixer`, and `Select::Latest` |
 
@@ -113,20 +113,20 @@ Tests:
 
 Makes two smaller versions of a source for previews, proxies and multiviewers.
 
-- Input and outputs: `input`, `large` and `small`, all on the host. The number of outputs is fixed, because the slots of a C++ processor are constants.
-- Config: `{VideoFormat input; Size large; Size small}`. `input` is the largest input. A flow can be smaller, but its rate and color must be the same, because the outputs also have them. The sizes are at least 16 × 16 and not larger than `input`, and the widths are even.
+- Input and outputs: `input`, `large` and `small`, all on the host or all on the GPU. The number of outputs is fixed, because the slots of a C++ processor are constants.
+- Config: `{VideoFormat input; Size large; Size small; Device device}`. `input` is the largest input. A flow can be smaller, but its rate and color must be the same, because the outputs also have them. The sizes are at least 16 × 16 and not larger than `input`, and the widths are even. `device` is `DEVICE_CPU` or `DEVICE_GPU`, and the default is the CPU.
 - Parameters: `{Rect crop {x; y; width; height}}`, as fractions of the input. Both outputs show this part, stretched to their sizes. The default is the complete picture.
 - Tables and assets: none.
 
 The complete definitions are in `video_scale.proto`. The input uses `Accepts::Within`. A flow with another rate or color, or a larger one, gets the status `STATE_NOT_ACCEPTED`.
 
-The function runs on the CPU. The multiviewer needs a scaler on the GPU, which does not exist yet. It can use `FilterBank` for the weights.
+There is one processor for each device, `VideoScale` and `VideoScaleGpu`, because the locations of the slots are constants. Both have the same results. An instance with `DEVICE_GPU` cannot be created if the process has no GPU. The multiviewer can use the scaler for the GPU.
 
 The filter is Lanczos with three lobes, which is wider if the output is smaller than the input. The weights have 14 bits. Samples outside of the crop are not used. The chroma of 4:2:2 has the positions of the even pixels, in the input and in the output. A picture that is not scaled keeps its samples, except those that are outside of the limits of the range.
 
-The scaler is in `native/av/picture_scaler.cpp`. Both outputs use the same buffer with the last lines of the input. The vertical filter is the first one, so that the slower horizontal filter only has the lines of the output.
+The scaler for the CPU is in `native/av/picture_scaler.cpp`. Both outputs use the same buffer with the last lines of the input. The vertical filter is the first one, so that the slower horizontal filter only has the lines of the output.
 
-The inner loops are in `ScalerKernels`. There are versions for AVX-512 with VNNI, for AVX2 and a portable one, and all have the same results. The processor selects the fastest one that the CPU supports when it is created, and writes its name to the log.
+The inner loops are in `ScalerKernels`. There are versions for AVX-512 with VNNI, for AVX2, for NEON and a portable one, and all have the same results. The processor selects the fastest one that the CPU supports when it is created, and writes its name to the log.
 
 Median time for both outputs with 1/2 and 1/4 of the width and height, without the function around the scaler, on one thread:
 
@@ -139,10 +139,27 @@ Median time for both outputs with 1/2 and 1/4 of the width and height, without t
 
 The first tick with a new crop or input size also calculates the weights. On `ixdev0` this takes 1.4 ms for 1080p and 2.8 ms for 2160p. A crop that moves in each grain needs this time for each grain.
 
+On the aarch64 development machine, NEON needs 2.2 ms for 1080p and 8.5 ms for 2160p. The portable kernels need 3.4 ms and 13.7 ms.
+
+The scaler for the GPU is in `native/av/gpu_scaler.cu`. It has one kernel for the vertical filter and one for the horizontal filter, with the same integer calculation as on the CPU. The host calculates the weights with `FilterBank`, and the stream copies them to the GPU before the first grain that uses them.
+
+Median time on the GPU for the same outputs. The copies are those of the input and both outputs between the GPU and registered host memory:
+
+| Input | Work | `ixdev-gpu0`, RTX 4000 Ada | `ixdev-gpu1`, RTX A5000 |
+|---|---|---|---|
+| 1080p | Scaler | 0.22 ms | 0.20 ms |
+| 1080p | Scaler and copies | 0.52 ms | 0.89 ms |
+| 2160p | Scaler | 0.75 ms | 0.57 ms |
+| 2160p | Scaler and copies | 1.92 ms | 3.05 ms |
+
+The loop thread needs about 0.02 ms to add this work to the stream. With a new crop or input size it needs 1.1 ms for 1080p and 2.1 ms for 2160p on `ixdev-gpu0`, and 1.3 ms and 2.5 ms on `ixdev-gpu1`.
+
 Tests:
 
-- `native/test/video` compares the scaler with a calculation in double precision, with a tolerance of one code value, and the results of the kernels with those of the portable ones. The development machine is aarch64 and only has the portable kernels, so this test must also run on an x86_64 machine.
-- `cargo test -p video-scale` runs the function with `ix-function-testing` and `ix-testing`. It tests both outputs, a crop in the schedule, and flows with other sizes and rates. There is no test in pods.
+- `native/test/video` compares the scaler with a calculation in double precision, with a tolerance of one code value, and the results of the kernels with those of the portable ones. The development machine is aarch64, so this test must also run on an x86_64 machine for the kernels for AVX2 and AVX-512.
+- `native/test/av` runs the calculations of the GPU scaler on the CPU, and `native/test/gpu` runs the scaler on a GPU. Both compare all bits with the scaler for the CPU. `native/test/gpu` is skipped on a machine without a GPU.
+- `cargo test -p video-scale` runs the function with `ix-function-testing` and `ix-testing`. It tests both outputs, a crop in the schedule, and flows with other sizes and rates, on the CPU.
+- `functions/video-scale/test/run.sh` runs an instance on the CPU and one on the GPU in a pod on each GPU node. Both have the same input and a crop in the schedule, and `test-pattern compare` checks that their outputs are identical.
 
 ### video-mixer
 

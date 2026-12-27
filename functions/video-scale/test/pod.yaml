@@ -1,0 +1,145 @@
+# Template for run.sh, which replaces the names between @ characters.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: video-scale-@NODE@
+  labels:
+    app.kubernetes.io/name: video-scale-test
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/hostname: @NODE@
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: domain
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+  # Kubernetes sends SIGTERM to these containers when the others have ended.
+  initContainers:
+    - name: control-plane
+      image: @CONTROL_PLANE_IMAGE@
+      # The image is imported into containerd on the node. There is no registry.
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args:
+        - 127.0.0.1:50051
+        - |-
+          cpu={
+            "revision": 1,
+            "instance": {
+              "name": "scale-cpu",
+              "outputs": [
+                {"output": "large", "flowId": "6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c001"},
+                {"output": "small", "flowId": "6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c002"}
+              ],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_scale.v1.Config",
+                "input": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                },
+                "large": {"width": 1280, "height": 720},
+                "small": {"width": 480, "height": 270},
+                "device": "DEVICE_CPU"
+              },
+              "connections": [{"input": "input", "flowId": "6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c000"}],
+              "schedule": [
+                {"params": {"@type": "type.googleapis.com/ix.video_scale.v1.Params"}},
+                {
+                  "time": "+10",
+                  "params": {
+                    "@type": "type.googleapis.com/ix.video_scale.v1.Params",
+                    "crop": {"x": 0.123, "y": 0.217, "width": 0.431, "height": 0.377}
+                  }
+                }
+              ]
+            }
+          }
+        - |-
+          gpu={
+            "revision": 1,
+            "instance": {
+              "name": "scale-gpu",
+              "outputs": [
+                {"output": "large", "flowId": "6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c003"},
+                {"output": "small", "flowId": "6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c004"}
+              ],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_scale.v1.Config",
+                "input": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                },
+                "large": {"width": 1280, "height": 720},
+                "small": {"width": 480, "height": 270},
+                "device": "DEVICE_GPU"
+              },
+              "connections": [{"input": "input", "flowId": "6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c000"}],
+              "schedule": [
+                {"params": {"@type": "type.googleapis.com/ix.video_scale.v1.Params"}},
+                {
+                  "time": "+10",
+                  "params": {
+                    "@type": "type.googleapis.com/ix.video_scale.v1.Params",
+                    "crop": {"x": 0.123, "y": 0.217, "width": 0.431, "height": 0.377}
+                  }
+                }
+              ]
+            }
+          }
+      securityContext: &security
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+    - name: cpu
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: cpu }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+      securityContext: *security
+      volumeMounts: &domain
+        - { name: domain, mountPath: /domain }
+    - name: gpu
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: gpu }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+      securityContext: *security
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts: *domain
+  containers:
+    - name: writer
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c000, "1000"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: compare-large
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [compare, /domain, 6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c001, "600", 6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c003]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: compare-small
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [compare, /domain, 6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c002, "600", 6d0f3a1e-2c58-4b7e-8f43-7a9be2d1c004]
+      securityContext: *security
+      volumeMounts: *domain

@@ -3,19 +3,15 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
-#include <limits>
 #include <vector>
 
 #include <ix/av/v210.hpp>
 
+#include "scaler_kernels_arm.hpp"
 #include "scaler_kernels_x86.hpp"
 
 namespace ix::av {
 namespace {
-std::int32_t shiftRounded(std::int32_t value, std::int32_t shift) {
-  return (value + (1 << (shift - 1))) >> shift;
-}
-
 void unpack(std::uint32_t const *words, std::uint32_t groups, std::int16_t *y,
             std::int16_t *cb, std::int16_t *cr) {
   for (auto i = std::uint32_t{0}; i < groups; ++i) {
@@ -29,7 +25,6 @@ void unpack(std::uint32_t const *words, std::uint32_t groups, std::int16_t *y,
 void filterRows(std::span<std::int16_t const *const> rows,
                 std::int16_t const *weights, std::uint32_t sampleCount,
                 std::int16_t *output) {
-  using Limits = std::numeric_limits<std::int16_t>;
   constexpr auto BLOCK = ScalerKernels::ROW_GRANULARITY;
   assert(sampleCount % BLOCK == 0);
   for (auto first = std::uint32_t{0}; first < sampleCount; first += BLOCK) {
@@ -42,8 +37,7 @@ void filterRows(std::span<std::int16_t const *const> rows,
       }
     }
     for (auto i = std::uint32_t{0}; i < BLOCK; ++i) {
-      output[first + i] = static_cast<std::int16_t>(std::clamp<std::int32_t>(
-          shiftRounded(sums[i], VERTICAL_SHIFT), Limits::min(), Limits::max()));
+      output[first + i] = toFiltered(sums[i]);
     }
   }
 }
@@ -57,8 +51,7 @@ void filterRow(std::int16_t const *input, FilterBank const &filter,
     for (auto tap = std::uint32_t{0}; tap < filter.paddedTaps(); ++tap) {
       sum += std::int32_t{samples[tap]} * weights[tap];
     }
-    output[index] = static_cast<std::int16_t>(std::clamp<std::int32_t>(
-        shiftRounded(sum, HORIZONTAL_SHIFT), limits.min, limits.max));
+    output[index] = toOutput(sum, limits);
   }
 }
 
@@ -83,6 +76,9 @@ std::vector<ScalerKernels> supportedKernels() {
   if (__builtin_cpu_supports("avx2")) {
     kernels.push_back(AVX2_KERNELS);
   }
+#endif
+#ifdef __aarch64__
+  kernels.push_back(NEON_KERNELS);
 #endif
   kernels.push_back({"portable", unpack, filterRows, filterRow, pack});
   return kernels;

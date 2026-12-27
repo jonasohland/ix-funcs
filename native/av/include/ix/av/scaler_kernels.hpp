@@ -4,6 +4,7 @@
 #include <span>
 
 #include <ix/av/filter_bank.hpp>
+#include <ix/av/host_device.hpp>
 
 namespace ix::av {
 // The range of the code values in an output.
@@ -50,6 +51,27 @@ inline constexpr auto VERTICAL_SHIFT
     = FilterBank::WEIGHT_BITS - ScalerKernels::FRACTION_BITS;
 inline constexpr auto HORIZONTAL_SHIFT
     = FilterBank::WEIGHT_BITS + ScalerKernels::FRACTION_BITS;
+
+// Shifts a sum of products with rounding and limits the result.
+template <std::int32_t SHIFT>
+IX_HOST_DEVICE inline std::int16_t roundedSample(std::int32_t sum,
+                                                 SampleLimits limits) {
+  auto const value = (sum + (1 << (SHIFT - 1))) >> SHIFT;
+  auto const atLeastMin = value < limits.min ? limits.min : value;
+  return static_cast<std::int16_t>(atLeastMin > limits.max ? limits.max
+                                                           : atLeastMin);
+}
+
+// The result of the vertical filter.
+IX_HOST_DEVICE inline std::int16_t toFiltered(std::int32_t sum) {
+  return roundedSample<VERTICAL_SHIFT>(sum, {INT16_MIN, INT16_MAX});
+}
+
+// The result of the horizontal filter.
+IX_HOST_DEVICE inline std::int16_t toOutput(std::int32_t sum,
+                                            SampleLimits limits) {
+  return roundedSample<HORIZONTAL_SHIFT>(sum, limits);
+}
 
 // The kernels that this CPU can use, with the fastest ones first. The last ones
 // are portable.

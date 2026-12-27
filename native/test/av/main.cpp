@@ -11,7 +11,10 @@
 #include <string>
 #include <vector>
 
+#include <ix/av/gpu_scaler.hpp>
 #include <ix/av/lut.hpp>
+
+#include "../scaler_cases.hpp"
 
 namespace {
 using namespace ix::av;
@@ -257,6 +260,48 @@ void testReference() {
     }
   }
 }
+
+FilterView view(FilterBank const &bank) {
+  return {bank.starts().data(), bank.weights().data(), bank.taps(),
+          bank.paddedTaps()};
+}
+
+// Compares with the scaler for the CPU.
+void testScaler() {
+  for (auto const &test : ix::test::scalerCases()) {
+    auto const input = ix::test::noise(test.input);
+    auto const sources = pictureSources(test.input, test.region, test.output);
+    auto luma = FilterBank{test.input.width, test.output.width};
+    auto chroma = FilterBank{(test.input.width + 1) / 2, test.output.width / 2};
+    auto vertical = FilterBank{test.input.height, test.output.height};
+    luma.update(sources.luma);
+    chroma.update(sources.chroma);
+    vertical.update(sources.vertical);
+
+    auto const groups = [](PictureSize size) {
+      return ix::test::v210Layout(size).strides[0] / 16;
+    };
+    auto const inputGroups = groups(test.input);
+    auto filtered = std::vector<std::int16_t>(
+        std::size_t{inputGroups} * ScaleStep::SAMPLES * test.output.height);
+    auto output = std::vector<std::uint32_t>(ix::test::wordCount(test.output),
+                                             0xffffffffU);
+    auto const step = ScaleStep{
+        input.data(),        filtered.data(),  output.data(),    view(vertical),
+        view(luma),          view(chroma),     ix::test::LIMITS, inputGroups,
+        groups(test.output), test.output.width};
+    for (auto line = 0U; line < test.output.height; ++line) {
+      for (auto group = 0U; group < inputGroups; ++group) {
+        filterVertically(step, line, group);
+      }
+      for (auto group = 0U; group < step.outputGroups; ++group) {
+        filterHorizontally(step, line, group);
+      }
+    }
+    check(output == ix::test::scaleOnCpu(test, input),
+          test.name() + " is different from the CPU");
+  }
+}
 } // namespace
 
 int main() {
@@ -266,6 +311,7 @@ int main() {
     testLookUp();
     testIdentity();
     testReference();
+    testScaler();
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

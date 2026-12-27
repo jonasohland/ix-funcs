@@ -5,18 +5,16 @@
 
 #include <ix/log.hpp>
 
+#include "picture.hpp"
+
 namespace {
 ix::av::PictureScaler scaler(ix::av::ScalerKernels const &kernels,
                              ix_video_format const &input,
                              ix_video_scale_size const &output) {
-  // SDI reserves four code values at both ends.
-  auto const limits = input.range == IX_RANGE_FULL
-                          ? ix::av::SampleLimits{0, 1023}
-                          : ix::av::SampleLimits{4, 1019};
   return {kernels,
           {input.width, input.height},
           {output.width, output.height},
-          limits};
+          sampleLimits(input)};
 }
 } // namespace
 
@@ -34,11 +32,7 @@ VideoScale::VideoScale(Config const &config)
 void VideoScale::process(ix::Tick const &, Params const &params, Values const &,
                          ix::Inputs in, ix::Outputs out) {
   auto const input = in[0].video<ix::Host>();
-  auto const width = static_cast<double>(input.layout.width);
-  auto const height = static_cast<double>(input.layout.height);
-  auto const region = ix::av::PictureRegion{
-      params.crop.x * width, params.crop.y * height, params.crop.width * width,
-      params.crop.height * height};
+  auto const region = cropRegion(params.crop, input.layout);
   for (auto i = std::size_t{0}; i < std::size(_scalers); ++i) {
     _scalers[i].setSource({input.layout.width, input.layout.height}, region);
     _scalers[i].begin(out[i].video<ix::Host>());

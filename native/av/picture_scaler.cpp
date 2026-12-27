@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cmath>
 
 #include <ix/av/v210.hpp>
 
@@ -15,22 +14,6 @@ std::uint32_t aligned(std::uint32_t count) {
 
 std::uint32_t groupCount(std::uint32_t width) {
   return (width + V210Group::PIXELS - 1) / V210Group::PIXELS;
-}
-
-FilterSource filterSource(double start, double length, std::uint32_t inputSize,
-                          std::uint32_t outputSize) {
-  auto const step = length / outputSize;
-  auto const end = static_cast<std::int64_t>(std::ceil(start + length)) - 1;
-  auto const last = std::clamp<std::int64_t>(end, 0, inputSize - 1);
-  auto const first = std::clamp<std::int64_t>(
-      static_cast<std::int64_t>(std::floor(start)), 0, last);
-  return {start + step / 2 - 0.5, step, static_cast<std::uint32_t>(first),
-          static_cast<std::uint32_t>(last)};
-}
-
-// Cb and Cr have the positions of the even pixels.
-FilterSource chromaSource(FilterSource const &luma) {
-  return {luma.start / 2, luma.step, luma.first / 2, luma.last / 2};
 }
 } // namespace
 
@@ -83,15 +66,12 @@ void PictureScaler::setSource(PictureSize input, PictureRegion const &region) {
   }
   _input = input;
   _region = region;
-  auto const luma
-      = filterSource(region.left, region.width, input.width, _size.width);
-  auto const vertical
-      = filterSource(region.top, region.height, input.height, _size.height);
-  _luma.update(luma);
-  _chroma.update(chromaSource(luma));
-  _vertical.update(vertical);
-  _firstLine = vertical.first;
-  _lastLine = vertical.last;
+  auto const sources = pictureSources(input, region, _size);
+  _luma.update(sources.luma);
+  _chroma.update(sources.chroma);
+  _vertical.update(sources.vertical);
+  _firstLine = sources.vertical.first;
+  _lastLine = sources.vertical.last;
 }
 
 void PictureScaler::begin(MutableFrame<Host> const &output) {

@@ -3,11 +3,15 @@
 //!     test-pattern write <domain> <flow-id> <frames> [--colors]
 //!     test-pattern check <domain> <flow-id> <frames> [--inverted|--colors]
 //!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
+//!     test-pattern compare <domain> <flow-id> <frames> <other-flow-id>
 //!
 //! With `--colors`, all samples are valid colors, so their RGB values are between 0 and 1.
 //!
 //! `check-change` checks that all grains have the color `from`, and then the color `to` for the number
 //! of frames. It writes the index of the first grain with `to`. A color is `<Y>,<Cb>,<Cr>`.
+//!
+//! `compare` checks that two flows with the same size have the same content. The size can be different
+//! from the pattern.
 
 use std::{
     error::Error,
@@ -112,12 +116,13 @@ fn main() -> Result<()> {
         ("check-change", [from, to]) => {
             check_change(instance()?, flow_id, frames, Pattern::flat(from)?, Pattern::flat(to)?)
         }
+        ("compare", [other]) => compare(instance()?, [flow_id, other], frames),
         _ => usage(),
     }
 }
 
 fn usage() -> Result<()> {
-    Err("usage: test-pattern write|check|check-change <domain> <flow-id> <frames> [options]".into())
+    Err("usage: test-pattern write|check|check-change|compare <domain> <flow-id> <frames> [options]".into())
 }
 
 fn words(grain: &Grain) -> usize {
@@ -189,6 +194,44 @@ fn check_change(instance: Arc<Instance>, flow_id: &str, frames: u64, from: Patte
             }
         } else {
             return Err(format!("the grain {index} has a wrong color").into());
+        }
+    }
+    unreachable!("the range of indexes has no end")
+}
+
+/// Starts with the first grain that both flows have.
+fn compare(instance: Arc<Instance>, flow_ids: [&str; 2], frames: u64) -> Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    let [first, second] = flow_ids.map(|flow_id| open_flow(&instance, flow_id, deadline));
+    let mut sources = [first?, second?];
+    let mut compared = 0;
+    for index in instance.time() / PERIOD.. {
+        let mut is_lost = false;
+        for source in &mut sources {
+            match wait_for(source, index, deadline)? {
+                Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
+                Availability::Closed => return Err("a flow is closed".into()),
+                Availability::Lost => is_lost = true,
+                Availability::Ready => {}
+            }
+        }
+        if is_lost {
+            if compared > 0 {
+                return Err(format!("the grain {index} is lost").into());
+            }
+            continue;
+        }
+        let [first, second] = &mut sources;
+        let grains = [first.grain(index)?, second.grain(index)?];
+        let [Some(a), Some(b)] = &grains else { return Err("a grain was overwritten".into()) };
+        let word = |grain: &Grain, position| unsafe { grain.data.cast::<u32>().add(position).read() };
+        if a.size != b.size || (0..words(a)).any(|position| word(a, position) != word(b, position)) {
+            return Err(format!("the grain {index} is different").into());
+        }
+        compared += 1;
+        if compared == frames {
+            println!("compared {frames} grains up to {index}, all are the same");
+            return Ok(());
         }
     }
     unreachable!("the range of indexes has no end")

@@ -14,6 +14,15 @@ message Config {
   // The outputs `large` and `small`. They are not larger than the largest input.
   Size large = 2;
   Size small = 3;
+  // The outputs are the same for both devices.
+  optional Device device = 4 [(ix.default) = "DEVICE_CPU"];
+}
+
+enum Device {
+  DEVICE_UNSPECIFIED = 0;
+  DEVICE_CPU = 1;
+  // The process needs a GPU.
+  DEVICE_GPU = 2;
 }
 
 message Size {

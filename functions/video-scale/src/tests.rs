@@ -16,7 +16,7 @@ use ix_testing::{Domain, format, wait_for};
 
 use crate::{
     VideoScale,
-    proto::{Config, Params, Rect, Size},
+    proto::{Config, Device, Params, Rect, Size},
 };
 
 const INPUT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1d01";
@@ -127,7 +127,7 @@ fn crop(x: f32, y: f32, width: f32, height: f32) -> Params {
 }
 
 fn instance(input: &str, schedule: Vec<ScheduledParams>) -> Instance {
-    let config = Config { input: Some(format()), large: Some(LARGE_SIZE), small: Some(SMALL_SIZE) };
+    let config = Config { input: Some(format()), large: Some(LARGE_SIZE), small: Some(SMALL_SIZE), device: None };
     let output = |name: &str, id: &str| OutputFlow { output: name.into(), flow_id: id.into() };
     Instance {
         name: "scale".into(),
@@ -210,7 +210,7 @@ async fn rejects_wrong_values() {
     let domain = Domain::new();
     let mut test = FunctionTest::start::<VideoScale>(&domain).await;
     let size = |width, height| Some(Size { width: Some(width), height: Some(height) });
-    let config = |large, small| Config { input: Some(format()), large, small };
+    let config = |large, small| Config { input: Some(format()), large, small, device: None };
     for (revision, config, error) in [
         (1, config(size(33, 32), size(32, 16)), "config.large.width: is not even"),
         (2, config(size(64, 32), size(32, 50)), "config.small.height: 50 is above the input with 48"),
@@ -224,4 +224,22 @@ async fn rejects_wrong_values() {
     let result = test.apply(3, instance(INPUT, vec![scheduled_params(0, &crop(0.0, 0.6, 1.0, 0.5))])).await;
     assert_eq!(result.outcome(), Outcome::Rejected);
     assert_eq!(result.error, "schedule[0].params.crop.height: the rectangle is not inside of the picture");
+}
+
+/// `test/run.sh` runs the function with a GPU.
+#[tokio::test(flavor = "multi_thread")]
+async fn needs_a_gpu_for_the_device_gpu() {
+    let domain = Domain::new();
+    let mut test = FunctionTest::start::<VideoScale>(&domain).await;
+    let config = Config {
+        input: Some(format()),
+        large: Some(LARGE_SIZE),
+        small: Some(SMALL_SIZE),
+        device: Some(Device::Gpu.into()),
+    };
+    let state =
+        Instance { config: Some(to_any(&config)), ..instance(INPUT, vec![scheduled_params(0, &Params::default())]) };
+    let result = test.apply(1, state).await;
+    assert_ne!(result.outcome(), Outcome::Applied);
+    assert!(result.error.contains("the instance has no GPU"), "{result:?}");
 }

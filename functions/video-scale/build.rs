@@ -8,7 +8,7 @@ fn main() {
     // From the build script of ix-processor.
     let libraries = PathBuf::from(env::var("DEP_IX_NATIVE_LIB").unwrap());
     println!("cargo:rustc-link-search=native={}", libraries.display());
-    for name in ["ix_video_scale_capi", "ix_video_scale", "ix_video"] {
+    for name in ["ix_video_scale_capi", "ix_video_scale", "ix_av", "ix_video"] {
         println!("cargo:rerun-if-changed={}", libraries.join(format!("lib{name}.a")).display());
         println!("cargo:rustc-link-lib=static={name}");
     }

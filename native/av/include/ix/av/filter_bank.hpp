@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include <ix/av/aligned.hpp>
@@ -53,6 +54,17 @@ public:
 
   // The first input sample. It does not decrease with the index.
   std::uint32_t start(std::uint32_t index) const { return _starts[index]; }
+
+  // One for each output sample, including the padding.
+  std::span<std::uint32_t const> starts() const { return _starts; }
+
+  // The largest size of weights().
+  std::size_t maxWeights() const { return _weights.size(); }
+
+  // Of all output samples, including the padding.
+  std::span<std::int16_t const> weights() const {
+    return std::span{_weights}.first(_starts.size() * _paddedTaps);
+  }
 
   std::int16_t const *weights(std::uint32_t index) const {
     return _weights.data() + std::size_t{index} * _paddedTaps;
