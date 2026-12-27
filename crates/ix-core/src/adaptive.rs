@@ -58,7 +58,7 @@ impl Peak {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default)]
 enum State {
     /// The input has no flow, or its flow has no grain.
     #[default]
@@ -66,7 +66,9 @@ enum State {
     Used,
     /// The loop waits for the input to find out if it is on time.
     Probing,
-    Late,
+    Late {
+        retry: u64,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -78,13 +80,11 @@ struct Arrivals {
     /// The time of the last change from `Late` to another state.
     readmitted: Option<u64>,
     backoff: u64,
-    /// Is only used in the state `Late`.
-    retry: u64,
 }
 
 impl Arrivals {
     fn admit(&mut self, state: State, now: u64, lateness: u64) {
-        if self.state == State::Late {
+        if matches!(self.state, State::Late { .. }) {
             self.readmitted = Some(now);
         }
         self.state = state;
@@ -96,8 +96,7 @@ impl Arrivals {
         let was_used = matches!(self.state, State::Used | State::Empty);
         let is_repeated = self.readmitted.is_some_and(|time| now - time < WINDOW);
         self.backoff = if is_repeated { (self.backoff * 2).clamp(MIN_BACKOFF, MAX_BACKOFF) } else { 0 };
-        self.retry = now + self.backoff;
-        self.state = State::Late;
+        self.state = State::Late { retry: now + self.backoff };
         was_used.then_some(Change::Late)
     }
 
@@ -107,7 +106,7 @@ impl Arrivals {
         let last = self.newest.replace(newest);
         let last_look = std::mem::replace(&mut self.last_look, now);
         if now.saturating_sub(newest.next_time) >= max {
-            return if self.state == State::Late { None } else { self.exclude(now) };
+            return if matches!(self.state, State::Late { .. }) { None } else { self.exclude(now) };
         }
         if last.is_some_and(|last| last.index == newest.index) {
             return None;
@@ -119,12 +118,12 @@ impl Arrivals {
                 let missed = last.map_or(0, |last| last_look.saturating_sub(last.next_time));
                 self.lateness.add(now, lateness.max(missed).min(max));
             }
-            State::Late if now < self.retry => {}
-            State::Late | State::Probing if lateness <= max => {
+            State::Late { retry } if now < retry => {}
+            State::Late { .. } | State::Probing if lateness <= max => {
                 self.admit(State::Used, now, lateness);
                 return Some(Change::OnTime);
             }
-            State::Late => self.admit(State::Probing, now, max),
+            State::Late { .. } => self.admit(State::Probing, now, max),
             State::Probing => {}
         }
         None

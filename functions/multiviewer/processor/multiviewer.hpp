@@ -70,7 +70,7 @@ private:
                     ix::Stream &stream);
   void loadBackground(ix::Assets const &assets, ix::VideoLayout const &layout,
                       ix::Stream &stream);
-  void logLostSources(Params const &params, ix::Inputs in);
+  void updateLostSources(Params const &params, ix::Inputs in);
 
   void drawBackground(ix_multiviewer_dark_color const &color,
                       ix::Stream &stream);

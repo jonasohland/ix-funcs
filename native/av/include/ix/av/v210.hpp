@@ -15,7 +15,17 @@ struct V210Group {
   // At the position of the pixels 0, 2 and 4.
   std::uint32_t cb[PIXELS / 2];
   std::uint32_t cr[PIXELS / 2];
+
+  IX_HOST_DEVICE static constexpr std::uint32_t countFor(std::uint32_t width) {
+    return (width + PIXELS - 1) / PIXELS;
+  }
 };
+
+// The number of bytes of a line. It has 128 bytes for each started block of 48
+// pixels.
+IX_HOST_DEVICE constexpr std::uint32_t v210Stride(std::uint32_t width) {
+  return (width + 47) / 48 * 128;
+}
 
 IX_HOST_DEVICE inline V210Group unpackV210(std::uint32_t const *words) {
   auto const sample = [words](std::uint32_t word, std::uint32_t position) {

@@ -49,7 +49,6 @@ void VideoMixer::process(ix::Tick const &, Params const &params,
     }
   }
 
-  ix::av::copy(stream,
-               in[params.preview - IX_VIDEO_MIXER_INPUT_A].video<ix::Gpu>(),
+  ix::av::copy(stream, in[values.preview].video<ix::Gpu>(),
                out[1].video<ix::Gpu>());
 }

@@ -23,10 +23,8 @@ void unpack(V210Kernels const &kernels, Frame<Host> const &input,
 void pack(V210Kernels const &kernels, PlanarFrame<Host> const &input,
           MutableFrame<Host> const &output, std::uint32_t firstLine);
 
-// Packs one line without alpha. `strideWords` is the length of the line in the
-// v210 frame.
+// Packs one line without alpha.
 void packLine(V210Kernels const &kernels, std::int16_t const *y,
               std::int16_t const *cb, std::int16_t const *cr,
-              std::uint32_t width, std::uint32_t *words,
-              std::uint32_t strideWords);
+              MutableFrame<Host> const &output, std::uint32_t line);
 } // namespace ix::av

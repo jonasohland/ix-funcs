@@ -172,7 +172,7 @@ Cuts, mixes and wipes between sources, with a program and a preview output.
 
 The complete definitions are in `video_mixer.proto`. A cut is a parameter set with another `program` in the schedule. During a transition, `program` is the new input, so there is no field for it in `Transition`. A transition that has ended has no effect and can stay in later sets with the same `program`.
 
-The loop is a `timeline`. `prepare` calculates the position of the transition from the TAI time of the tick and skips the inputs that are on no output. The message for this result is in `video_mixer_values.proto`, which the control plane does not use.
+The loop is a `timeline`. `prepare` calculates the position of the transition from the TAI time of the tick, converts the inputs on the outputs to positions, and skips the inputs that are on no output. The message for this result is in `video_mixer_values.proto`, which the control plane does not use.
 
 A mix is calculated with the code values of Y, Cb and Cr. The part of the new picture has 14 bits, and each sample is rounded to the nearest integer. A wipe has a hard edge, which is always between two pairs of pixels. The kernels are in `native/av/transition.cu`. Without a transition, the picture is copied without a change.
 

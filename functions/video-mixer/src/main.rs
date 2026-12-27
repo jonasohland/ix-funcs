@@ -38,10 +38,12 @@ fn position(input: u32) -> u32 {
     input - IX_VIDEO_MIXER_INPUT_A
 }
 
-/// Calculates the picture on the output `program` for a TAI time.
+/// Calculates the pictures on the outputs for a TAI time.
 fn values_at(time: u64, params: &ix_video_mixer_params) -> ix_video_mixer_internal_values {
     let transition = &params.transition;
-    let only = |input| ix_video_mixer_internal_values { from: position(input), to: position(input), amount: 0 };
+    let preview = position(params.preview);
+    let only =
+        |input| ix_video_mixer_internal_values { from: position(input), to: position(input), amount: 0, preview };
     let duration = u64::from(transition.duration_ms) * 1_000_000;
     if duration == 0 {
         return only(params.program);
@@ -52,13 +54,18 @@ fn values_at(time: u64, params: &ix_video_mixer_params) -> ix_video_mixer_intern
     match amount {
         0 => only(transition.from),
         TRANSITION_END => only(params.program),
-        _ => ix_video_mixer_internal_values { from: position(transition.from), to: position(params.program), amount },
+        _ => ix_video_mixer_internal_values {
+            from: position(transition.from),
+            to: position(params.program),
+            amount,
+            preview,
+        },
     }
 }
 
 /// Whether one of the outputs needs the input at this position.
-fn is_needed(input: u32, params: &ix_video_mixer_params, values: &ix_video_mixer_internal_values) -> bool {
-    [values.from, values.to, position(params.preview)].contains(&input)
+fn is_needed(input: u32, values: &ix_video_mixer_internal_values) -> bool {
+    [values.from, values.to, values.preview].contains(&input)
 }
 
 struct VideoMixer;
@@ -89,7 +96,7 @@ impl MediaFunction for VideoMixer {
         let prepare = move |tick: Tick, params: &ix_video_mixer_params, _: &Tables, _: &Assets, inputs: &mut Inputs| {
             let values = values_at(tick.time, params);
             for (input, id) in (0..).zip(&ids) {
-                if !is_needed(input, params, &values) {
+                if !is_needed(input, &values) {
                     inputs.skip(*id);
                 }
             }

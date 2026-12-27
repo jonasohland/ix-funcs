@@ -2,8 +2,8 @@ use ix_proto::v1::native::ix_rational;
 
 use super::{Loop, Setup, error};
 use crate::{
-    Assets, Error, Inputs, Result, Tables, Tick, black::BlackFrames, input::AlignedInput, processor::Processor,
-    time::Rate, timeline::TimelineLoop, video::Location,
+    Assets, Error, Inputs, Result, Tables, Tick, black::BlackFrames, deadline::Deadline, input::AlignedInput,
+    processor::Processor, time::Rate, timeline::TimelineLoop, video::Location,
 };
 
 impl<Params: Clone + Send + 'static> Setup<Params> {
@@ -25,7 +25,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Prepare: FnMut(Tick, &Params, &Tables, &Assets, &mut Inputs) -> Values + Send + 'static,
         Process: Processor<Params, Values> + 'static,
     {
-        self.add_timeline(rate, max_repeats, declaration, false)
+        self.add_timeline(rate, max_repeats, declaration, Deadline::fixed(self.deadline_offset.clone()))
     }
 
     /// Declares a loop like `timeline` that selects its own deadline. It measures how late the grains of each
@@ -45,7 +45,8 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Prepare: FnMut(Tick, &Params, &Tables, &Assets, &mut Inputs) -> Values + Send + 'static,
         Process: Processor<Params, Values> + 'static,
     {
-        self.add_timeline(rate, max_repeats, declaration, true)
+        let deadline = Deadline::adaptive(self.deadline_offset.clone(), declaration.inputs.len());
+        self.add_timeline(rate, max_repeats, declaration, deadline)
     }
 
     fn add_timeline<Values, Prepare, Process>(
@@ -53,7 +54,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         rate: ix_rational,
         max_repeats: u32,
         declaration: Loop<Prepare, Process>,
-        is_adaptive: bool,
+        deadline: Deadline,
     ) -> Result<()>
     where
         Values: Send + 'static,
@@ -80,8 +81,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             };
             inputs.push(AlignedInput::new(input, black.get(layout, color, gpu)?, max_age));
         }
-        let offset = self.deadline_offset.clone();
-        let runner = TimelineLoop::new(parts.work, prepare, inputs, Inputs::new(&ids), rate, offset, is_adaptive);
+        let runner = TimelineLoop::new(parts.work, prepare, inputs, Inputs::new(&ids), rate, deadline);
         self.push_loop(Box::new(runner), parts.link);
         Ok(())
     }

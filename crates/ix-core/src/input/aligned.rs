@@ -29,15 +29,28 @@ pub(crate) enum Arrival {
     },
 }
 
+enum Place {
+    /// The frame is in the ring buffer of the current flow, so the writer can overwrite it.
+    Flow { index: u64 },
+    /// The index is empty if the frame is from an earlier connection.
+    Input { index: Option<u64> },
+}
+
 /// The last good frame.
 struct Kept {
     frame: Frame,
-    /// Is empty if the frame is from an earlier connection.
-    index: Option<u64>,
+    place: Place,
     /// TAI time of the grain.
     time: u64,
-    /// The frame is in the ring buffer of the current flow, so the writer can overwrite it.
-    in_flow: bool,
+}
+
+impl Kept {
+    fn index(&self) -> Option<u64> {
+        match self.place {
+            Place::Flow { index } => Some(index),
+            Place::Input { index } => index,
+        }
+    }
 }
 
 /// Not a real index. A check of it returns whether the flow is closed.
@@ -101,7 +114,7 @@ impl AlignedInput {
         self.copy_kept()?;
         self.last_head = None;
         if let Some(kept) = &mut self.kept {
-            kept.index = None;
+            kept.place = Place::Input { index: None };
         }
         Ok(())
     }
@@ -109,16 +122,13 @@ impl AlignedInput {
     /// Copies the last frame if it is in the ring buffer of the flow.
     fn copy_kept(&mut self) -> Result<()> {
         let (Some(kept), Some(copy)) = (&mut self.kept, &mut self.copy) else { return Ok(()) };
-        if !kept.in_flow {
-            return Ok(());
-        }
+        let Place::Flow { index } = kept.place else { return Ok(()) };
         let target = copy.bytes_mut().as_mut_ptr();
         unsafe { target.copy_from_nonoverlapping(kept.frame.planes[0], kept.frame.layout.size()) };
         kept.frame.planes[0] = target;
-        kept.in_flow = false;
+        kept.place = Place::Input { index: Some(index) };
         self.reading = None;
         fence(Ordering::Acquire);
-        let index = kept.index.expect("the frame is from the current flow");
         if !self.is_unchanged(index)? {
             self.kept = None;
         }
@@ -245,7 +255,7 @@ impl AlignedInput {
     /// Whether the last frame is so old that the writer can overwrite it before the next tick. A source that
     /// has stopped can continue with a much higher index.
     fn is_overwritten_soon(&mut self, tick: Tick) -> bool {
-        let Some(index) = self.kept.as_ref().and_then(|kept| kept.index) else { return false };
+        let Some(index) = self.kept.as_ref().and_then(Kept::index) else { return false };
         self.source().is_some_and(|source| source.tick(index + source.capacity() / 2).time <= tick.time)
     }
 
@@ -262,8 +272,10 @@ impl AlignedInput {
 
     /// Makes a grain of the flow the last good frame. Returns false if it cannot be read.
     fn show(&mut self, index: u64, uploads: Option<&mut Uploads>) -> Result<bool> {
-        self.is_new = self.kept.as_ref().is_none_or(|kept| kept.index != Some(index));
-        if self.kept.as_ref().is_some_and(|kept| kept.index == Some(index) && !kept.in_flow) {
+        self.is_new = self.kept.as_ref().is_none_or(|kept| kept.index() != Some(index));
+        if let Some(Kept { place: Place::Input { index: Some(kept) }, .. }) = self.kept
+            && kept == index
+        {
             return Ok(true);
         }
         let mut media = Media::Video(self.black.frame);
@@ -271,7 +283,8 @@ impl AlignedInput {
             return Ok(false);
         }
         let time = self.source().expect("the input is connected").tick(index).time;
-        self.kept = Some(Kept { frame: *media.video(), index: Some(index), time, in_flow: self.copy.is_some() });
+        let place = if self.copy.is_some() { Place::Flow { index } } else { Place::Input { index: Some(index) } };
+        self.kept = Some(Kept { frame: *media.video(), place, time });
         self.reading = Some(index);
         Ok(true)
     }

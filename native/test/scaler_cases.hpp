@@ -54,10 +54,7 @@ inline std::vector<ScalerCase> scalerCases() {
 }
 
 inline VideoLayout v210Layout(av::PictureSize size) {
-  return {IX_PIXEL_V210,
-          size.width,
-          size.height,
-          {(size.width + 47) / 48 * 128, 0}};
+  return planarCaseLayout(size.width, size.height, false);
 }
 
 inline std::size_t wordCount(av::PictureSize size) {

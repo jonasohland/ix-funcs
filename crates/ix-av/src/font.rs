@@ -5,8 +5,6 @@ use std::collections::HashMap;
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
 use ix_proto::InvalidField;
 
-use crate::atlas::MAX_ATLAS_SIZE;
-
 /// The maximum number of pixels of all glyphs.
 const MAX_PIXELS: usize = 256 << 20;
 
@@ -20,8 +18,8 @@ pub enum FontError {
     /// The maximum number of pixels.
     #[error("the glyphs have more than {0} pixels in all sizes")]
     TooLarge(usize),
-    #[error("the glyph atlas has more than {MAX_ATLAS_SIZE} bytes")]
-    AtlasTooLarge,
+    #[error("the glyph atlas has more than {max_bytes} bytes")]
+    AtlasTooLarge { max_bytes: usize },
 }
 
 /// The paths are those of an `ix.control.v1.Bundle` with the files.

@@ -46,7 +46,7 @@ void unpack(V210Kernels const &kernels, Frame<Host> const &input,
     throw std::invalid_argument{"the planar frame has no alpha channel"};
   }
 
-  auto const groups = (width + V210Group::PIXELS - 1) / V210Group::PIXELS;
+  auto const groups = V210Group::countFor(width);
   auto const alphaWords = (width + V210Alpha::PIXELS - 1) / V210Alpha::PIXELS;
   for (auto line = std::uint32_t{0}; line < output.height; ++line) {
     kernels.unpack(lineOf<std::uint32_t const>(
@@ -74,10 +74,7 @@ void pack(V210Kernels const &kernels, PlanarFrame<Host> const &input,
 
   for (auto line = std::uint32_t{0}; line < input.height; ++line) {
     packLine(kernels, input.yLine(line), input.cbLine(line), input.crLine(line),
-             input.width,
-             lineOf<std::uint32_t>(output.planes[0], layout.strides[0],
-                                   firstLine + line),
-             layout.strides[0] / sizeof(std::uint32_t));
+             output, firstLine + line);
     if (input.alpha != nullptr) {
       packAlphaLine(kernels, input.alphaLine(line), input.width,
                     lineOf<std::uint32_t>(output.planes[1], layout.strides[1],
@@ -88,8 +85,10 @@ void pack(V210Kernels const &kernels, PlanarFrame<Host> const &input,
 
 void packLine(V210Kernels const &kernels, std::int16_t const *y,
               std::int16_t const *cb, std::int16_t const *cr,
-              std::uint32_t width, std::uint32_t *words,
-              std::uint32_t strideWords) {
+              MutableFrame<Host> const &output, std::uint32_t line) {
+  auto const width = output.layout.width;
+  auto const stride = output.layout.strides[0];
+  auto *const words = lineOf<std::uint32_t>(output.planes[0], stride, line);
   auto const groups = width / V210Group::PIXELS;
   kernels.pack(y, cb, cr, groups, words);
 
@@ -105,6 +104,6 @@ void packLine(V210Kernels const &kernels, std::int16_t const *y,
     packV210(last, rest);
     rest += V210Group::WORDS;
   }
-  std::fill(rest, words + strideWords, 0U);
+  std::fill(rest, words + stride / sizeof(std::uint32_t), 0U);
 }
 } // namespace ix::av

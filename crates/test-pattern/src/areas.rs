@@ -1,6 +1,9 @@
 //! Rectangles with one color in a v210 picture.
 
-use crate::{BLACK, Result, parse_color, parse_numbers};
+use crate::{
+    Result,
+    pattern::{parse_color, parse_numbers},
+};
 
 /// The colors that a part of a frame must have.
 pub struct Picture(Vec<Area>);
@@ -46,8 +49,7 @@ impl Area {
         if !x.is_multiple_of(2) || !width.is_multiple_of(2) {
             return Err(format!("the x or the width of the area {text} is not even").into());
         }
-        let color = if color == "black" { BLACK } else { parse_color(color)? };
-        Ok(Self { x, y, width, height, color })
+        Ok(Self { x, y, width, height, color: parse_color(color)? })
     }
 
     fn find_error(&self, word: &impl Fn(usize) -> u32, width: u32, tolerance: u32) -> Option<String> {
@@ -116,7 +118,7 @@ impl<'a> Sequence<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Pattern;
+    use crate::pattern::{BLACK, Pattern};
 
     const RED: [u32; 3] = [250, 409, 960];
     /// The line has 64 words, and only 200 of its samples are used.

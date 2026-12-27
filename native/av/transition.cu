@@ -46,15 +46,14 @@ std::uint32_t const *words(Frame<Gpu> const &frame) {
 }
 
 void wipe(Stream &stream, Frame<Gpu> const &from, Frame<Gpu> const &to,
-          std::uint32_t column, std::uint32_t line,
-          MutableFrame<Gpu> const &output) {
+          WipeArea const &area, MutableFrame<Gpu> const &output) {
   auto const groups
       = from.layout.strides[0]
         / static_cast<std::uint32_t>(V210Group::WORDS * sizeof(std::uint32_t));
-  auto const step = WipeStep{
-      words(from), words(to), static_cast<std::uint32_t *>(output.planes[0]),
-      column,      line,      groups};
-  IX_LOG_TRACE("wipe to the column {} and the line {}", column, line);
+  auto const step
+      = WipeStep{words(from), words(to),
+                 static_cast<std::uint32_t *>(output.planes[0]), area, groups};
+  IX_LOG_TRACE("wipe to the column {} and the line {}", area.column, area.line);
   wipeGroups<<<BLOCKS, THREADS, 0, stream.native()>>>(
       step, groups * from.layout.height);
   checkCuda(cudaGetLastError(), "launch wipeGroups");
@@ -78,16 +77,13 @@ void wipeRight(Stream &stream, Frame<Gpu> const &from, Frame<Gpu> const &to,
                std::uint32_t amount, MutableFrame<Gpu> const &output) {
   auto const &layout = from.layout;
   check(layout, to.layout, output.layout, amount);
-  wipe(stream, from, to, wipePosition(layout.width, amount, 2), layout.height,
-       output);
+  wipe(stream, from, to, wipeRightArea(layout, amount), output);
 }
 
 void wipeDown(Stream &stream, Frame<Gpu> const &from, Frame<Gpu> const &to,
               std::uint32_t amount, MutableFrame<Gpu> const &output) {
   auto const &layout = from.layout;
   check(layout, to.layout, output.layout, amount);
-  // The padding of the lines is also copied.
-  wipe(stream, from, to, UINT32_MAX, wipePosition(layout.height, amount, 1),
-       output);
+  wipe(stream, from, to, wipeDownArea(layout, amount), output);
 }
 } // namespace ix::av

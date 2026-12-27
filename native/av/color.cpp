@@ -3,6 +3,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include <ix/av/sample_limits.hpp>
+
 namespace ix::av {
 namespace {
 ColorCoding withWeights(float red, float blue) {
@@ -45,10 +47,9 @@ ColorCoding colorCoding(ix_video_color const &color) {
   default:
     throw std::invalid_argument{"the range is not known"};
   }
-  // SDI reserves four code values at both ends.
-  auto const reserved = color.range == IX_RANGE_FULL ? 0.0F : 4.0F;
-  coding.min = reserved;
-  coding.max = 1023 - reserved;
+  auto const limits = sampleLimits(color.range);
+  coding.min = limits.min;
+  coding.max = limits.max;
   return coding;
 }
 

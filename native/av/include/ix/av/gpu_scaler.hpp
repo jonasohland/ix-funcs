@@ -57,6 +57,16 @@ struct ScaleStep {
   }
 };
 
+struct GroupRange {
+  std::uint32_t first;
+  std::uint32_t count;
+};
+
+inline GroupRange neededGroups(FilterSource const &luma) {
+  auto const first = luma.first / V210Group::PIXELS;
+  return {first, luma.last / V210Group::PIXELS + 1 - first};
+}
+
 struct V210Output {
   std::uint32_t *words;
   // Of a line, including the padding.
@@ -217,9 +227,7 @@ private:
   PictureSize _input = {};
   PictureRegion _region = {};
   PictureSize _output = {};
-  // The groups of the input that the region needs.
-  std::uint32_t _firstGroup = 0;
-  std::uint32_t _groupCount = 0;
+  GroupRange _neededGroups = {};
   GpuFilter _luma;
   GpuFilter _chroma;
   GpuFilter _vertical;

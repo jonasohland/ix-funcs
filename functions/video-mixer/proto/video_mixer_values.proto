@@ -14,4 +14,6 @@ message Values {
   optional uint32 to = 2;
   // The part of `to`, from 0 to 16384. It is 0 outside of a transition.
   optional uint32 amount = 3;
+  // The position of the input on the output `preview`.
+  optional uint32 preview = 4;
 }

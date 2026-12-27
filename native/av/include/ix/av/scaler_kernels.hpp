@@ -6,21 +6,10 @@
 #include <ix/av/filter_bank.hpp>
 #include <ix/av/host_device.hpp>
 #include <ix/av/planar.hpp>
+#include <ix/av/sample_limits.hpp>
 #include <ix/av/v210_kernels.hpp>
-#include <ix/v1/media.native.h>
 
 namespace ix::av {
-// The range of the code values in an output.
-struct SampleLimits {
-  std::int16_t min;
-  std::int16_t max;
-};
-
-constexpr SampleLimits sampleLimits(std::uint32_t range) {
-  // SDI reserves four code values at both ends.
-  return range == IX_RANGE_FULL ? SampleLimits{0, 1023} : SampleLimits{4, 1019};
-}
-
 // The inner loops of the scaler for one instruction set. All of them have the
 // same results.
 //

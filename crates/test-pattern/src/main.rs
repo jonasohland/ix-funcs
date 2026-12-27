@@ -42,7 +42,9 @@
 //! example fonts. Both are data of assets.
 
 mod areas;
+mod change;
 mod format;
+mod pattern;
 
 use std::{
     error::Error,
@@ -64,93 +66,15 @@ use prost::Message;
 
 use crate::{
     areas::{Picture, Sequence},
+    change::{Change, Phase},
     format::{index_at, parse_format, time_of},
+    pattern::{Pattern, fill, words},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(1);
 
-/// A v210 word has three 10-bit samples. The upper two bits are zero.
-const SAMPLE_BITS: u32 = 0x3fff_ffff;
-
-/// Y, Cb and Cr.
-const BLACK: [u32; 3] = [64, 512, 512];
-
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
-
-/// The content of a word depends on its position and on the index of the grain.
-#[derive(Clone, Copy, PartialEq)]
-enum Pattern {
-    /// Uses all code values.
-    Bits,
-    Inverted,
-    /// The RGB values are between 0 and 1.
-    Colors,
-    /// The words of a group of six pixels with the same color.
-    Flat([u32; 4]),
-}
-
-impl Pattern {
-    const BLACK: Self = Self::flat(BLACK);
-
-    const fn flat([y, cb, cr]: [u32; 3]) -> Self {
-        Self::Flat([word([cb, y, cr]), word([y, cb, y]), word([cr, y, cb]), word([y, cr, y])])
-    }
-
-    fn parse(color: &str) -> Result<Self> {
-        match color {
-            "black" => Ok(Self::BLACK),
-            "bits" => Ok(Self::Bits),
-            _ => Ok(Self::flat(parse_color(color)?)),
-        }
-    }
-
-    fn word(self, index: u64, position: usize) -> u32 {
-        let bits = (index as u32).wrapping_mul(2_654_435_761).wrapping_add((position as u32).wrapping_mul(40_503))
-            & SAMPLE_BITS;
-        match self {
-            Self::Bits => bits,
-            Self::Inverted => bits ^ SAMPLE_BITS,
-            Self::Colors => {
-                let luma = |sample: u32| 400 + (sample >> 3);
-                let chroma = |sample: u32| 480 + (sample >> 4);
-                let [a, b, c] = [bits & 0x3ff, bits >> 10 & 0x3ff, bits >> 20];
-                // The words of a group begin with Cb, Y, Cr and Y.
-                if position.is_multiple_of(2) {
-                    word([chroma(a), luma(b), chroma(c)])
-                } else {
-                    word([luma(a), chroma(b), luma(c)])
-                }
-            }
-            Self::Flat(words) => words[position % 4],
-        }
-    }
-
-    fn matches(self, grain: &Grain) -> bool {
-        let data = grain.data.cast::<u32>().cast_const();
-        let count = words(grain);
-        count > 0 && (0..count).all(|position| unsafe { data.add(position).read() } == self.word(grain.index, position))
-    }
-}
-
-/// Reads `<Y>,<Cb>,<Cr>`.
-fn parse_color(color: &str) -> Result<[u32; 3]> {
-    let samples = parse_numbers(color)?;
-    if samples.iter().any(|sample| *sample > 1023) {
-        return Err("a sample is above 1023".into());
-    }
-    Ok(samples)
-}
-
-/// Reads numbers with commas between them.
-fn parse_numbers<const N: usize>(text: &str) -> Result<[u32; N]> {
-    let numbers = text.split(',').map(str::parse).collect::<std::result::Result<Vec<u32>, _>>()?;
-    numbers.try_into().map_err(|_| format!("{text} does not have {N} numbers").into())
-}
-
-const fn word([a, b, c]: [u32; 3]) -> u32 {
-    a | b << 10 | c << 20
-}
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -218,10 +142,6 @@ fn split_option<'a>(options: &[&'a str], name: &str) -> (Option<&'a str>, Vec<&'
     (values.last().map(|option| &option[name.len()..]), others)
 }
 
-fn words(grain: &Grain) -> usize {
-    grain.size / size_of::<u32>()
-}
-
 fn write_picture(path: &str, options: &[&str]) -> Result<()> {
     let (format, options) = split_option(options, "--format=");
     let [color] = options[..] else { return usage() };
@@ -244,23 +164,6 @@ struct WriteSchedule {
     frames: u64,
     delay: Duration,
     hold: Duration,
-}
-
-/// Copies blocks, because 16 processes that wrote single words of 2160p grains made the copies of the media
-/// functions to the GPU 25 % slower.
-fn fill(grain: &Grain, pattern: Pattern) {
-    const BLOCK: usize = 1024;
-    let mut block = [0; BLOCK];
-    let count = words(grain);
-    for start in (0..count).step_by(BLOCK) {
-        if start == 0 || !matches!(pattern, Pattern::Flat(_)) {
-            for (offset, word) in block.iter_mut().enumerate() {
-                *word = pattern.word(grain.index, start + offset);
-            }
-        }
-        let size = BLOCK.min(count - start);
-        unsafe { grain.data.cast::<u32>().add(start).copy_from_nonoverlapping(block.as_ptr(), size) };
-    }
 }
 
 /// The patterns alternate every two seconds.
@@ -297,24 +200,14 @@ fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) 
         if good + bad + lost >= frames {
             break;
         }
-        match wait_for(&mut source, index, deadline)? {
-            Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
-            Availability::Closed => return Err("the flow is closed".into()),
-            Availability::Lost => lost += u64::from(good + bad > 0),
-            Availability::Ready => {
-                let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
-                if pattern.matches(&grain) { good += 1 } else { bad += 1 }
-            }
+        match read_grain_unless_lost(&mut source, index, deadline)? {
+            Some(grain) if pattern.matches(&grain) => good += 1,
+            Some(_) => bad += 1,
+            None => lost += u64::from(good + bad > 0),
         }
     }
     println!("checked {frames} grains: {good} good, {bad} bad, {lost} lost");
     if good == frames { Ok(()) } else { Err("the flow does not have the expected pattern".into()) }
-}
-
-/// The color of the first pixel.
-fn first_color(grain: &Grain) -> [u32; 3] {
-    let word = unsafe { grain.data.cast::<u32>().read() };
-    [word >> 10 & 0x3ff, word & 0x3ff, word >> 20 & 0x3ff]
 }
 
 /// The lost grains before the first one that can be read are ignored. With `mixes`, there can be flat
@@ -329,32 +222,20 @@ fn check_change(
 ) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     let mut source = open_flow(&instance, flow_id, deadline)?;
-    let mut before = 0;
-    let mut change = None;
+    let mut change = Change::new(from, to, mixes);
     for index in current_index(&instance, flow_id)?.. {
-        match wait_for(&mut source, index, deadline)? {
-            Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
-            Availability::Closed => return Err("the flow is closed".into()),
-            Availability::Lost if before == 0 => continue,
-            Availability::Lost => return Err(format!("the grain {index} is lost").into()),
-            Availability::Ready => {}
-        }
-        let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
-        if change.is_none() && from.matches(&grain) {
-            before += 1;
-        } else if before > 0 && to.matches(&grain) {
-            let first = *change.get_or_insert(index);
-            if index + 1 - first >= frames {
-                println!("changed at the grain {first}, after {before} grains");
-                return Ok(());
+        let Some(grain) = read_grain_unless_lost(&mut source, index, deadline)? else {
+            if matches!(change.phase, Phase::Waiting) {
+                continue;
             }
-        } else if before == 0 && Pattern::BLACK.matches(&grain) {
-            continue;
-        } else if mixes && before > 0 && change.is_none() && Pattern::flat(first_color(&grain)).matches(&grain) {
-            let [y, cb, cr] = first_color(&grain);
-            println!("mixed {index} {y} {cb} {cr}");
-        } else {
-            return Err(format!("the grain {index} has a wrong color").into());
+            return Err(format!("the grain {index} is lost").into());
+        };
+        change.add(&grain, |[y, cb, cr]| println!("mixed {index} {y} {cb} {cr}"))?;
+        if let Phase::After { first, before } = change.phase
+            && index + 1 - first >= frames
+        {
+            println!("changed at the grain {first}, after {before} grains");
+            return Ok(());
         }
     }
     unreachable!("the range of indexes has no end")
@@ -377,14 +258,12 @@ fn check_areas(
     let mut sequence = Sequence::new(pictures);
     for index in current_index(&instance, flow_id)?.. {
         let begun = sequence.begun;
-        match wait_for(&mut source, index, Instant::now() + TIMEOUT)? {
-            Availability::Pending => return Err(format!("no grain {index} before the timeout").into()),
-            Availability::Closed => return Err("the flow is closed".into()),
-            Availability::Lost if begun == 0 => continue,
-            Availability::Lost => return Err(format!("the grain {index} is lost").into()),
-            Availability::Ready => {}
-        }
-        let grain = source.grain(index)?.ok_or("the grain was overwritten")?;
+        let Some(grain) = read_grain_unless_lost(&mut source, index, Instant::now() + TIMEOUT)? else {
+            if begun == 0 {
+                continue;
+            }
+            return Err(format!("the grain {index} is lost").into());
+        };
         let word = |position| unsafe { grain.data.cast::<u32>().add(position).read() };
         let result = sequence.add(|picture| picture.find_error(word, width, tolerance));
         if begun > 0 {
@@ -472,17 +351,18 @@ fn wait_for(source: &mut FlowSource, index: u64, deadline: Instant) -> Result<Av
     }
 }
 
+fn read_grain_unless_lost(source: &mut FlowSource, index: u64, deadline: Instant) -> Result<Option<Grain>> {
+    match wait_for(source, index, deadline)? {
+        Availability::Pending => Err(format!("no grain {index} before the timeout").into()),
+        Availability::Closed => Err("the flow is closed".into()),
+        Availability::Lost => Ok(None),
+        Availability::Ready => Ok(Some(source.grain(index)?.ok_or("the grain was overwritten")?)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_colors() {
-        assert_eq!(parse_color("200,400,1023").unwrap(), [200, 400, 1023]);
-        for text in ["", "1,2", "1,2,3,4", "1,2,1024", "1,2,x", "-1,2,3"] {
-            assert!(parse_color(text).is_err(), "{text}");
-        }
-    }
 
     #[test]
     fn options_can_have_any_position() {

@@ -21,6 +21,7 @@ use crate::common::*;
 
 const PERIOD: u64 = 20_000_000;
 const MAX_REPEATS: u32 = 3;
+const REPLACEMENT: &str = "5b1d4b6e-0f2c-4a4f-9a51-0c6a4e0d1a04";
 /// The value of the parameter with which the loop skips the second input.
 const SKIP_SECOND: u8 = 1;
 /// The value of the parameter with which the processor needs more time than the deadline.
@@ -693,6 +694,31 @@ fn an_adaptive_loop_does_not_wait_for_a_stopped_input() {
     let seen = mixer.seen_at(start + 50);
     assert_eq!((seen.index, seen.states), (start + 50, [InputState::Live; 2]));
     assert_eq!(mixer.function.stop().skipped, 0);
+}
+
+#[test]
+fn an_adaptive_loop_does_not_use_the_lateness_of_an_earlier_flow() {
+    let mixer = Mixer::start_adaptive(milliseconds(100));
+    let mut writers = [INPUT, OTHER].map(|id| mixer.domain.create_flow(id));
+    let start = mixer.now() + 5;
+    for writer in &mut writers {
+        write(writer, start - 1, 0);
+    }
+    mixer.connect("first", INPUT);
+    mixer.connect("second", OTHER);
+    let on_time = Some(milliseconds(1));
+    write_late(&mixer, &mut writers, start..start + 15, [on_time, None]);
+    assert_eq!(mixer.function.event(), Event::Late { input: "second".into() });
+
+    writers[1] = mixer.domain.create_flow(REPLACEMENT);
+    let start = mixer.now() + 1;
+    write(&mut writers[1], start - 1, 0);
+    mixer.connect("second", REPLACEMENT);
+    write_late(&mixer, &mut writers, start..start + 10, [on_time; 2]);
+    assert_eq!(mixer.seen_at(start + 8).states, [InputState::Live; 2]);
+    mixer.function.running.disconnect("second").unwrap();
+    assert_eq!(mixer.function.event(), Event::Disconnected { input: "second".into() });
+    mixer.function.stop();
 }
 
 #[test]

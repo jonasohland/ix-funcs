@@ -7,11 +7,12 @@ use crate::{
     input::Input,
     output::Output,
     processor::{InputStatus, Media, Processor},
+    runner::{Progress, Run},
     running::{Event, Events},
     source::Source,
     stats::Stats,
     wait::WaitFor,
-    work::{Progress, Read, Run, Work},
+    work::{Read, Work},
 };
 
 const NEVER: u64 = u64::MAX;

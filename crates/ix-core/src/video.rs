@@ -151,31 +151,32 @@ impl Accepts {
         )))
     }
 
-    /// The layout and the color of a black frame with the largest accepted size.
-    pub(crate) fn largest_frame(&self) -> Result<(VideoLayout, VideoColor)> {
+    fn largest_layout(&self) -> Result<Option<VideoLayout>> {
         match self {
-            Self::Only(format) | Self::Within(format) => Ok((VideoLayout::new(format)?, VideoColor::new(format))),
+            Self::Only(format) | Self::Within(format) => VideoLayout::new(format).map(Some),
             Self::UpTo { pixels, width, height } => {
-                let pixel = *pixels.first().ok_or_else(|| Error::Setup("the input accepts no pixel format".into()))?;
-                Ok((VideoLayout::with_size(pixel, *width, *height)?, VideoColor::DEFAULT))
+                let layouts = pixels.iter().map(|pixel| VideoLayout::with_size(*pixel, *width, *height));
+                Ok(layouts.collect::<Result<Vec<_>>>()?.into_iter().max_by_key(VideoLayout::size))
             }
         }
     }
 
+    /// The layout and the color of a black frame with the largest accepted size.
+    pub(crate) fn largest_frame(&self) -> Result<(VideoLayout, VideoColor)> {
+        let layout = self.largest_layout()?;
+        let layout = layout.ok_or_else(|| Error::Setup("the input accepts no pixel format".into()))?;
+        let color = match self {
+            Self::Only(format) | Self::Within(format) => VideoColor::new(format),
+            Self::UpTo { .. } => VideoColor::DEFAULT,
+        };
+        Ok((layout, color))
+    }
+
     pub(crate) fn max_size(&self) -> Result<usize> {
-        match self {
-            Self::Only(format) | Self::Within(format) => {
-                check_format(format, "format").map_err(|error| Error::Format(error.to_string()))?;
-                Ok(VideoLayout::new(format)?.size())
-            }
-            Self::UpTo { pixels, width, height } => {
-                let mut size = 0;
-                for pixel in pixels {
-                    size = size.max(VideoLayout::with_size(*pixel, *width, *height)?.size());
-                }
-                Ok(size)
-            }
+        if let Self::Only(format) | Self::Within(format) = self {
+            check_format(format, "format").map_err(|error| Error::Format(error.to_string()))?;
         }
+        Ok(self.largest_layout()?.map_or(0, |layout| layout.size()))
     }
 }
 
@@ -227,5 +228,26 @@ mod tests {
         assert!(!is_accepted(VideoFormat { rate: ix_rational { numerator: 25, denominator: 1 }, ..largest }));
         assert!(!is_accepted(VideoFormat { transfer: IX_TRANSFER_HLG, ..largest }));
         assert_eq!(accepts.max_size().unwrap(), VideoLayout::new(&largest).unwrap().size());
+    }
+
+    #[test]
+    fn the_largest_frame_needs_the_maximum_size() {
+        let largest = format(IX_COLORSPACE_BT2020, IX_TRANSFER_PQ, IX_RANGE_FULL);
+        let up_to = |pixels| Accepts::UpTo { pixels, width: largest.width, height: largest.height };
+        for (accepts, color) in [
+            (Accepts::Only(largest), VideoColor::new(&largest)),
+            (Accepts::Within(largest), VideoColor::new(&largest)),
+            (up_to(vec![IX_PIXEL_V210]), VideoColor::DEFAULT),
+        ] {
+            let layout = VideoLayout::new(&largest).unwrap();
+            assert_eq!(accepts.largest_frame().unwrap(), (layout, color));
+            assert_eq!(accepts.max_size().unwrap(), layout.size());
+        }
+
+        let unknown = up_to(vec![IX_PIXEL_V210, u32::MAX]);
+        assert!(matches!(unknown.max_size(), Err(Error::Unsupported(_))));
+        let nothing = up_to(vec![]);
+        assert_eq!(nothing.max_size().unwrap(), 0);
+        assert!(matches!(nothing.largest_frame(), Err(Error::Setup(_))));
     }
 }

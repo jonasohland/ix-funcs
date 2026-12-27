@@ -2,23 +2,22 @@
 
 mod data;
 mod follow;
+mod parts;
 mod timeline;
 
-use std::{
-    sync::{Arc, atomic::AtomicU64},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use self::data::Declared;
-pub use self::follow::Loop;
-pub(crate) use self::follow::LoopParts;
+pub use self::parts::Loop;
+pub(crate) use self::parts::LoopParts;
 use crate::{
     Error, Result,
     assets::{AssetDefinition, AssetSender},
+    deadline::DeadlineOffset,
     input::{Connector, Input, Select, video_input},
     mxl::Instance,
     output::VideoOutput,
-    running::{Event, Links, Running, nanoseconds},
+    running::{Event, Links, Running},
     schedule::Schedule,
     tables::{Master, TableDefinition, TableSender},
     video::{Accepts, Location, VideoFormat},
@@ -61,8 +60,7 @@ enum DeclaredOutput {
 
 pub struct Setup<Params> {
     context: Context,
-    /// In nanoseconds.
-    deadline_offset: Arc<AtomicU64>,
+    deadline_offset: DeadlineOffset,
     /// An input or output is taken by its loop.
     inputs: Vec<Option<DeclaredInput>>,
     input_names: Vec<String>,
@@ -91,7 +89,7 @@ fn check_channel_count(name: &str, channel_count: u32) -> Result<()> {
 impl<Params: Clone + Send + 'static> Setup<Params> {
     pub fn new(context: Context) -> Self {
         Self {
-            deadline_offset: Arc::new(nanoseconds(context.deadline_offset).into()),
+            deadline_offset: DeadlineOffset::new(context.deadline_offset),
             context,
             inputs: Vec::new(),
             input_names: Vec::new(),

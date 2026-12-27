@@ -8,6 +8,7 @@
 
 #include <ix/av/aligned.hpp>
 #include <ix/av/host_device.hpp>
+#include <ix/av/v210.hpp>
 #include <ix/media.hpp>
 
 namespace ix::av {
@@ -30,18 +31,14 @@ struct PlanarLayout {
   std::uint32_t height;
   bool hasAlpha;
 
-  IX_HOST_DEVICE constexpr std::uint32_t chromaWidth() const {
-    return (width + 1) / 2;
-  }
-
   // Of Y and alpha.
   IX_HOST_DEVICE constexpr std::uint32_t lumaStride() const {
-    return stride(groups() * 6);
+    return stride(V210Group::countFor(width) * V210Group::PIXELS);
   }
 
   // Of Cb and Cr.
   IX_HOST_DEVICE constexpr std::uint32_t chromaStride() const {
-    return stride(groups() * 3);
+    return stride(V210Group::countFor(width) * V210Group::PIXELS / 2);
   }
 
   IX_HOST_DEVICE constexpr std::size_t cbOffset() const {
@@ -64,11 +61,6 @@ struct PlanarLayout {
   bool operator==(PlanarLayout const &) const = default;
 
 private:
-  // A v210 group has six pixels.
-  IX_HOST_DEVICE constexpr std::uint32_t groups() const {
-    return (width + 5) / 6;
-  }
-
   IX_HOST_DEVICE static constexpr std::uint32_t stride(std::uint32_t samples) {
     return (samples + PADDING + LINE_GRANULARITY - 1) / LINE_GRANULARITY
            * LINE_GRANULARITY;

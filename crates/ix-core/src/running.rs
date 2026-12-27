@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
     time::Duration,
@@ -14,15 +14,16 @@ use ix_proto::InvalidField;
 use crate::{
     AssetLoader, AssetSpec, Error, LoadedAsset, Need, Result, TableUpdate,
     assets::AssetSender,
+    deadline::DeadlineOffset,
     exchange::Object,
     input::{Connector, FlowRequest, OldFlows, OpenFlow},
     mxl::Instance,
+    runner::{Run, run_until},
     schedule::{Schedule, ScheduleLink},
     setup::LoopParts,
     stats::Stats,
     tables::{Master, TableResult},
     wait::ThreadCounter,
-    work::{Run, run_until},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,10 +56,6 @@ struct RunningLoop<Params> {
     current: Schedule<Params>,
 }
 
-pub(crate) fn nanoseconds(duration: Duration) -> u64 {
-    duration.as_nanos().try_into().unwrap_or(u64::MAX)
-}
-
 fn spawn<Params: 'static>(
     name: String,
     mut runner: Box<dyn Run<Params>>,
@@ -82,8 +79,7 @@ pub(crate) struct Links {
     pub connectors: Vec<(Connector, usize)>,
     pub tables: Master,
     pub assets: Vec<AssetSender>,
-    /// In nanoseconds.
-    pub deadline_offset: Arc<AtomicU64>,
+    pub deadline_offset: DeadlineOffset,
 }
 
 /// An instance whose loops run. Dropping it stops the loops.
@@ -93,8 +89,7 @@ pub struct Running<Params> {
     connectors: Vec<(Connector, usize)>,
     tables: Master,
     assets: Vec<AssetSender>,
-    /// In nanoseconds.
-    deadline_offset: Arc<AtomicU64>,
+    deadline_offset: DeadlineOffset,
     loops: Vec<RunningLoop<Params>>,
     stop: Arc<AtomicBool>,
 }
@@ -181,7 +176,7 @@ impl<Params: Clone + Send + 'static> Running<Params> {
     /// Changes the time between a tick of a `timeline` loop and its deadline, and the maximum of this time in
     /// an `adaptive` loop. Other loops have no deadline.
     pub fn set_deadline_offset(&self, offset: Duration) {
-        self.deadline_offset.store(nanoseconds(offset), Ordering::Relaxed);
+        self.deadline_offset.set(offset);
     }
 
     pub fn has_tables(&self) -> bool {

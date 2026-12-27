@@ -4,6 +4,7 @@ mod adaptive;
 mod assets;
 pub mod audio;
 mod black;
+mod deadline;
 mod exchange;
 mod flow;
 mod follow;
@@ -18,6 +19,7 @@ pub mod native;
 mod output;
 pub mod processor;
 mod queue;
+mod runner;
 mod running;
 mod schedule;
 pub mod setup;
@@ -32,6 +34,7 @@ pub mod wait;
 mod work;
 
 pub use assets::{Asset, AssetBuffer, AssetError, AssetId, AssetLoader, AssetSpec, Assets, LoadedAsset, Need, Raw};
+pub use deadline::DEFAULT_DEADLINE_OFFSET;
 pub use function::{MediaFunction, NativeParams};
 pub use input::{FlowRequest, OldFlows, OpenFlow, Select};
 pub use running::{Event, Running};
@@ -39,7 +42,7 @@ pub use schedule::Schedule;
 pub use setup::{Context, Loop, Setup};
 pub use stats::Stats;
 pub use tables::{Table, TableId, TableResult, TableRow, TableUpdate, Tables};
-pub use timeline::{DEFAULT_DEADLINE_OFFSET, Inputs};
+pub use timeline::Inputs;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

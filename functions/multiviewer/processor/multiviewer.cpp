@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include <ix/av/gpu_canvas.hpp>
+#include <ix/av/v210.hpp>
 #include <ix/log.hpp>
 
 namespace {
@@ -25,7 +26,7 @@ ix::av::PictureSize maxInput(ix_multiviewer_config const &config) {
 }
 
 std::size_t frameSize(ix::av::PictureSize size) {
-  return std::size_t{(size.width + 47) / 48} * 128 * size.height;
+  return std::size_t{ix::av::v210Stride(size.width)} * size.height;
 }
 } // namespace
 
@@ -85,7 +86,7 @@ void Multiviewer::loadBackground(ix::Assets const &assets,
                _hasBackground ? "a picture" : "a color");
 }
 
-void Multiviewer::logLostSources(Params const &params, ix::Inputs in) {
+void Multiviewer::updateLostSources(Params const &params, ix::Inputs in) {
   for (auto i = std::size_t{0}; i < in.size(); ++i) {
     auto const &input = in[i];
     if (input.state == IX_INPUT_SKIPPED) {
@@ -192,7 +193,7 @@ void Multiviewer::process(ix::Tick const &, Params const &params,
   auto const sources = tables.get<ix_multiviewer_source>(0).rows;
   loadCoverage(assets.version(0), context.atlas, stream);
   loadBackground(assets, output.layout, stream);
-  logLostSources(params, in);
+  updateLostSources(params, in);
 
   _painter.beginTick();
   drawBackground(params.background, stream);

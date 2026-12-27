@@ -48,14 +48,27 @@ wipePosition(std::uint32_t length, std::uint32_t amount, std::uint32_t step) {
          * step;
 }
 
+// The second frame has the pixels and the lines before these positions. The
+// column is even.
+struct WipeArea {
+  std::uint32_t column;
+  std::uint32_t line;
+};
+
+inline WipeArea wipeRightArea(VideoLayout const &layout, std::uint32_t amount) {
+  return {wipePosition(layout.width, amount, 2), layout.height};
+}
+
+inline WipeArea wipeDownArea(VideoLayout const &layout, std::uint32_t amount) {
+  // The padding of the lines is also copied.
+  return {UINT32_MAX, wipePosition(layout.height, amount, 1)};
+}
+
 struct WipeStep {
   std::uint32_t const *from;
   std::uint32_t const *to;
   std::uint32_t *output;
-  // The second frame has the pixels and the lines before these positions. The
-  // column is even.
-  std::uint32_t column;
-  std::uint32_t line;
+  WipeArea area;
   // Of a line, including the padding.
   std::uint32_t groups;
 };
@@ -68,7 +81,7 @@ IX_HOST_DEVICE inline void wipeGroup(WipeStep const &step, std::uint32_t line,
   auto const to = unpackV210(step.to + offset);
   auto const first = group * V210Group::PIXELS;
   for (auto pixel = 0U; pixel < V210Group::PIXELS; ++pixel) {
-    if (line < step.line && first + pixel < step.column) {
+    if (line < step.area.line && first + pixel < step.area.column) {
       result.y[pixel] = to.y[pixel];
       result.cb[pixel / 2] = to.cb[pixel / 2];
       result.cr[pixel / 2] = to.cr[pixel / 2];

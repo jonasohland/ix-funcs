@@ -95,6 +95,12 @@ void forEachSample(Picture &picture, std::vector<std::uint32_t> &words,
   }
 }
 
+void testStride() {
+  check(v210Stride(1) == 128 && v210Stride(48) == 128 && v210Stride(49) == 256
+            && v210Stride(1280) == 3456 && v210Stride(1920) == 5120,
+        "a line has 128 bytes for each started block of 48 pixels");
+}
+
 std::vector<std::uint32_t> toWords(Picture picture) {
   auto words = std::vector<std::uint32_t>(
       std::size_t{strideWords(picture.size.width)} * picture.size.height,
@@ -364,6 +370,7 @@ void testFilterBanks() {
 
 int main() {
   try {
+    testStride();
     testFilterBanks();
     for (auto const &kernels : scalerKernels()) {
       std::printf("kernels: %s\n", kernels.name);

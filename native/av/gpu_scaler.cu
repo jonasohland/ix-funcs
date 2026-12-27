@@ -11,11 +11,6 @@ constexpr auto BLOCKS = 256;
 constexpr auto THREADS = 256;
 constexpr auto GROUP_BYTES = V210Group::WORDS * sizeof(std::uint32_t);
 
-// A v210 line has 128 bytes for each started block of 48 pixels.
-std::uint32_t groupsPerLine(std::uint32_t width) {
-  return (width + 47) / 48 * 8;
-}
-
 __global__ void filterGroupsVertically(ScaleStep step, std::uint32_t firstGroup,
                                        std::uint32_t groupCount,
                                        std::uint32_t lineCount) {
@@ -68,7 +63,7 @@ FilterView GpuFilter::view() const {
 
 std::size_t GpuPictureScaler::bufferSize(PictureSize maxInput,
                                          PictureSize maxOutput) {
-  return std::size_t{groupsPerLine(maxInput.width)} * ScaleStep::SAMPLES
+  return v210Stride(maxInput.width) / GROUP_BYTES * ScaleStep::SAMPLES
          * maxOutput.height * sizeof(std::int16_t);
 }
 
@@ -95,8 +90,7 @@ void GpuPictureScaler::updateFilters(Stream &stream, PictureSize input,
   _luma.update(stream, sources.luma);
   _chroma.update(stream, sources.chroma);
   _vertical.update(stream, sources.vertical);
-  _firstGroup = sources.luma.first / V210Group::PIXELS;
-  _groupCount = sources.luma.last / V210Group::PIXELS + 1 - _firstGroup;
+  _neededGroups = neededGroups(sources.luma);
   _input = input;
   _region = region;
   _output = output;
@@ -110,8 +104,8 @@ ScaleStep GpuPictureScaler::begin(Stream &stream, Frame<Gpu> const &input,
     throw std::invalid_argument{"the input is not a v210 frame"};
   }
   if (from.width > _maxInput.width || from.height > _maxInput.height
-      || from.strides[0] != groupsPerLine(from.width) * GROUP_BYTES
-      || output.width == 0 || output.width % 2 != 0 || output.height == 0
+      || from.strides[0] != v210Stride(from.width) || output.width == 0
+      || output.width % 2 != 0 || output.height == 0
       || output.width > _maxOutput.width || output.height > _maxOutput.height) {
     throw std::invalid_argument{"a frame has a wrong size"};
   }
@@ -129,7 +123,7 @@ ScaleStep GpuPictureScaler::begin(Stream &stream, Frame<Gpu> const &input,
   IX_LOG_TRACE("scale {}x{} to {}x{}", from.width, from.height, output.width,
                output.height);
   filterGroupsVertically<<<BLOCKS, THREADS, 0, stream.native()>>>(
-      step, _firstGroup, _groupCount, output.height);
+      step, _neededGroups.first, _neededGroups.count, output.height);
   checkCuda(cudaGetLastError(), "launch filterGroupsVertically");
   return step;
 }

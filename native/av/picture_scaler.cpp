@@ -11,10 +11,6 @@ std::uint32_t aligned(std::uint32_t count) {
   constexpr auto GRANULARITY = ScalerKernels::ROW_GRANULARITY;
   return (count + GRANULARITY - 1) / GRANULARITY * GRANULARITY;
 }
-
-std::uint32_t groupCount(std::uint32_t width) {
-  return (width + V210Group::PIXELS - 1) / V210Group::PIXELS;
-}
 } // namespace
 
 LineBuffer::LineBuffer(ScalerKernels const &kernels, std::uint32_t maxWidth,
@@ -27,7 +23,7 @@ void LineBuffer::add(std::uint32_t const *words, std::uint32_t width,
   assert(width <= layout.width);
   auto const line = index % layout.height;
   auto const lines = _lines.frame();
-  _kernels.unpack(words, groupCount(width), lines.yLine(line),
+  _kernels.unpack(words, V210Group::countFor(width), lines.yLine(line),
                   lines.cbLine(line), lines.crLine(line));
 }
 
@@ -103,12 +99,6 @@ void PictureScaler::writeLine(LineBuffer const &lines, std::uint32_t index) {
   filter(lines, &LineBuffer::y, _luma, index, _y.data());
   filter(lines, &LineBuffer::cb, _chroma, index, _cb.data());
   filter(lines, &LineBuffer::cr, _chroma, index, _cr.data());
-
-  auto const stride = _output.layout.strides[0];
-  auto *const words = reinterpret_cast<std::uint32_t *>(
-      static_cast<std::byte *>(_output.planes[0])
-      + std::size_t{index} * stride);
-  packLine(_kernels.v210, _y.data(), _cb.data(), _cr.data(), _size.width, words,
-           stride / sizeof(std::uint32_t));
+  packLine(_kernels.v210, _y.data(), _cb.data(), _cr.data(), _output, index);
 }
 } // namespace ix::av

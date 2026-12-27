@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// The maximum number of bytes of an atlas.
-pub(crate) const MAX_ATLAS_SIZE: usize = 16 << 20;
+const MAX_ATLAS_SIZE: usize = 16 << 20;
 
 /// Draws the glyphs like `Fonts::new` and writes them in the layout of `proto/ix/av/v1/glyph_atlas.proto`.
 /// The result is for `Setup::asset_converted`. The sizes in the atlas have the order of `sizes`.
@@ -31,7 +31,7 @@ fn write(fonts: &Fonts) -> Result<Raw<ix_av_glyph_atlas>, FontError> {
 
     let parts = unsafe { [bytes(&line_heights), bytes(&characters), bytes(&glyphs), &fonts.coverage] };
     if parts.iter().map(|part| part.len()).sum::<usize>() > MAX_ATLAS_SIZE {
-        return Err(FontError::AtlasTooLarge);
+        return Err(FontError::AtlasTooLarge { max_bytes: MAX_ATLAS_SIZE });
     }
     let mut end = 0;
     let [_, characters_offset, glyphs_offset, coverage_offset] = parts.map(|part| {
@@ -106,9 +106,9 @@ mod tests {
         let error = |glyph, size| glyph_atlas([font(&[('a', glyph)])], &[size]).err();
         assert_eq!(error(WIDE, 8192), Some(FontError::TooLarge(MAX_ATLAS_SIZE)));
         // The coverage alone is not too large.
-        assert_eq!(error(LARGEST, 4096), Some(FontError::AtlasTooLarge));
+        assert_eq!(error(LARGEST, 4096), Some(FontError::AtlasTooLarge { max_bytes: MAX_ATLAS_SIZE }));
         assert_eq!(
-            InvalidField::from(FontError::AtlasTooLarge).to_string(),
+            InvalidField::from(FontError::AtlasTooLarge { max_bytes: MAX_ATLAS_SIZE }).to_string(),
             "files: the glyph atlas has more than 16777216 bytes"
         );
     }

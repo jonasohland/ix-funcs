@@ -57,11 +57,20 @@ fn there_is_no_transition_by_default() {
 }
 
 #[test]
+fn the_preview_does_not_depend_on_the_transition() {
+    let params = Params { preview: Some(Input::D.into()), ..mix(Input::B, Input::C, 500) }.to_native().unwrap();
+    for time in [0, START + 250 * MILLISECOND, u64::MAX] {
+        assert_eq!(values_at(time, &params).preview, 3);
+    }
+    assert_eq!(values_at(START, &Params::default().to_native().unwrap()).preview, 1);
+}
+
+#[test]
 fn only_the_inputs_on_the_outputs_are_needed() {
     let params = mix(Input::B, Input::C, 500).to_native().unwrap();
     let needed = |time| {
         let values = values_at(time, &params);
-        [0, 1, 2, 3].map(|input| is_needed(input, &params, &values))
+        [0, 1, 2, 3].map(|input| is_needed(input, &values))
     };
     assert_eq!(needed(START), [true, true, false, false]);
     assert_eq!(needed(START + 250 * MILLISECOND), [true, true, true, false]);

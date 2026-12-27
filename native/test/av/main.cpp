@@ -301,9 +301,10 @@ struct Filters {
     auto const step = ScaleStep{
         input.data(), filtered.data(), view(vertical),           view(luma),
         view(chroma), limits,          groupsPerLine(test.input)};
+    auto const groups = neededGroups(sources.luma);
     for (auto line = 0U; line < test.output.height; ++line) {
-      for (auto group = 0U; group < step.inputGroups; ++group) {
-        filterVertically(step, line, group);
+      for (auto group = 0U; group < groups.count; ++group) {
+        filterVertically(step, line, groups.first + group);
       }
     }
     return step;
@@ -410,15 +411,12 @@ void testTransitions() {
         output[i] = mixWords(from[i], to[i], test.amount);
       }
     } else {
-      auto const isRight = test.kind == TransitionKind::WIPE_RIGHT;
+      auto const area = test.kind == TransitionKind::WIPE_RIGHT
+                            ? wipeRightArea(test.layout(), test.amount)
+                            : wipeDownArea(test.layout(), test.amount);
       auto const groups = test.wordsPerLine() / V210Group::WORDS;
-      auto const step = WipeStep{
-          from.data(),
-          to.data(),
-          output.data(),
-          isRight ? wipePosition(test.width, test.amount, 2) : UINT32_MAX,
-          isRight ? test.height : wipePosition(test.height, test.amount, 1),
-          groups};
+      auto const step
+          = WipeStep{from.data(), to.data(), output.data(), area, groups};
       for (auto line = 0U; line < test.height; ++line) {
         for (auto group = 0U; group < groups; ++group) {
           wipeGroup(step, line, group);
