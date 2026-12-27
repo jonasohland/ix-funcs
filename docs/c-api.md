@@ -42,7 +42,7 @@ A message is converted if it has the option `(ix.native)`, or if a converted mes
 | `string` | `char` array that ends with 0. `(ix.max_length)` is the maximum length in bytes, and `(ix.default)` is possible |
 | `bytes` | `uint8_t` array and a count, with `(ix.max_length)`. A default is not possible |
 
-`(ix.min)` and `(ix.max)` are limits for numbers, and both are allowed values. NaN and infinity are always rejected. `(ix.default)` is written as a string for all types, for example `"1.5"`, `"true"` or `"PIXEL_V210"`, and is checked in the build.
+`(ix.min)` and `(ix.max)` are limits for numbers, and both are allowed values. A limit of a `float` is rounded to the nearest `float`. NaN and infinity are always rejected. `(ix.default)` is written as a string for all types, for example `"1.5"`, `"true"` or `"PIXEL_V210"`, and is checked in the build.
 
 The conversion writes directly into the memory of the struct. `to_native` returns the struct by value, and `to_boxed_native` allocates it on the heap, for structs that are too large for the stack.
 
@@ -166,6 +166,7 @@ typedef struct ix_video_frame
     ix_video_layout layout;
     void const* planes[2];
     ix_video_color color;
+    ix_event* ready; /* after the copy to the GPU, or null */
 } ix_video_frame;
 
 typedef enum ix_input_state
@@ -400,9 +401,14 @@ void ix_gpu_free(int32_t gpu, ix_location location, void* memory);
 ix_status ix_gpu_register(int32_t gpu, void* memory, size_t size, ix_error* error);
 void ix_gpu_unregister(int32_t gpu, void* memory);
 
+ix_status ix_event_create(int32_t gpu, ix_event** event, ix_error* error);
+void ix_event_destroy(ix_event* event);
+
 ix_status ix_stream_create(int32_t gpu, ix_stream** stream, ix_error* error);
 ix_status ix_stream_copy(ix_stream* stream, void* target, void const* source, size_t size, ix_error* error);
 ix_status ix_stream_signal(ix_stream* stream, ix_completion* completion, ix_error* error);
+ix_status ix_stream_record(ix_stream* stream, ix_event* event, ix_error* error);
+ix_status ix_stream_wait(ix_stream* stream, ix_event* event, ix_error* error); /* does not block */
 ix_status ix_stream_check(ix_stream* stream, ix_error* error);
 void ix_stream_destroy(ix_stream* stream); /* waits for the work */
 
@@ -428,6 +434,7 @@ Each processor exports one symbol, for example `ix_processor_type const* ix_vide
 
 - `create` allocates all memory that the processor needs, including its GPU memory. It can take a long time and is called before the loops start.
 - `process` does the work of one tick. A CPU step is finished when it returns. A GPU step adds its work to the stream and returns.
+- The core copies GPU inputs in another stream, and `ready` in `ix_video_frame` is the event after the copy. The C++ adapter lets the stream wait for all inputs before it calls `process`. A processor with `static constexpr bool waitsForInputs = true` instead calls `ix::waitFor(stream, input)` before the first work that uses an input, so that this work can start while other inputs are still copied. `multiviewer` does this.
 - A processor without a slot on the GPU gets no stream, and its method `process` in C++ has no argument for it. It is created with `Native::on_host`. The GPU helper is in the separate library `ix_capi_gpu`, so such a function does not link to CUDA.
 - `read_status` is called after the work of the tick has finished. It is null if the processor has no status.
 - `destroy` is called after all GPU work has finished.
@@ -506,6 +513,7 @@ The functions call `ix::Stream` and the memory functions in `ix/gpu.hpp`.
 - `ix_gpu_alloc` allocates GPU memory or registered host memory. `ix_gpu_register` registers existing host memory, such as the second mapping of a flow.
 - `ix_stream_copy` copies between host and GPU in both directions.
 - `ix_stream_signal` adds a host function to the stream. It increments `finished`, then the counter that `wake` points to, and wakes the thread that waits for this counter. The core compares `finished` with the number of signals that it has added.
+- `ix_stream_record` sets an event after the work that is in the stream so far. `ix_stream_wait` lets later work in a stream start after the event, which can be in another stream.
 - `ix_stream_check` returns an error if work in the stream has failed. It does not wait. Work that is not finished is not an error.
 
 ## Memory and lifetime

@@ -47,7 +47,7 @@ where
         let source = self.input.connection().expect("the input is connected").source();
         let (tick, input_time) = (source.tick(index), source.last_write_time()?);
         let started = Instant::now();
-        if !self.input.read(index, self.work.stream.as_mut(), &mut self.input_media)? {
+        if !self.input.read(index, self.work.uploads.as_mut(), &mut self.input_media)? {
             return self.lose(index);
         }
         self.next = Some(index + 1);

@@ -45,6 +45,38 @@ impl Memory {
     }
 }
 
+pub(crate) struct UploadTarget(Infallible);
+
+impl UploadTarget {
+    pub fn new(_: i32, _: usize) -> Result<Self> {
+        unsupported()
+    }
+
+    pub fn address(&self) -> *mut c_void {
+        match self.0 {}
+    }
+
+    pub fn ready(&self) -> *mut c_void {
+        match self.0 {}
+    }
+}
+
+pub(crate) struct Uploads(Infallible);
+
+impl Uploads {
+    pub fn new(_: i32, _: Arc<AtomicU32>) -> Result<Self> {
+        unsupported()
+    }
+
+    pub unsafe fn copy(&mut self, _: &UploadTarget, _: *const c_void, _: usize) -> Result<()> {
+        match self.0 {}
+    }
+
+    pub fn finish_before(&mut self, _: &mut Stream) -> Result<()> {
+        match self.0 {}
+    }
+}
+
 pub(crate) struct RegisteredGrains(Infallible);
 
 impl RegisteredGrains {

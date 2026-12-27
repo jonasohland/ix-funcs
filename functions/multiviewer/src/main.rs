@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use ix_av::{glyph_atlas, proto::native::ix_av_glyph_atlas};
 use ix_control::v1::Bundle;
 use ix_core::{
-    Assets, Inputs, Loop, MediaFunction, Need, Raw, Result, Select, Setup, Tables, Tick,
+    Assets, Inputs, Loop, MediaFunction, Need, Raw, Result, Setup, Tables, Tick,
     native::Native,
     video::{Accepts, Location, VideoLayout, check_format},
 };
@@ -116,7 +116,7 @@ impl MediaFunction for Multiviewer {
         let mut inputs = Vec::with_capacity(SOURCE_COUNT as usize);
         for number in 1..=SOURCE_COUNT {
             let name = format!("input_{number}");
-            inputs.push(setup.video_input_with(&name, Location::Gpu, accepts.clone(), Select::Latest)?);
+            inputs.push(setup.video_input(&name, Location::Gpu, accepts.clone())?);
         }
         let output = setup.video_output("output", Location::Gpu, &config.format)?;
 
@@ -141,10 +141,10 @@ impl MediaFunction for Multiviewer {
                 }
             }
         };
-        // The inputs have `Select::Latest`, so the number of repeats has no effect.
-        setup.timeline(
+        // The processor shows that a source is lost on top of its last picture, so this must not become black.
+        setup.adaptive(
             config.format.rate,
-            0,
+            u32::MAX,
             Loop {
                 inputs,
                 outputs: vec![output],

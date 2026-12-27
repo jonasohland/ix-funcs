@@ -133,6 +133,14 @@ impl<F: MediaFunction> Instance<F> {
                 self.running.collect_assets();
                 self.assets.handle_active(&slot, version)
             }
+            Event::Late { input } => {
+                tracing::warn!("the input {input} is too late or has stopped, so the loop does not wait for it");
+                None
+            }
+            Event::OnTime { input } => {
+                tracing::info!("the loop waits for the input {input} again");
+                None
+            }
             Event::Failed { .. } => None,
         }
     }

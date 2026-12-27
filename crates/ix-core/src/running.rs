@@ -33,6 +33,11 @@ pub enum Event {
     Closed { input: String, flow_id: String },
     /// The input has no flow after `Running::disconnect`. `Running::old_flows` has the last one.
     Disconnected { input: String },
+    /// An `adaptive` loop does not wait for this input anymore, because its grains are not there within the
+    /// deadline offset. The flow can also have stopped.
+    Late { input: String },
+    /// An `adaptive` loop waits for this input again.
+    OnTime { input: String },
     /// The loop uses the last asset that was passed to the slot, or the slot is empty after
     /// `Running::unload`. The version is the one that these functions have returned.
     Asset { slot: String, version: u64 },
@@ -173,7 +178,8 @@ impl<Params: Clone + Send + 'static> Running<Params> {
         }
     }
 
-    /// Changes the time between a tick of a `timeline` loop and its deadline. Other loops have no deadline.
+    /// Changes the time between a tick of a `timeline` loop and its deadline, and the maximum of this time in
+    /// an `adaptive` loop. Other loops have no deadline.
     pub fn set_deadline_offset(&self, offset: Duration) {
         self.deadline_offset.store(nanoseconds(offset), Ordering::Relaxed);
     }

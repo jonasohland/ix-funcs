@@ -23,7 +23,8 @@ const COLLECT_PERIOD: Duration = Duration::from_secs(1);
 pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Output = ()>) -> Result<(), Error> {
     let endpoint = endpoint(&settings.control_plane)?;
     let mxl = Mxl::open(&settings.domain)?;
-    // Each event is the result of a call of the manager or of a closed flow, so the queue stays short.
+    // Most events are the result of a call of the manager or of a closed flow. The others are rare, so the
+    // queue stays short.
     let (event_sender, mut events) = mpsc::unbounded_channel();
     let mut manager = Manager::<F>::new(mxl, settings.gpu, event_sender);
     let mut control_plane = ControlPlane::connect(endpoint, settings.identity, F::NAME, F::VERSION);

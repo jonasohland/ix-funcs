@@ -198,7 +198,7 @@ Shows up to 16 sources with labels, tally and alarms in one picture.
 
 The complete definitions are in `multiviewer.proto`.
 
-The loop is a `timeline` with `Select::Latest`, so it never waits for a source. `prepare` skips the inputs that no tile uses. A grain that is written at the time of a tick is shown in the next tick. Each grain is copied to the GPU once: in a test, 600 grains with 25 Hz were copied 599 times in 1212 ticks.
+The loop is `adaptive`, so all tiles have the grains of the same time, and the output has the delay of the latest source. The maximum is `deadline_offset` in `control.proto`. A source that is later than this or has stopped does not delay the output. Its tile has the newest grain. `prepare` skips the inputs that no tile uses. Each grain is copied to the GPU once.
 
 The tiles are opaque and are drawn in their order, so a later one covers an earlier one. `area` and `crop` are fractions of the output and the input. The left and right edges of an area are rounded to the nearest even pixel, and the upper and lower edges to the nearest line. Tiles with a common edge therefore have no gap and no overlap. The picture is stretched to the area with the scaler of `video-scale`.
 
@@ -220,18 +220,24 @@ These things are not implemented:
 - A report of lost sources to the control plane.
 - Asset slots on the GPU. They would be useful for a background in 2160p.
 
-Processing time of the complete function, from the start of the tick to the commit of the output, with an output in 1080p50 and a tile with a border and a label for each source. The writers were on the same node and wrote complete pictures. The memory of the node is then also used by the writers, which makes the uploads slower:
+Processing time of the complete function, from the start of the tick to the commit of the output, with an output in 1080p50 and a tile with a border and a label for each source. The writers were on the same node and wrote complete pictures:
 
 | Sources | `ixdev-gpu0`, RTX 4000 Ada, median and maximum | `ixdev-gpu1`, RTX A5000, median and maximum |
 |---|---|---|
-| 16 in 1080p50 | 6.4 ms, 6.8 ms | 10.2 ms, 12.5 ms |
-| 8 in 2160p50 | not measured | 17.5 ms, 22.0 ms |
-| 9 in 2160p50 | not measured | 19.6 ms, 27.0 ms |
-| 12 in 2160p50 | 16.3 ms, 16.8 ms | not measured |
-| 14 in 2160p50 | 19.2 ms, 19.7 ms | not measured |
-| 16 in 2160p50 | 21.3 ms, 24.2 ms, ticks are skipped | not measured |
+| 16 in 1080p50, all on time | 4.5 ms, 6.5 ms | 8.6 ms, 12.4 ms |
+| 16 in 1080p50, 12 with a lateness from 0 to 55 ms, 2 with 150 ms, 2 stopped | 3.8 ms, 4.6 ms | 7.7 ms, 8.6 ms |
+| 8 in 2160p50 | not measured | 17.3 ms, 20.3 ms |
+| 9 in 2160p50 | not measured | 18.5 ms, 21.3 ms |
+| 10 in 2160p50 | not measured | 19.3 ms, 20.5 ms |
+| 16 in 2160p50 | 16.6 ms, 17.5 ms | 30.8 ms, 59.7 ms, ticks are skipped |
 
-No ticks were skipped in the other rows. A tick can be longer than 20 ms if the next ones are shorter, because the deadline is 100 ms after the time of the tick. With writers that write each buffer of the flow only once, 16 sources in 2160p50 need 17.1 ms on `ixdev-gpu0` without skipped ticks. On `ixdev-gpu1` they need 33.7 ms, 10 sources need 21.4 ms, and both skip ticks.
+No ticks were skipped in the other rows. A tick can be longer than 20 ms if the next ones are shorter, because a tick is only skipped when it is 100 ms late. In the second row, the ticks started 56 ms after their time, which is the lateness of the latest source below the maximum.
+
+The number of sources in 2160p50 is limited by the PCIe bandwidth. The grains of 16 sources have 354 MB per tick. Their copies alone take 14.2 ms on `ixdev-gpu0`, which has PCIe 4.0 x16, and 29 ms on `ixdev-gpu1`, which has PCIe 3.0 x16.
+
+Other processes that use the host memory make the copies slower. With 16 writers that wrote single words instead of blocks, the copies took 17.7 ms on `ixdev-gpu0`, and ticks were skipped.
+
+The processor scales the first inputs while the others are copied to the GPU. Without this, 16 sources in 2160p50 need 19.1 ms on `ixdev-gpu0`.
 
 A new layout also calculates the filters of all tiles whose size changes. With 16 sources in 1080p50, whose sizes all changed once per second, the longest tick needed 10.8 ms on `ixdev-gpu0` and 18.6 ms on `ixdev-gpu1`, and no output grain was lost.
 
@@ -241,6 +247,7 @@ Tests:
 - `cargo test -p multiviewer` tests the checks of the config and the parameters, the selection of the inputs and the assets. It does not process video, because the function needs a GPU.
 - `native/test/av` runs the calculations of the drawing steps on the CPU, and `native/test/gpu` runs them on a GPU.
 - `functions/multiviewer/test/run.sh` runs an instance in a pod on each GPU node. Flat sources in 1080p50, 720p50 and 1080p25 are on a background picture, and the colors of the tiles, borders and boxes must be exact. A row of the table changes the tally and the alarm. The test compares the grain at which the layout changes with the time in the schedule, and the grain at which a stopped source is lost with the time of its last grain. It checks one character, which is a full block, but no other text.
+- `functions/multiviewer/test/alignment/run.sh` runs an instance with one source that is on time, one that is 60 ms late, one that is 150 ms late and one that has stopped with an open flow. The first two change their color at the same time, and both tiles must change in the same grain. The other two must be reported as late and must not delay the output.
 
 ## Coverage
 
@@ -291,7 +298,6 @@ Needed only for functions with several loops:
 
 Independent of the functions:
 
-- A `float` field can reject its own limit if the limit is not exact in binary. With `(ix.min) = 0.01`, the value 0.01 is rejected, because `crates/ix-proto/src/convert.rs` compares the `f32` of the value, which is slightly smaller, with the `f64` of the limit. This applies to the width and height of the crop in `video-scale`.
 - If two asset slots have the same SHA-256, the function fetches the data twice.
 - While a table or a required asset is missing, a loop does not check its source, so a closed flow is not reported.
 - If the config changes and the new state also has an unknown input, output or slot, the function finds this only after it has stopped the old instance. The planned manifests solve this.

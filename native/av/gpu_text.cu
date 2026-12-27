@@ -10,6 +10,16 @@ namespace {
 constexpr auto BLOCKS = 256U;
 constexpr auto THREADS = 256U;
 
+// Stream::copy would wait until the copies of all inputs have finished, because
+// the GPU does the copies from the host one after the other.
+__global__ void loadGlyphs(PlacedGlyph *target, PlacedGlyph const *host,
+                           std::uint32_t count) {
+  for (auto i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
+       i += gridDim.x * blockDim.x) {
+    target[i] = host[i];
+  }
+}
+
 __global__ void drawTextPairs(TextStep step, TextArea area) {
   for (auto i = blockIdx.x * blockDim.x + threadIdx.x;
        i < area.pairCount * area.lineCount; i += gridDim.x * blockDim.x) {
@@ -40,7 +50,8 @@ void GpuTextPainter::draw(Stream &stream, MutablePlanarFrame<Gpu> const &target,
   }
   auto *const glyphs = static_cast<PlacedGlyph *>(_gpu.data()) + _glyphCount;
   _glyphCount += count;
-  stream.copy(glyphs, host, count * sizeof(PlacedGlyph));
+  loadGlyphs<<<1, THREADS, 0, stream.native()>>>(glyphs, host, count);
+  checkCuda(cudaGetLastError(), "launch loadGlyphs");
 
   auto const area = textArea({host, count}, picture);
   auto const pairs = area.pairCount * area.lineCount;

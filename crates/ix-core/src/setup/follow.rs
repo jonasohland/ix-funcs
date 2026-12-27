@@ -6,7 +6,7 @@ use crate::{
     assets::assets,
     audio::{AudioBuffer, check_block_size},
     follow::FollowLoop,
-    gpu::Stream,
+    gpu::{Stream, Uploads},
     input::{Connector, Input, Select, audio_input},
     output::{AudioOutput, Output},
     processor::{Media, Processor, Slots},
@@ -148,13 +148,14 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         let counter = ThreadCounter::default();
         let uses_gpu = slots.inputs.iter().chain(&slots.outputs).any(|slot| slot.location == Location::Gpu);
         let stream = if uses_gpu { Some(Stream::new(self.gpu()?, counter.shared())?) } else { None };
+        let uploads = if uses_gpu { Some(Uploads::new(self.gpu()?, counter.shared())?) } else { None };
         let schedule = Arc::<ScheduleLink<Params>>::default();
         let (table_sender, tables) = tables(table_definitions, counter.clone());
         let (asset_senders, assets) = assets(asset_definitions, &counter);
         self.table_senders.push(table_sender);
         self.asset_senders.extend(asset_senders);
         let mxl = self.context.mxl.clone();
-        let work = Work::new(stream, process, outputs, schedule.clone(), (tables, assets), mxl);
+        let work = Work::new((stream, uploads), process, outputs, schedule.clone(), (tables, assets), mxl);
         Ok(Parts { inputs, work, link: Link { connectors, counter, schedule } })
     }
 

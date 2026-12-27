@@ -41,7 +41,7 @@ pub struct Context {
     /// The name and the flow ID of each output.
     pub outputs: Vec<(String, String)>,
     /// The time between a tick of a `timeline` loop and the deadline for its inputs. It must cover the latency
-    /// of all functions upstream.
+    /// of all functions upstream. An `adaptive` loop selects a time up to this one.
     pub deadline_offset: Duration,
 }
 
@@ -124,7 +124,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
     }
 
     /// The same as `video_input`, with another selection of the grains. An input with `Select::Latest` must
-    /// belong to a `timeline` loop.
+    /// belong to a `timeline` or `adaptive` loop.
     pub fn video_input_with(
         &mut self,
         name: &str,

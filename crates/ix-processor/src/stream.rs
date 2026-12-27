@@ -9,6 +9,29 @@ use std::{
 
 use crate::{Result, call, ffi};
 
+/// A position in the work of a stream.
+pub struct Event(NonNull<ffi::ix_event>);
+
+unsafe impl Send for Event {}
+
+impl Event {
+    pub fn new(gpu: i32) -> Result<Self> {
+        let mut handle = null_mut();
+        call(|error| unsafe { ffi::ix_event_create(gpu, &mut handle, error) })?;
+        Ok(Self(NonNull::new(handle).expect("ix_event_create returned an event")))
+    }
+
+    pub fn as_ptr(&self) -> *mut ffi::ix_event {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        unsafe { ffi::ix_event_destroy(self.0.as_ptr()) }
+    }
+}
+
 /// A CUDA stream with a counter for finished work. Dropping it waits for the work.
 pub struct Stream {
     handle: NonNull<ffi::ix_stream>,
@@ -41,6 +64,15 @@ impl Stream {
     /// Both memory ranges must stay valid until the work in the stream has finished.
     pub unsafe fn copy(&mut self, target: *mut c_void, source: *const c_void, size: usize) -> Result<()> {
         call(|error| unsafe { ffi::ix_stream_copy(self.handle.as_ptr(), target, source, size, error) })
+    }
+
+    pub fn record(&mut self, event: &Event) -> Result<()> {
+        call(|error| unsafe { ffi::ix_stream_record(self.handle.as_ptr(), event.as_ptr(), error) })
+    }
+
+    /// Later work in this stream starts after the last recorded position of the event. Does not block.
+    pub fn wait(&mut self, event: &Event) -> Result<()> {
+        call(|error| unsafe { ffi::ix_stream_wait(self.handle.as_ptr(), event.as_ptr(), error) })
     }
 
     /// Marks the end of the work that has been added so far.

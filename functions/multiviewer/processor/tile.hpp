@@ -56,6 +56,7 @@ ix_color labelBoxColor(ix_multiviewer_label_style const &style, bool alarm);
 ix_color toColor(ix_multiviewer_dark_color const &color);
 
 bool hasGrain(ix::Input const &input);
-// A source that has stopped keeps the state IX_INPUT_LIVE while its flow is
-// open, so only the age is compared.
+// The state IX_INPUT_REPEATED does not mean that the source has stopped,
+// because a source that is always too late also has it. The age is therefore
+// compared.
 bool isLost(ix::Input const &input, std::uint32_t timeoutMs);

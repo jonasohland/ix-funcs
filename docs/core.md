@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` and `adaptive` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
 
-These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot, an input that an `adaptive` loop does not wait for or waits for again, and a failed loop.
 
 ## Model
 
@@ -65,7 +65,7 @@ pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
 | `disconnect(input)` | Removes the flow from the input. The loop reports when it does not use the flow anymore |
 | `old_flows()` | Returns the flows that the loops do not use anymore. Releasing them can block |
 | `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |
-| `set_deadline_offset(offset)` | Changes the deadline of `timeline` loops |
+| `set_deadline_offset(offset)` | Changes the deadline of `timeline` loops and the latest deadline of `adaptive` loops |
 | `has_tables()` | Returns whether the function has tables |
 | `update_tables(update)` | Checks the rows of an update and passes them to the loops |
 | `load(slot, spec)` | Checks the description of an asset and returns a loader, which gets the data in chunks on another thread |
@@ -290,7 +290,7 @@ setup.video_input("tile0", Location::Gpu, InputOptions {
 | Kind | Video, audio, data or clip | |
 | Location | `Host` or `Gpu`, for video and clips. Audio and data are always in host memory | |
 | `accepts` | `Only`: one format, including the grain rate. `Within`: the same, but the size can be smaller. `UpTo`: pixel formats and a maximum size, with any grain rate | None, must be set |
-| `select` | `At`: the grain at the output time. `Latest`: the newest complete grain, only in `timeline` loops | `At` |
+| `select` | `At`: the grain at the output time. `Latest`: the newest complete grain, only in `timeline` and `adaptive` loops | `At` |
 | `before`, `after` | Number of additional grains around the position | 0 |
 
 `VideoFormat` has the pixel format, the size, the grain rate, and three properties for the color. Their names and values in a flow definition come from the NMOS parameter registers:
@@ -394,7 +394,9 @@ An output gives the processor the memory for the current tick. It belongs to one
 
 The memory is always valid. If the sink cannot take a grain, the output provides memory whose content is discarded, so the processor does not need to handle this.
 
-Each loop with GPU slots has one CUDA stream. The processor and the copies of the inputs and outputs add their work to it.
+Each loop with GPU slots has two CUDA streams. The copies of the inputs are in one, and the processor and the copies of the outputs add their work to the other. The GPU can then process the first inputs while it copies the others. An event follows each copy, and the stream of the processor waits for it before the first work that uses the frame. `Native` adds the waits for all inputs before `process`, unless the processor adds them itself (see `waitsForInputs` in [c-api.md](c-api.md)). At the end of the tick, the stream of the processor also waits for the copies that no work has used.
+
+The GPU does the copies from the host one after the other, for all streams. A processor that copies data from the host in each tick therefore waits until the copies of all inputs have finished. For small data, a kernel that reads registered host memory avoids this. `GpuTextPainter` does this for its glyphs.
 
 The format is fixed when the instance is created, and the frame of the output has its color. The output creates the flow definition from it. MXL does not read the color attributes in it, but other functions do.
 
@@ -481,16 +483,33 @@ A function declares each loop with one of these calls:
 
 - `setup.follow(input, ...)`: the loop runs for each grain of one input and waits for it without a deadline. The output keeps its index. A lost grain is not replaced. The loop writes an output grain that is marked as invalid, or a block of silence, so that functions downstream do not wait for it. If the producer stops, the loop produces nothing.
 - `setup.timeline(rate, max_repeats, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing. An input without a flow or with `Latest` is not waited for.
+- `setup.adaptive(rate, max_repeats, ...)`: the same as `timeline`, but the loop selects its offset itself, up to the configured one. It does not wait for inputs that are later than this or have stopped. The processor and `prepare` are the same as for `timeline`.
 
-The lower limit in `timeline` matters for functions whose inputs are always ready, such as a clip player or a multiviewer. Without it they would run faster than real time.
+The lower limit in `timeline` and `adaptive` matters for functions whose inputs are always ready, such as a clip player or a multiviewer. Without it they would run faster than real time.
 
-A `follow` loop can have more inputs, for example a graphic that is keyed over the followed video. They must use `Latest`, so that they never delay the loop. `Setup` reports an error for other inputs. A function that has to align several inputs uses `timeline`.
+A `follow` loop can have more inputs, for example a graphic that is keyed over the followed video. They must use `Latest`, so that they never delay the loop. `Setup` reports an error for other inputs. A function that has to align several inputs uses `timeline` or `adaptive`.
 
 A missing grain is replaced with the newest one before it, if this one is not more than `max_repeats` ticks old, and otherwise with black. This limit does not apply to an input with `Latest`. The age is calculated from the times of the grain and the tick, so an input that was skipped does not repeat an old grain. The last good frame is kept when the flow is closed or replaced, but not when the control plane disconnects the input. The loop also has ticks if no input is connected.
 
 An input that is skipped is not read, but the loop still checks if its flow is closed, so that it is opened again before it is needed.
 
-The first index of a `timeline` loop is the one after the current time. If the loop falls behind, it continues with the first index whose deadline has not passed, and reports the skipped grains. When the output writes the next grain, MXL marks the skipped ones as invalid.
+The first index of a `timeline` or `adaptive` loop is the one after the current time. If a `timeline` loop falls behind, it continues with the first index whose deadline has not passed, and reports the skipped grains. When the output writes the next grain, MXL marks the skipped ones as invalid.
+
+### Offset of an adaptive loop
+
+A `timeline` loop waits for a stopped input until the deadline in each tick, so one stopped source delays the output by the complete offset. An `adaptive` loop measures the lateness of each input, which is the time between the TAI time of an index and the commit of its grain.
+
+It calculates the lateness from the head index of the flow and the current time, and not from `lastWriteTime`, which MXL writes separately from the head and does not set for audio. When the loop finds a new head, its lateness is not above the current time minus the time of its index. This value is exact for the input that the loop has waited for, apart from the time to wake up. For the others it can be too high, but not above the offset at which the loop has looked. The first value of an input can be too high by one period. If a grain was missing when the loop looked before, its lateness is at least the one at that time.
+
+An input can be read in a range of offsets. The range begins at the highest lateness of the last 5 to 10 seconds plus 2 ms. It ends when the writer can overwrite the grain, minus the average processing time. In each tick, the loop selects the offset that is in the ranges of the largest number of inputs that are not skipped, and the lowest one if there are several. It waits only for these inputs. The offset is a deadline: if all of them are ready earlier, the tick starts earlier. A change of the offset does not repeat or skip an index.
+
+If the grain after the head is missing for longer than the configured maximum, the loop does not wait for the input anymore and reports `Late`. This applies to a stopped source and to one that is always too late. The input is still read, so it has its newest grain before the time of the tick, with the state `Repeated`. `max_repeats` must be large enough for this. When the input has a new grain within the maximum, the loop waits for it again and reports `OnTime`. If it is not certain that the grains are within the maximum, the loop waits for the next one to find out. If the input is late again within 10 seconds after such an attempt, the next one is after 1 second, and this time is doubled up to 60 seconds.
+
+An input whose source depends on the output of the same loop is always later than the offset. The loop increases the offset up to the maximum, then does not wait for the input anymore. It tries the input again after increasing times of up to 60 seconds. Each attempt delays a few ticks.
+
+An `adaptive` loop skips a tick only when it is later than the configured maximum or when the grains of all inputs can be overwritten. It does not skip a tick that has missed its own deadline.
+
+The offset and the lateness are not reported to the control plane yet. The statistics have the time from the index to the start of the ticks.
 
 ### Running a loop
 
@@ -618,8 +637,8 @@ On stop, each loop ends after its current tick. The core then drains the sinks. 
 
 ### Multiviewer
 
-- `timeline` loop with 16 video inputs, `Latest`, different formats and rates.
-- The loop starts at the time of the index and takes the newest grain of each flow. It never waits for a source.
+- `adaptive` loop with 16 video inputs, different formats and rates.
+- The tiles have the grains of the same time. A source that is too late or has stopped does not delay the others.
 - A source stops: its last grain is shown, and its age increases. The processor shows "NO SIGNAL" when the age is above a limit in the parameters.
 - An input with 25 grains per second is copied to the GPU 25 times per second, not 50.
 - A tile changes from 1080p to 2160p: the new format is accepted and fits into the allocated memory.

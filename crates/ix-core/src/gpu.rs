@@ -1,9 +1,15 @@
 //! GPU memory and streams.
 
-use std::{ffi::c_void, path::Path, thread::sleep, time::Duration};
+use std::{
+    ffi::c_void,
+    path::Path,
+    sync::{Arc, atomic::AtomicU32},
+    thread::sleep,
+    time::Duration,
+};
 
 pub use ix_processor::Stream;
-use ix_processor::{Registration, ffi};
+use ix_processor::{Event, Registration, ffi};
 
 use crate::{
     Grain, Result,
@@ -19,6 +25,54 @@ impl Memory {
 
     pub fn address(&self) -> *mut c_void {
         self.0.address()
+    }
+}
+
+/// The GPU memory of an input, and the event after the last copy into it.
+pub(crate) struct UploadTarget {
+    memory: Memory,
+    ready: Event,
+}
+
+impl UploadTarget {
+    pub fn new(gpu: i32, size: usize) -> Result<Self> {
+        Ok(Self { memory: Memory::new(gpu, size)?, ready: Event::new(gpu)? })
+    }
+
+    pub fn address(&self) -> *mut c_void {
+        self.memory.address()
+    }
+
+    pub fn ready(&self) -> *mut c_void {
+        self.ready.as_ptr().cast()
+    }
+}
+
+/// The copies from the flows to the GPU. They have their own stream, so a processor can work with the first
+/// inputs while the others are copied.
+pub(crate) struct Uploads {
+    stream: Stream,
+    finished: Event,
+}
+
+impl Uploads {
+    pub fn new(gpu: i32, wake: Arc<AtomicU32>) -> Result<Self> {
+        Ok(Self { stream: Stream::new(gpu, wake)?, finished: Event::new(gpu)? })
+    }
+
+    /// # Safety
+    /// The source must stay valid until the copy has finished.
+    pub unsafe fn copy(&mut self, target: &UploadTarget, source: *const c_void, size: usize) -> Result<()> {
+        unsafe { self.stream.copy(target.address(), source, size) }?;
+        self.stream.record(&target.ready)?;
+        Ok(())
+    }
+
+    /// Later work in `stream` starts after all copies.
+    pub fn finish_before(&mut self, stream: &mut Stream) -> Result<()> {
+        self.stream.record(&self.finished)?;
+        stream.wait(&self.finished)?;
+        Ok(())
     }
 }
 

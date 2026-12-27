@@ -7,7 +7,7 @@ use crate::{
     Availability, Result,
     audio::{AudioSource, FadeIn, check_definition},
     exchange::{Exchange, Object},
-    gpu::{Memory, RegisteredGrains, Stream},
+    gpu::{RegisteredGrains, UploadTarget, Uploads},
     mxl::Instance,
     processor::{Media, MediaKind, Slot},
     running::Event,
@@ -62,7 +62,7 @@ impl Connection {
 enum Kind {
     Video {
         /// GPU memory for one frame.
-        memory: Option<Memory>,
+        memory: Option<UploadTarget>,
     },
     Audio(FadeIn),
 }
@@ -129,7 +129,7 @@ impl Input {
     }
 
     /// Reads the media of one tick. Audio is copied into `media`. Returns false if it is lost.
-    pub fn read(&mut self, index: u64, stream: Option<&mut Stream>, media: &mut Media) -> Result<bool> {
+    pub fn read(&mut self, index: u64, uploads: Option<&mut Uploads>, media: &mut Media) -> Result<bool> {
         let Some(connection) = self.connection.as_mut().and_then(|connection| connection.as_mut().as_mut()) else {
             return Ok(false);
         };
@@ -139,11 +139,11 @@ impl Input {
                 layout.check(&grain)?;
                 *frame = match (memory, grains) {
                     (Some(memory), Some(grains)) => {
-                        let stream = stream.expect("a loop with slots on the GPU has a stream");
-                        let target = memory.address();
+                        let uploads = uploads.expect("a loop with slots on the GPU has a stream for uploads");
                         // The memory of the input is allocated for the largest format that it accepts.
-                        unsafe { stream.copy(target, grains.payload(&grain).cast(), layout.size()) }?;
-                        Frame::new(*layout, *color, Location::Gpu, target.cast())
+                        unsafe { uploads.copy(memory, grains.payload(&grain).cast(), layout.size()) }?;
+                        let frame = Frame::new(*layout, *color, Location::Gpu, memory.address().cast());
+                        Frame { ready: memory.ready(), ..frame }
                     }
                     (None, None) => Frame::new(*layout, *color, Location::Host, grain.data),
                     _ => unreachable!("the flow was opened for the location of its input"),
@@ -313,7 +313,7 @@ pub(crate) fn video_input(
     gpu: Option<i32>,
 ) -> Result<(Input, Connector)> {
     let size = accepts.max_size()?;
-    let memory = gpu.map(|gpu| Memory::new(gpu, size)).transpose()?;
+    let memory = gpu.map(|gpu| UploadTarget::new(gpu, size)).transpose()?;
     Ok(input(name, select, Kind::Video { memory }, AcceptedFlow::Video { accepts, gpu }))
 }
 

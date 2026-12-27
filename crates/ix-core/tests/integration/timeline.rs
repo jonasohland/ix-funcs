@@ -95,6 +95,14 @@ impl Mixer {
     }
 
     fn start_with(accepts: Accepts, select: Select, offset: Duration) -> Self {
+        Self::start_loop(accepts, select, offset, false)
+    }
+
+    fn start_adaptive(max_offset: Duration) -> Self {
+        Self::start_loop(only(), Select::At, max_offset, true)
+    }
+
+    fn start_loop(accepts: Accepts, select: Select, offset: Duration, is_adaptive: bool) -> Self {
         let domain = Domain::new();
         let mut setup = setup(&domain);
         let [first, second] = ["first", "second"]
@@ -109,7 +117,11 @@ impl Mixer {
         let process = Observe { seen: sender, domain: domain.mxl.clone() };
         let (inputs, outputs) = (vec![first, second], vec![output]);
         let declaration = Loop { inputs, outputs, tables: vec![], assets: vec![], prepare, process };
-        setup.timeline(format().rate, MAX_REPEATS, declaration).unwrap();
+        if is_adaptive {
+            setup.adaptive(format().rate, MAX_REPEATS, declaration).unwrap();
+        } else {
+            setup.timeline(format().rate, MAX_REPEATS, declaration).unwrap();
+        }
         let function = Function::new(setup);
         function.running.set_deadline_offset(offset);
         Self { domain, function, seen }
@@ -610,4 +622,110 @@ fn a_black_frame_has_the_color_of_the_accepted_format() {
         assert_eq!((seen.states, seen.colors), ([InputState::Unconnected; 2], [PQ; 2]));
         mixer.function.stop();
     }
+}
+
+/// Writes the grains of both inputs of an adaptive loop, each with its own lateness. An index whose entry in
+/// `lateness` is empty is not written.
+fn write_late(
+    mixer: &Mixer,
+    writers: &mut [FlowSink; 2],
+    indexes: std::ops::Range<u64>,
+    lateness: [Option<Duration>; 2],
+) {
+    let mut grains: Vec<_> = indexes
+        .flat_map(|index| [0, 1].map(|input| (input, index)))
+        .filter_map(|(input, index)| Some((index * PERIOD + lateness[input]?.as_nanos() as u64, input, index)))
+        .collect();
+    grains.sort();
+    for (time, input, index) in grains {
+        sleep(Duration::from_nanos(time.saturating_sub(mixer.domain.mxl.time())));
+        write(&mut writers[input], index, index as u8);
+    }
+}
+
+const fn milliseconds(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+#[test]
+fn an_adaptive_loop_waits_for_the_same_index_of_a_late_input() {
+    let mixer = Mixer::start_adaptive(milliseconds(100));
+    let mut writers = [INPUT, OTHER].map(|id| mixer.domain.create_flow(id));
+    let start = mixer.now() + 5;
+    for writer in &mut writers {
+        write(writer, start - 1, 0);
+    }
+    mixer.connect("first", INPUT);
+    mixer.connect("second", OTHER);
+    write_late(&mixer, &mut writers, start..start + 30, [Some(milliseconds(1)), Some(milliseconds(50))]);
+    for index in start + 10..start + 28 {
+        let seen = mixer.seen_at(index);
+        assert_eq!((seen.index, seen.states), (index, [InputState::Live; 2]));
+        assert_eq!(seen.frames, [[index as u8; 2]; 2]);
+        assert!((milliseconds(50)..milliseconds(75)).contains(&seen.delay), "{seen:?}");
+    }
+    let stats = mixer.function.stop();
+    assert_eq!((stats.skipped, stats.overwritten), (0, 0));
+}
+
+#[test]
+fn an_adaptive_loop_does_not_wait_for_a_stopped_input() {
+    let mixer = Mixer::start_adaptive(milliseconds(100));
+    let mut writers = [INPUT, OTHER].map(|id| mixer.domain.create_flow(id));
+    let start = mixer.now() + 5;
+    for writer in &mut writers {
+        write(writer, start - 1, 0);
+    }
+    mixer.connect("first", INPUT);
+    mixer.connect("second", OTHER);
+    let on_time = Some(milliseconds(1));
+    write_late(&mixer, &mut writers, start..start + 10, [on_time; 2]);
+    assert_eq!(mixer.seen_at(start + 8).states, [InputState::Live; 2]);
+
+    write_late(&mixer, &mut writers, start + 10..start + 40, [on_time, None]);
+    assert_eq!(mixer.function.event(), Event::Late { input: "second".into() });
+    let seen = mixer.seen_at(start + 30);
+    assert_eq!((seen.index, seen.states), (start + 30, [InputState::Live, InputState::Replaced]));
+    assert!(seen.delay < milliseconds(20), "{seen:?}");
+
+    write_late(&mixer, &mut writers, start + 40..start + 60, [on_time; 2]);
+    assert_eq!(mixer.function.event(), Event::OnTime { input: "second".into() });
+    let seen = mixer.seen_at(start + 50);
+    assert_eq!((seen.index, seen.states), (start + 50, [InputState::Live; 2]));
+    assert_eq!(mixer.function.stop().skipped, 0);
+}
+
+#[test]
+fn an_adaptive_loop_repeats_older_grains_of_an_input_above_the_maximum() {
+    let mixer = Mixer::start_adaptive(milliseconds(30));
+    let mut writers = [INPUT, OTHER].map(|id| mixer.domain.create_flow(id));
+    let start = mixer.now() + 5;
+    for writer in &mut writers {
+        write(writer, start - 1, 0);
+    }
+    mixer.connect("first", INPUT);
+    mixer.connect("second", OTHER);
+    write_late(&mixer, &mut writers, start..start + 40, [Some(milliseconds(1)), Some(milliseconds(55))]);
+    assert_eq!(mixer.function.event(), Event::Late { input: "second".into() });
+    let seen: Vec<_> = (start + 20..start + 38).map(|index| mixer.seen_at(index)).collect();
+    let on_time = seen.iter().filter(|seen| seen.delay < milliseconds(20)).count();
+    assert!(on_time >= seen.len() - 3, "{seen:?}");
+    for seen in seen {
+        assert_eq!(seen.states, [InputState::Live, InputState::Repeated]);
+        let age = seen.ages[1] as u64;
+        assert!((1..=u64::from(MAX_REPEATS)).contains(&(age / PERIOD)), "{seen:?}");
+        assert_eq!(seen.frames, [[seen.index as u8; 2], [(seen.index - age / PERIOD) as u8; 2]]);
+    }
+    assert_eq!(mixer.function.stop().skipped, 0);
+}
+
+#[test]
+fn an_adaptive_loop_has_ticks_without_flows_and_with_an_empty_flow() {
+    let mixer = Mixer::start_adaptive(LONG);
+    let _first = mixer.domain.create_flow(INPUT);
+    mixer.connect("first", INPUT);
+    let seen = mixer.seen_next();
+    assert_eq!(seen.states, [InputState::Replaced, InputState::Unconnected]);
+    assert!(seen.delay < milliseconds(20), "{seen:?}");
+    mixer.function.stop();
 }

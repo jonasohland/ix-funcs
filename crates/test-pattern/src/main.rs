@@ -1,6 +1,7 @@
 //! Writes and checks v210 flows, and creates assets, for tests of media functions.
 //!
 //!     test-pattern write <domain> <flow-id> <frames> [--colors|<color>] [--format=<format>]
+//!         [--delay=<ms>] [--hold=<s>] [--alternate=<color>]
 //!     test-pattern check <domain> <flow-id> <frames> [--inverted|--colors]
 //!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern check-mix <domain> <flow-id> <frames> <from> <to>
@@ -11,6 +12,10 @@
 //!
 //! A format is `<width>x<height>@<rate>`, for example `1280x720@50` or `1920x1080@60000/1001`. The default
 //! is `1920x1080@50`. The other commands read the format from the flow.
+//!
+//! `write` commits each grain at the time of its index, or later by `--delay`. With `--hold`, the flow stays
+//! open for this time after the last grain. With `--alternate`, the grains have the other color in every
+//! second interval of two seconds of TAI, so the colors of several writers change at the same time.
 //!
 //! With `--colors`, all samples are valid colors, so their RGB values are between 0 and 1.
 //!
@@ -161,13 +166,22 @@ fn main() -> Result<()> {
     match (*command, options) {
         ("write", options) => {
             let (format, options) = split_option(options, "--format=");
+            let (delay, options) = split_option(&options, "--delay=");
+            let (hold, options) = split_option(&options, "--hold=");
+            let (alternate, options) = split_option(&options, "--alternate=");
             let pattern = match options[..] {
                 [] => Pattern::Bits,
                 ["--colors"] => Pattern::Colors,
                 [color] => Pattern::parse(color)?,
                 _ => return usage(),
             };
-            write(instance()?, flow_id, frames, pattern, &parse_format(format)?)
+            let schedule = WriteSchedule {
+                frames,
+                delay: Duration::from_millis(delay.map_or(Ok(0), str::parse)?),
+                hold: Duration::from_secs(hold.map_or(Ok(0), str::parse)?),
+            };
+            let patterns = [pattern, alternate.map_or(Ok(pattern), Pattern::parse)?];
+            write(instance()?, flow_id, &schedule, patterns, &parse_format(format)?)
         }
         ("check", []) => check(instance()?, flow_id, frames, Pattern::Bits),
         ("check", ["--inverted"]) => check(instance()?, flow_id, frames, Pattern::Inverted),
@@ -226,19 +240,50 @@ fn write_bundle(path: &str, files: &[&str]) -> Result<()> {
     Ok(std::fs::write(path, Bundle { files }.encode_to_vec())?)
 }
 
-fn write(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern, format: &VideoFormat) -> Result<()> {
+struct WriteSchedule {
+    frames: u64,
+    delay: Duration,
+    hold: Duration,
+}
+
+/// Copies blocks, because 16 processes that wrote single words of 2160p grains made the copies of the media
+/// functions to the GPU 25 % slower.
+fn fill(grain: &Grain, pattern: Pattern) {
+    const BLOCK: usize = 1024;
+    let mut block = [0; BLOCK];
+    let count = words(grain);
+    for start in (0..count).step_by(BLOCK) {
+        if start == 0 || !matches!(pattern, Pattern::Flat(_)) {
+            for (offset, word) in block.iter_mut().enumerate() {
+                *word = pattern.word(grain.index, start + offset);
+            }
+        }
+        let size = BLOCK.min(count - start);
+        unsafe { grain.data.cast::<u32>().add(start).copy_from_nonoverlapping(block.as_ptr(), size) };
+    }
+}
+
+/// The patterns alternate every two seconds.
+fn write(
+    instance: Arc<Instance>,
+    flow_id: &str,
+    schedule: &WriteSchedule,
+    patterns: [Pattern; 2],
+    format: &VideoFormat,
+) -> Result<()> {
+    let WriteSchedule { frames, delay, hold } = *schedule;
     let mut sink = FlowSink::create(instance.clone(), &to_definition(format, flow_id, "test-pattern", "Video"))?;
     let first = index_at(instance.time(), format.rate) + 1;
     for index in first..first + frames {
-        sleep(Duration::from_nanos(time_of(index, format.rate).saturating_sub(instance.time())));
+        let time = time_of(index, format.rate);
+        let pattern = patterns[(time / 2_000_000_000 % 2) as usize];
+        sleep((Duration::from_nanos(time) + delay).saturating_sub(Duration::from_nanos(instance.time())));
         let grain = sink.open(index)?.ok_or("the index is not after the head of the flow")?;
-        let data = grain.data.cast::<u32>();
-        for position in 0..words(&grain) {
-            unsafe { data.add(position).write(pattern.word(index, position)) };
-        }
+        fill(&grain, pattern);
         sink.commit(Validity::Valid)?;
     }
     println!("wrote {frames} grains, time of the last one {}", time_of(first + frames - 1, format.rate));
+    sleep(hold);
     Ok(())
 }
 

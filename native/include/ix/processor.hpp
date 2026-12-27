@@ -31,6 +31,17 @@ inline constexpr bool USES_GPU = [] {
   return result;
 }();
 
+// Whether process calls waitFor for each input before it uses the frame. The
+// others are called after the stream waits for all inputs.
+template <typename T>
+inline constexpr bool WAITS_FOR_INPUTS = [] {
+  if constexpr (requires { T::waitsForInputs; }) {
+    return T::waitsForInputs;
+  } else {
+    return false;
+  }
+}();
+
 // Whether process has the additional arguments after the values.
 template <typename T, typename... Optional>
 concept HasProcess
@@ -50,6 +61,7 @@ concept HasProcess
 //   static constexpr ix::Slot inputs[], outputs[];
 //   static constexpr ix::TableSlot tables[];  // only if it uses tables
 //   static constexpr ix::AssetSlot assets[];  // only if it uses assets
+//   static constexpr bool waitsForInputs;  // optional, see WAITS_FOR_INPUTS
 //   void readStatus(Status&);  // only if Status is not None
 //
 // With tables, process has the argument Tables after the values, and with

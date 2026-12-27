@@ -32,10 +32,16 @@ typedef struct ix_video_color {
   uint32_t range;      /* ix_range */
 } ix_video_color;
 
+/* An ix::Event. */
+typedef struct ix_event ix_event;
+
 typedef struct ix_video_frame {
   ix_video_layout layout;
   void const *planes[2];
   ix_video_color color;
+  /* The copy to the GPU has finished after this event. Null if the memory can
+   * be used at once. */
+  ix_event *ready;
 } ix_video_frame;
 
 typedef enum ix_input_state {

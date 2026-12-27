@@ -45,6 +45,21 @@ using GpuMemory = CudaMemory<IX_LOCATION_GPU>;
 // Host memory that is registered with CUDA. A copy from it does not block.
 using RegisteredMemory = CudaMemory<IX_LOCATION_HOST>;
 
+// A position in the work of a stream.
+class Event {
+public:
+  explicit Event(std::int32_t gpu);
+  Event(Event const &) = delete;
+  Event &operator=(Event const &) = delete;
+  ~Event();
+
+  cudaEvent_t native() const { return _event; }
+
+private:
+  std::int32_t _gpu;
+  cudaEvent_t _event = nullptr;
+};
+
 class Stream {
 public:
   explicit Stream(std::int32_t gpu);
@@ -56,6 +71,13 @@ public:
   cudaStream_t native() const { return _stream; }
 
   void copy(void *target, void const *source, std::size_t size);
+
+  // The event is reached after the work that has been added so far.
+  void record(Event const &event);
+
+  // Work that is added later starts after the last recorded position of the
+  // event, which can be in another stream. Does not block the caller.
+  void wait(Event const &event);
 
   // Increments the counters of the completion after the work that has been
   // added so far. The completion must exist as long as the stream.

@@ -1,5 +1,6 @@
 //! Loops, inputs, outputs and MXL flows of media functions. See `docs/core.md`.
 
+mod adaptive;
 mod assets;
 pub mod audio;
 mod black;

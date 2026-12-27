@@ -1,4 +1,4 @@
-//! An input of a `timeline` loop.
+//! An input of a `timeline` or `adaptive` loop.
 
 use std::sync::{
     Arc,
@@ -8,8 +8,9 @@ use std::sync::{
 use super::{Connection, Flow, Input, Select};
 use crate::{
     AssetBuffer, Availability, Result, Tick,
+    adaptive::Newest,
     black::Black,
-    gpu::Stream,
+    gpu::Uploads,
     processor::{InputState, InputStatus, Media},
     running::Event,
     source::{FlowSource, Source},
@@ -135,6 +136,25 @@ impl AlignedInput {
         })
     }
 
+    /// Is empty if there is no grain, and with `Select::Latest`, because the loop never waits for this input.
+    pub fn newest(&mut self) -> Result<Option<Newest>> {
+        if self.input.select == Select::Latest {
+            return Ok(None);
+        }
+        let Some(source) = self.source() else { return Ok(None) };
+        let Some(head) = source.newest()? else { return Ok(None) };
+        let index = match source.check(head)? {
+            // MXL changes the head at the first commit of a grain, and before the header of the grain.
+            Availability::Pending => head - 1,
+            Availability::Closed => return Ok(None),
+            Availability::Ready | Availability::Lost => head,
+        };
+        let time = source.tick(index).time;
+        // The writer opens the grain that replaces this one up to one period before its commit.
+        let history = source.tick((index + source.capacity()).saturating_sub(1)).time.saturating_sub(time);
+        Ok(Some(Newest { index, time, next_time: source.tick(index + 1).time, history }))
+    }
+
     /// Returns whether the grain for the index of a loop with this rate can be read. Is never pending with
     /// `Select::Latest`.
     pub fn check(&mut self, index: u64, rate: &mxl_sys::Rational, skipped: bool) -> Result<Arrival> {
@@ -190,17 +210,17 @@ impl AlignedInput {
         &mut self,
         tick: Tick,
         rate: &mxl_sys::Rational,
-        mut stream: Option<&mut Stream>,
+        mut uploads: Option<&mut Uploads>,
     ) -> Result<(Frame, InputStatus)> {
         if self.input.select == Select::Latest {
-            return self.read_latest(tick, stream);
+            return self.read_latest(tick, uploads);
         }
         let position = self.source().map(|source| source.position(tick.index, rate));
         if let Some(position) = position {
-            if self.show(position.index, stream.as_deref_mut())? {
+            if self.show(position.index, uploads.as_deref_mut())? {
                 return Ok(self.kept_frame(tick, InputState::Live, position.phase));
             }
-            self.show_older(position.index, tick, stream)?;
+            self.show_older(position.index, tick, uploads)?;
         }
         // The writer can overwrite the grain before the next tick repeats it.
         self.copy_kept()?;
@@ -210,8 +230,8 @@ impl AlignedInput {
         Ok(self.black_frame())
     }
 
-    fn read_latest(&mut self, tick: Tick, stream: Option<&mut Stream>) -> Result<(Frame, InputStatus)> {
-        let is_live = self.show_latest(stream)?;
+    fn read_latest(&mut self, tick: Tick, uploads: Option<&mut Uploads>) -> Result<(Frame, InputStatus)> {
+        let is_live = self.show_latest(uploads)?;
         if !is_live || self.is_overwritten_soon(tick) {
             self.copy_kept()?;
         }
@@ -241,13 +261,13 @@ impl AlignedInput {
     }
 
     /// Makes a grain of the flow the last good frame. Returns false if it cannot be read.
-    fn show(&mut self, index: u64, stream: Option<&mut Stream>) -> Result<bool> {
+    fn show(&mut self, index: u64, uploads: Option<&mut Uploads>) -> Result<bool> {
         self.is_new = self.kept.as_ref().is_none_or(|kept| kept.index != Some(index));
         if self.kept.as_ref().is_some_and(|kept| kept.index == Some(index) && !kept.in_flow) {
             return Ok(true);
         }
         let mut media = Media::Video(self.black.frame);
-        if !self.input.read(index, stream, &mut media)? {
+        if !self.input.read(index, uploads, &mut media)? {
             return Ok(false);
         }
         let time = self.source().expect("the input is connected").tick(index).time;
@@ -258,7 +278,7 @@ impl AlignedInput {
 
     /// Makes the newest good grain of the flow the last good frame. Returns false if there is none, or if a
     /// newer one is invalid or lost.
-    fn show_latest(&mut self, mut stream: Option<&mut Stream>) -> Result<bool> {
+    fn show_latest(&mut self, mut uploads: Option<&mut Uploads>) -> Result<bool> {
         let Some(source) = self.source() else { return Ok(false) };
         let capacity = source.capacity();
         let newest = source.newest()?;
@@ -266,7 +286,7 @@ impl AlignedInput {
         let Some(newest) = newest else { return Ok(false) };
         let mut is_live = true;
         for index in ((newest + 1).saturating_sub(capacity)..=newest).rev() {
-            if self.show(index, stream.as_deref_mut())? {
+            if self.show(index, uploads.as_deref_mut())? {
                 return Ok(is_live);
             }
             // A writer that commits slices has an incomplete newest grain most of the time.
@@ -277,7 +297,7 @@ impl AlignedInput {
     }
 
     /// Looks for the newest grain before the index that is not too old for a tick.
-    fn show_older(&mut self, index: u64, tick: Tick, mut stream: Option<&mut Stream>) -> Result<()> {
+    fn show_older(&mut self, index: u64, tick: Tick, mut uploads: Option<&mut Uploads>) -> Result<()> {
         let source = self.source().expect("the input is connected");
         let Some(newest) = source.newest()? else { return Ok(()) };
         let oldest = (newest + 1).saturating_sub(source.capacity());
@@ -286,7 +306,7 @@ impl AlignedInput {
             if time.saturating_add(self.max_age) < tick.time {
                 break;
             }
-            if self.show(index, stream.as_deref_mut())? {
+            if self.show(index, uploads.as_deref_mut())? {
                 break;
             }
         }

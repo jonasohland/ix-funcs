@@ -1,6 +1,7 @@
 // Runs steps on the first GPU. Returns 77 if there is none.
 
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <stdexcept>
@@ -297,6 +298,34 @@ void testText(ix::Stream &stream) {
     }
   }
 }
+
+// The stream starts to read the frame while another stream still copies it.
+void testWaitFor(ix::Stream &stream) {
+  constexpr auto SIZE = std::size_t{64} << 20;
+  auto uploads = ix::Stream{0};
+  auto const ready = ix::Event{0};
+  auto const from = ix::RegisteredMemory{SIZE};
+  auto const to = ix::RegisteredMemory{SIZE};
+  auto const memory = ix::GpuMemory{SIZE};
+  auto const copy = ix::GpuMemory{SIZE};
+  auto frame = ix_video_frame{};
+  frame.ready = reinterpret_cast<ix_event *>(const_cast<ix::Event *>(&ready));
+  auto const input = ix::Input{
+      .slot = {"input", IX_MEDIA_VIDEO, IX_LOCATION_GPU}, .frames = &frame};
+  for (auto tick = 1; tick < 5; ++tick) {
+    std::memset(from.data(), tick, SIZE);
+    uploads.copy(memory.data(), from.data(), SIZE);
+    uploads.record(ready);
+    ix::waitFor(stream, input);
+    stream.copy(copy.data(), memory.data(), SIZE);
+    stream.copy(to.data(), copy.data(), SIZE);
+    ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                  "cudaStreamSynchronize");
+    if (std::memcmp(from.data(), to.data(), SIZE) != 0) {
+      throw std::runtime_error{"the stream did not wait for the frame"};
+    }
+  }
+}
 } // namespace
 
 int main() {
@@ -316,6 +345,7 @@ int main() {
     testFill(stream);
     testConvertColor(stream);
     testText(stream);
+    testWaitFor(stream);
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

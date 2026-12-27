@@ -2,6 +2,8 @@
 
 mod definition;
 
+use std::ffi::c_void;
+
 use ix_proto::{
     InvalidField,
     v1::native::{IX_COLORSPACE_BT2100, IX_PIXEL_V210, IX_RANGE_FULLPROTECT, ix_rational},
@@ -87,6 +89,8 @@ pub struct Frame {
     /// The second one is null if the frame has no alpha channel.
     pub planes: [*mut u8; 2],
     pub color: VideoColor,
+    /// The `ix_event` after the copy to the GPU, or null. The stream of the processor must wait for it.
+    pub ready: *mut c_void,
 }
 
 // Another thread can use the memory, for example a worker of a processor.
@@ -94,7 +98,7 @@ unsafe impl Send for Frame {}
 
 impl Frame {
     pub(crate) fn new(layout: VideoLayout, color: VideoColor, location: Location, data: *mut u8) -> Self {
-        Self { layout, location, planes: [data, std::ptr::null_mut()], color }
+        Self { layout, location, planes: [data, std::ptr::null_mut()], color, ready: std::ptr::null_mut() }
     }
 
     /// A placeholder until the first tick.

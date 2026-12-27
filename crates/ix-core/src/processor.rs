@@ -12,7 +12,8 @@ pub trait Processor<Params, Values>: Send {
         None
     }
 
-    /// Does not block. Work on the GPU is added to the stream.
+    /// Does not block. Work on the GPU is added to the stream. `Native` lets the stream wait for the copies of
+    /// the inputs, or the C++ processor does it itself.
     fn process(&mut self, info: Info<Params, Values>) -> Result<()>;
 }
 

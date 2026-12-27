@@ -112,6 +112,7 @@ fn video_frame(frame: &Frame) -> ffi::ix_video_frame {
         layout: layout(frame),
         planes: frame.planes.map(|plane| plane.cast_const().cast()),
         color: color(frame),
+        ready: frame.ready.cast(),
     }
 }
 

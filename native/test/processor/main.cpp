@@ -7,10 +7,13 @@
 #include "support.hpp"
 
 int useGpuCalls = 0;
+int waitForCalls = 0;
 
 namespace ix {
-// Replaces the function in ix_gpu, which fails without a GPU.
+// Replace the functions in ix_gpu, which fail without a GPU.
 void useGpu(std::int32_t) { ++useGpuCalls; }
+
+void waitFor(Stream &, Input const &) { ++waitForCalls; }
 } // namespace ix
 
 int main() {

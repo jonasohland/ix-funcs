@@ -1,4 +1,4 @@
-//! A loop that runs for each index of a rate and aligns its inputs.
+//! The loops that run for each index of a rate and align their inputs.
 
 use std::{
     sync::{
@@ -10,9 +10,10 @@ use std::{
 
 use crate::{
     Assets, Result, Tables, Tick,
+    adaptive::{Adaptive, Change},
     input::{AlignedInput, Arrival},
     processor::{InputState, InputStatus, Media, Processor},
-    running::{Event, Events},
+    running::{Event, Events, nanoseconds},
     setup::InputId,
     stats::Stats,
     time::Rate,
@@ -23,7 +24,7 @@ use crate::{
 /// The time between the TAI time of an index and its deadline, if nothing else is configured.
 pub const DEFAULT_DEADLINE_OFFSET: Duration = Duration::from_millis(100);
 
-/// The inputs of a `timeline` loop in one tick.
+/// The inputs of a `timeline` or `adaptive` loop in one tick.
 pub struct Inputs(Vec<Selection>);
 
 struct Selection {
@@ -59,6 +60,8 @@ pub(crate) struct TimelineLoop<Params, Prepare, Process, Values> {
     rate: Rate,
     /// In nanoseconds.
     deadline_offset: Arc<AtomicU64>,
+    /// Is empty for a `timeline` loop, which waits for all inputs until the deadline offset.
+    adaptive: Option<Adaptive>,
     /// The frames of the inputs in the current tick.
     media: Vec<Media>,
     statuses: Vec<InputStatus>,
@@ -80,6 +83,7 @@ where
         selected: Inputs,
         rate: Rate,
         deadline_offset: Arc<AtomicU64>,
+        is_adaptive: bool,
     ) -> Self {
         let count = inputs.len();
         Self {
@@ -89,6 +93,7 @@ where
             selected,
             rate,
             deadline_offset,
+            adaptive: is_adaptive.then(|| Adaptive::new(count)),
             media: Vec::with_capacity(count),
             statuses: Vec::with_capacity(count),
             next: None,
@@ -100,16 +105,19 @@ where
         self.deadline_offset.load(Ordering::Relaxed)
     }
 
-    /// The first index whose deadline has not passed.
+    /// The first index that is not too old. In a `timeline` loop, this is the first one whose deadline has not
+    /// passed.
     fn next_index(&mut self, now: u64) -> u64 {
         let Some(next) = self.next else {
             let first = self.rate.first_index_at(now);
             return self.work.head().map_or(first, |head| first.max(head + 1));
         };
-        if self.rate.tick(next).time.saturating_add(self.offset()) >= now {
+        let offset = self.offset();
+        let offset = self.adaptive.as_ref().map_or(offset, |adaptive| adaptive.skip_offset(offset));
+        if self.rate.tick(next).time.saturating_add(offset) >= now {
             return next;
         }
-        let index = self.rate.first_index_at(now.saturating_sub(self.offset())).max(next);
+        let index = self.rate.first_index_at(now.saturating_sub(offset)).max(next);
         self.work.stats.skipped += index - next;
         index
     }
@@ -136,14 +144,32 @@ where
         None
     }
 
+    /// Returns the time between the tick and its deadline.
+    fn select_offset(&mut self, events: &Events) -> Result<u64> {
+        let max = self.offset();
+        let Some(adaptive) = &mut self.adaptive else { return Ok(max) };
+        for (position, input) in self.inputs.iter_mut().enumerate() {
+            let newest = input.newest()?;
+            let name = || input.name().into();
+            match adaptive.observe(position, self.work.mxl.time(), max, newest) {
+                Some(Change::Late) => events(Event::Late { input: name() }),
+                Some(Change::OnTime) => events(Event::OnTime { input: name() }),
+                None => {}
+            }
+        }
+        Ok(adaptive.select_offset(max, |position| self.selected.0[position].skipped))
+    }
+
     /// Returns what the loop has to wait for if an input has no grain yet and the deadline has not passed.
     fn wait_for_inputs(&mut self, tick: Tick, events: &Events) -> Result<Option<WaitFor>> {
-        let deadline = tick.time.saturating_add(self.offset());
+        let deadline = tick.time.saturating_add(self.select_offset(events)?);
         let mut wait_for = None;
-        for (input, selection) in self.inputs.iter_mut().zip(&self.selected.0) {
+        for (position, (input, selection)) in self.inputs.iter_mut().zip(&self.selected.0).enumerate() {
+            let is_awaited =
+                !selection.skipped && self.adaptive.as_ref().is_none_or(|adaptive| adaptive.waits_for(position));
             // An input that is skipped is also checked, so that a closed flow is opened again.
             match input.check(tick.index, self.rate.raw(), selection.skipped)? {
-                Arrival::Pending(notification) if !selection.skipped && wait_for.is_none() => {
+                Arrival::Pending(notification) if is_awaited && wait_for.is_none() => {
                     let left = deadline.saturating_sub(self.work.mxl.time());
                     if left > 0 {
                         let timeout = Some(Duration::from_nanos(left));
@@ -159,6 +185,7 @@ where
 
     fn start(&mut self, Prepared { tick, values }: Prepared<Values>) -> Result<()> {
         let started = Instant::now();
+        self.work.stats.add_delay(self.work.mxl.time().saturating_sub(tick.time) as f32 / 1e3);
         let mut input_time = None;
         self.media.clear();
         self.statuses.clear();
@@ -166,7 +193,7 @@ where
             let (frame, status) = if selection.skipped {
                 input.skip()
             } else {
-                input.read(tick, self.rate.raw(), self.work.stream.as_mut())?
+                input.read(tick, self.rate.raw(), self.work.uploads.as_mut())?
             };
             match status.state {
                 InputState::Live => input_time = input_time.max(input.last_write_time()?),
@@ -185,7 +212,11 @@ where
         for input in &mut self.inputs {
             intact &= input.is_intact()?;
         }
-        self.work.commit(intact)
+        let processing = self.work.commit(intact)?;
+        if let Some(adaptive) = &mut self.adaptive {
+            adaptive.add_processing(nanoseconds(processing));
+        }
+        Ok(())
     }
 }
 
@@ -207,8 +238,11 @@ where
             return Ok(Progress::Stopped);
         }
 
-        for input in &mut self.inputs {
+        for (position, input) in self.inputs.iter_mut().enumerate() {
             if let Some(event) = input.update()? {
+                if let Some(adaptive) = &mut self.adaptive {
+                    adaptive.forget(position);
+                }
                 events(event);
             }
         }

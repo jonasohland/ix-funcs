@@ -154,11 +154,17 @@ ix_status ix_gpu_register(int32_t gpu, void *memory, size_t size,
                           ix_error *error);
 void ix_gpu_unregister(int32_t gpu, void *memory);
 
+ix_status ix_event_create(int32_t gpu, ix_event **event, ix_error *error);
+void ix_event_destroy(ix_event *event);
+
 ix_status ix_stream_create(int32_t gpu, ix_stream **stream, ix_error *error);
 ix_status ix_stream_copy(ix_stream *stream, void *target, void const *source,
                          size_t size, ix_error *error);
 ix_status ix_stream_signal(ix_stream *stream, ix_completion *completion,
                            ix_error *error);
+ix_status ix_stream_record(ix_stream *stream, ix_event *event, ix_error *error);
+/* Later work in the stream starts after the event. Does not block. */
+ix_status ix_stream_wait(ix_stream *stream, ix_event *event, ix_error *error);
 ix_status ix_stream_check(ix_stream *stream, ix_error *error);
 void ix_stream_destroy(ix_stream *stream); /* waits for the work */
 

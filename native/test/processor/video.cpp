@@ -1,5 +1,7 @@
 #include "support.hpp"
 
+extern int waitForCalls;
+
 namespace {
 struct Seen {
   ix::VideoColor input;
@@ -17,6 +19,13 @@ public:
     seen = {.input = in[0].video<ix::Gpu>().color,
             .output = out[0].video<ix::Gpu>().color};
   }
+};
+
+class WaitsItself : public Plain {
+public:
+  using Plain::Plain;
+
+  static constexpr bool waitsForInputs = true;
 };
 
 bool same(ix::VideoColor const &a, ix::VideoColor const &b) {
@@ -41,6 +50,7 @@ void testVideo() {
   output.media = IX_MEDIA_VIDEO;
   output.video = {.layout = {}, .planes = {}, .color = sdr};
 
+  auto const waits = waitForCalls;
   auto instance = Instance<WithVideo>{};
   instance.info.inputs = &input;
   instance.info.outputs = &output;
@@ -51,4 +61,9 @@ void testVideo() {
   frame.color = sdr;
   check(instance.process() == IX_OK, "process with another color");
   check(same(seen.input, sdr), "new color of the input");
+  check(waitForCalls == waits + 2, "one wait for the input in each call");
+
+  auto waitsItself = Instance<WaitsItself>{};
+  check(waitsItself.process() == IX_OK, "process without a wait");
+  check(waitForCalls == waits + 2, "no wait for a processor that waits itself");
 }

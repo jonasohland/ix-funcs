@@ -38,22 +38,38 @@ type Result<T, E = InvalidField> = std::result::Result<T, E>;
 /// A number that can be compared with the limits. Integers above 2^53 are rounded for this.
 pub trait Number: Copy + Display {
     fn to_f64(self) -> f64;
+
+    /// The value of a limit for this type. An `f32` has the nearest `f32`, because a value that is equal to
+    /// the limit in the `.proto` file is also rounded.
+    fn limit(limit: f64) -> f64 {
+        limit
+    }
 }
 
 macro_rules! numbers {
     ($($ty:ty)*) => { $(impl Number for $ty { fn to_f64(self) -> f64 { self as f64 } })* };
 }
-numbers!(i32 i64 u32 u64 f32 f64);
+numbers!(i32 i64 u32 u64 f64);
+
+impl Number for f32 {
+    fn to_f64(self) -> f64 {
+        self.into()
+    }
+
+    fn limit(limit: f64) -> f64 {
+        (limit as f32).into()
+    }
+}
 
 pub fn number<T: Number>(value: T, min: Option<f64>, max: Option<f64>, name: &str) -> Result<T> {
     let number = value.to_f64();
     if !number.is_finite() {
         return Err(InvalidField::new(name, format!("{value} is not a finite number")));
     }
-    if let Some(min) = min.filter(|min| number < *min) {
+    if let Some(min) = min.filter(|min| number < T::limit(*min)) {
         return Err(InvalidField::new(name, format!("{value} is below the minimum {min}")));
     }
-    if let Some(max) = max.filter(|max| number > *max) {
+    if let Some(max) = max.filter(|max| number > T::limit(*max)) {
         return Err(InvalidField::new(name, format!("{value} is above the maximum {max}")));
     }
     Ok(value)

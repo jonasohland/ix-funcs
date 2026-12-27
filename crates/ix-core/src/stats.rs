@@ -11,14 +11,16 @@ pub struct Stats {
     pub overwritten: u64,
     /// Grains for which the output was already ahead.
     pub dropped: u64,
-    /// Input grains that a `timeline` loop has replaced with an older one or with black.
+    /// Input grains that a `timeline` or `adaptive` loop has replaced with an older one or with black.
     pub replaced: u64,
-    /// Ticks that a `timeline` loop has skipped because it was behind.
+    /// Ticks that a `timeline` or `adaptive` loop has skipped because it was behind.
     pub skipped: u64,
     /// Microseconds from the start of the processing to the commit, for the last grains.
     processing: Vec<f32>,
     /// Microseconds from the commit of the input to the commit of the output. Is empty for audio.
     latency: Vec<f32>,
+    /// Microseconds from the TAI time of a tick to its start. Is empty for `follow` loops.
+    delay: Vec<f32>,
 }
 
 impl Stats {
@@ -26,6 +28,7 @@ impl Stats {
         Self {
             processing: Vec::with_capacity(TIMING_COUNT),
             latency: Vec::with_capacity(TIMING_COUNT),
+            delay: Vec::with_capacity(TIMING_COUNT),
             ..Self::default()
         }
     }
@@ -39,6 +42,11 @@ impl Stats {
         self.grains += 1;
     }
 
+    /// Must be called before `add` for the same tick.
+    pub(crate) fn add_delay(&mut self, delay: f32) {
+        store(&mut self.delay, self.grains as usize % TIMING_COUNT, delay);
+    }
+
     /// Median and maximum of the processing time in microseconds.
     pub fn processing(&self) -> Option<(f32, f32)> {
         summary(&self.processing)
@@ -47,6 +55,11 @@ impl Stats {
     /// Median and maximum of the latency in microseconds.
     pub fn latency(&self) -> Option<(f32, f32)> {
         summary(&self.latency)
+    }
+
+    /// Median and maximum of the time from the TAI time of a tick to its start in microseconds.
+    pub fn delay(&self) -> Option<(f32, f32)> {
+        summary(&self.delay)
     }
 }
 
@@ -74,6 +87,9 @@ impl fmt::Display for Stats {
         }
         if let Some((median, max)) = self.latency() {
             write!(f, ", input commit to output commit: median {median:.0} us, max {max:.0} us")?;
+        }
+        if let Some((median, max)) = self.delay() {
+            write!(f, ", time of the index to start: median {median:.0} us, max {max:.0} us")?;
         }
         Ok(())
     }

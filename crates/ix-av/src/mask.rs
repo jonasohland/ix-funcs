@@ -105,7 +105,7 @@ mod tests {
         let (layout, color) = (VideoLayout::new(&format).unwrap(), VideoColor::new(&format));
         let mut data = vec![BACKGROUND.pack(); layout.size() / size_of::<[u32; WORDS]>()];
         let planes = [data.as_mut_ptr().cast(), std::ptr::null_mut()];
-        mask.blend(&Frame { layout, location: Location::Host, planes, color }, 0, &INK);
+        mask.blend(&Frame { layout, location: Location::Host, planes, color, ready: std::ptr::null_mut() }, 0, &INK);
         data[..layout.width as usize / PIXELS].iter().map(|words| Group::unpack(*words)).collect()
     }
 

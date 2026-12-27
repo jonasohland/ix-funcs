@@ -157,13 +157,14 @@ async fn crops_at_the_time_in_the_schedule() {
         at(2, crop(0.5, 0.0, 0.5, 0.5)),
         at(3, crop(0.25, 0.625, 0.125, 0.25)),
         at(4, crop(0.7, 0.7, 0.3, 0.3)),
-        at(5, Params::default()),
+        at(5, crop(0.7, 0.7, 0.01, 0.01)),
+        at(6, Params::default()),
     ];
     test.expect_applied(1, instance(INPUT, schedule)).await;
     test.expect_connected_input().await;
     let mut outputs = [LARGE, SMALL].map(|id| domain.open_flow(id));
 
-    for (index, quarter) in (FIRST..).zip([None, Some(0), Some(1), Some(2), Some(3), None]) {
+    for (index, quarter) in (FIRST..).zip([None, Some(0), Some(1), Some(2), Some(3), Some(3), None]) {
         input.write_quarters(index);
         for picture in read_both(&mut outputs, index) {
             match quarter {

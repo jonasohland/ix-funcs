@@ -25,6 +25,41 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Prepare: FnMut(Tick, &Params, &Tables, &Assets, &mut Inputs) -> Values + Send + 'static,
         Process: Processor<Params, Values> + 'static,
     {
+        self.add_timeline(rate, max_repeats, declaration, false)
+    }
+
+    /// Declares a loop like `timeline` that selects its own deadline. It measures how late the grains of each
+    /// input are, and waits for the largest number of inputs with the lowest offset. `Context::deadline_offset`
+    /// is the maximum. The loop does not wait for an input that is later than this or has stopped.
+    ///
+    /// Such an input has its newest grain before the time of the tick, and the state `Repeated`. It is black if
+    /// this grain is more than `max_repeats` ticks old.
+    pub fn adaptive<Values, Prepare, Process>(
+        &mut self,
+        rate: ix_rational,
+        max_repeats: u32,
+        declaration: Loop<Prepare, Process>,
+    ) -> Result<()>
+    where
+        Values: Send + 'static,
+        Prepare: FnMut(Tick, &Params, &Tables, &Assets, &mut Inputs) -> Values + Send + 'static,
+        Process: Processor<Params, Values> + 'static,
+    {
+        self.add_timeline(rate, max_repeats, declaration, true)
+    }
+
+    fn add_timeline<Values, Prepare, Process>(
+        &mut self,
+        rate: ix_rational,
+        max_repeats: u32,
+        declaration: Loop<Prepare, Process>,
+        is_adaptive: bool,
+    ) -> Result<()>
+    where
+        Values: Send + 'static,
+        Prepare: FnMut(Tick, &Params, &Tables, &Assets, &mut Inputs) -> Values + Send + 'static,
+        Process: Processor<Params, Values> + 'static,
+    {
         if rate.numerator == 0 || rate.denominator == 0 {
             return error("the rate of the loop is not valid");
         }
@@ -46,7 +81,7 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
             inputs.push(AlignedInput::new(input, black.get(layout, color, gpu)?, max_age));
         }
         let offset = self.deadline_offset.clone();
-        let runner = TimelineLoop::new(parts.work, prepare, inputs, Inputs::new(&ids), rate, offset);
+        let runner = TimelineLoop::new(parts.work, prepare, inputs, Inputs::new(&ids), rate, offset, is_adaptive);
         self.push_loop(Box::new(runner), parts.link);
         Ok(())
     }

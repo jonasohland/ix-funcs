@@ -1,7 +1,7 @@
 use std::ffi::CStr;
 
 use ix_codegen_tests::multiviewer::{
-    Layout, LevelMeter, Overlay, Rect, Tile,
+    Layout, LevelMeter, Limits, Overlay, Rect, Tile,
     level_meter::{Ballistics, ColorZone},
     native, overlay,
 };
@@ -156,4 +156,32 @@ fn reports_the_path_of_an_invalid_field() {
 #[test]
 fn a_missing_message_is_an_error_if_a_field_has_no_default() {
     assert_eq!(error(|layout| layout.format = None), "format.pixel: is missing");
+}
+
+#[test]
+fn accepts_the_limits_of_a_float() {
+    let convert =
+        |value| Limits { single_value: value, double_value: None }.to_native().map(|native| native.single_value);
+    assert_eq!(convert(None).unwrap(), 0.01);
+    assert_eq!(convert(Some(0.01)).unwrap(), 0.01);
+    assert_eq!(convert(Some(0.1)).unwrap(), 0.1);
+
+    let error = |value| convert(Some(value)).unwrap_err().to_string();
+    let (below, above) = (0.01_f32.next_down(), 0.1_f32.next_up());
+    assert_eq!(error(below), format!("single_value: {below} is below the minimum 0.01"));
+    assert_eq!(error(above), format!("single_value: {above} is above the maximum 0.1"));
+    assert_eq!(error(f32::INFINITY), "single_value: inf is not a finite number");
+    assert_eq!(error(f32::NAN), "single_value: NaN is not a finite number");
+}
+
+#[test]
+fn compares_a_double_with_the_exact_limits() {
+    let convert = |value| {
+        Limits { single_value: Some(0.05), double_value: Some(value) }.to_native().map(|native| native.double_value)
+    };
+    assert_eq!(convert(0.01).unwrap(), 0.01);
+    assert_eq!(convert(0.1).unwrap(), 0.1);
+    for value in [0.01_f64.next_down(), 0.01_f32.into(), 0.1_f64.next_up(), 0.1_f32.into()] {
+        assert!(convert(value).is_err(), "{value}");
+    }
 }

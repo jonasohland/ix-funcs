@@ -57,6 +57,14 @@ message LevelMeter {
   repeated ColorZone zones = 4 [(ix.max_count) = 2];
 }
 
+// The limits are not exact in binary. The nearest float is below 0.01 and above 0.1.
+message Limits {
+  option (ix.native) = true;
+
+  optional float single_value = 1 [(ix.default) = "0.01", (ix.min) = 0.01, (ix.max) = 0.1];
+  optional double double_value = 2 [(ix.default) = "0.1", (ix.min) = 0.01, (ix.max) = 0.1];
+}
+
 // Is not converted, so its map is allowed.
 message Report {
   map<string, uint32> counts = 1;

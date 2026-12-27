@@ -11,7 +11,7 @@ use std::{
 use crate::{
     Assets, Result, Tables, Tick, Validity,
     exchange::Object,
-    gpu::Stream,
+    gpu::{Stream, Uploads},
     mxl::Instance,
     output::Output,
     processor::{Info, InputStatus, Media, Processor},
@@ -79,6 +79,7 @@ pub(crate) struct Read<'a> {
 pub(crate) struct Work<Params, Process> {
     // Dropped first, because this waits for GPU work that uses the other members.
     pub stream: Option<Stream>,
+    pub uploads: Option<Uploads>,
     pub process: Process,
     pub outputs: Vec<Output>,
     /// The memory of the outputs in the current tick.
@@ -95,7 +96,7 @@ pub(crate) struct Work<Params, Process> {
 
 impl<Params, Process> Work<Params, Process> {
     pub fn new(
-        stream: Option<Stream>,
+        (stream, uploads): (Option<Stream>, Option<Uploads>),
         process: Process,
         (outputs, output_media): (Vec<Output>, Vec<Media>),
         schedule: Arc<ScheduleLink<Params>>,
@@ -104,6 +105,7 @@ impl<Params, Process> Work<Params, Process> {
     ) -> Self {
         Self {
             stream,
+            uploads,
             process,
             outputs,
             output_media,
@@ -177,23 +179,28 @@ impl<Params, Process> Work<Params, Process> {
             output.download(self.stream.as_mut())?;
         }
         if let Some(stream) = &mut self.stream {
+            // The processor does not have to use all inputs.
+            if let Some(uploads) = &mut self.uploads {
+                uploads.finish_before(stream)?;
+            }
             stream.signal()?;
         }
         self.current = Some(Current { index: tick.index, started: read.started, input_time: read.input_time });
         Ok(())
     }
 
-    /// Commits the outputs. They are invalid if an input was overwritten during the tick.
-    pub fn commit(&mut self, intact: bool) -> Result<()> {
-        let Some(current) = self.current.take() else { return Ok(()) };
+    /// Commits the outputs. They are invalid if an input was overwritten during the tick. Returns the time since
+    /// the start of the tick.
+    pub fn commit(&mut self, intact: bool) -> Result<Duration> {
+        let current = self.current.take().expect("a tick has started");
         let validity = if intact { Validity::Valid } else { Validity::Invalid };
         for (output, media) in self.outputs.iter_mut().zip(&self.output_media) {
             output.commit(current.index, media, validity)?;
         }
-        let processing = current.started.elapsed().as_secs_f32() * 1e6;
+        let processing = current.started.elapsed();
         let latency = current.input_time.map(|time| self.mxl.time().saturating_sub(time) as f32 / 1e3);
-        self.stats.add(processing, latency);
+        self.stats.add(processing.as_secs_f32() * 1e6, latency);
         self.stats.overwritten += u64::from(!intact);
-        Ok(())
+        Ok(processing)
     }
 }

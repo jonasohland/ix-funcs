@@ -11,4 +11,12 @@ inline ix_stream *wrap(Stream *stream) {
 inline Stream &unwrap(ix_stream *stream) {
   return *reinterpret_cast<Stream *>(stream);
 }
+
+inline ix_event *wrap(Event *event) {
+  return reinterpret_cast<ix_event *>(event);
+}
+
+inline Event &unwrap(ix_event *event) {
+  return *reinterpret_cast<Event *>(event);
+}
 } // namespace ix::capi

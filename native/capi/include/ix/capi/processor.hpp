@@ -121,6 +121,11 @@ template <Processor T> class ProcessorType {
       auto const media = std::tuple{Inputs{inputs}, Outputs{outputs}};
 
       selectGpu(instance.gpu);
+      if constexpr (USES_GPU<T> && !WAITS_FOR_INPUTS<T>) {
+        for (auto const &input : inputs) {
+          waitFor(unwrap(info->stream), input);
+        }
+      }
       std::apply(
           [&](auto &&...arguments) {
             instance.processor.process(info->tick, params, values,

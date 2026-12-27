@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <ix/log.hpp>
+#include <ix/media.hpp>
 
 namespace ix {
 namespace {
@@ -82,6 +83,18 @@ template <ix_location LOCATION> CudaMemory<LOCATION>::~CudaMemory() {
 template class CudaMemory<IX_LOCATION_GPU>;
 template class CudaMemory<IX_LOCATION_HOST>;
 
+Event::Event(std::int32_t gpu)
+    : _gpu{gpu} {
+  useGpu(gpu);
+  checkCuda(cudaEventCreateWithFlags(&_event, cudaEventDisableTiming),
+            "cudaEventCreateWithFlags");
+}
+
+Event::~Event() {
+  cudaSetDevice(_gpu);
+  cudaEventDestroy(_event);
+}
+
 Stream::Stream(std::int32_t gpu)
     : _gpu{gpu} {
   useGpu(gpu);
@@ -104,6 +117,17 @@ void Stream::copy(void *target, void const *source, std::size_t size) {
             "cudaMemcpyAsync");
 }
 
+void Stream::record(Event const &event) {
+  useGpu(_gpu);
+  checkCuda(cudaEventRecord(event.native(), _stream), "cudaEventRecord");
+}
+
+void Stream::wait(Event const &event) {
+  useGpu(_gpu);
+  checkCuda(cudaStreamWaitEvent(_stream, event.native(), 0),
+            "cudaStreamWaitEvent");
+}
+
 void Stream::signal(Completion &completion) {
   useGpu(_gpu);
   checkCuda(cudaLaunchHostFunc(_stream, complete, &completion),
@@ -115,6 +139,12 @@ void Stream::check() const {
   if (auto const status = cudaStreamQuery(_stream);
       status != cudaErrorNotReady) {
     checkCuda(status, "cudaStreamQuery");
+  }
+}
+
+void waitFor(Stream &stream, Input const &input) {
+  if (input.frames != nullptr && input.frames->ready != nullptr) {
+    stream.wait(*reinterpret_cast<Event const *>(input.frames->ready));
   }
 }
 } // namespace ix

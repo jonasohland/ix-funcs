@@ -134,6 +134,7 @@ void Multiviewer::drawPicture(ix::Input const &input,
     ix::av::fill(stream, target, ix::av::ink(_coding, BLACK));
     return;
   }
+  ix::waitFor(stream, input);
   auto const frame = input.video<ix::Gpu>();
   scaler.scale(stream, frame, cropRegion(crop, frame.layout),
                ix::av::sampleLimits(frame.color.range), target);

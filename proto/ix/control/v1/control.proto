@@ -118,7 +118,8 @@ message Instance {
   // until the TAI time of its index plus this offset, and then replaces it. The offset must cover the
   // latency of all functions upstream, and be shorter than the history of the flows, which is 200 ms by
   // default. In nanoseconds, up to 1 second. 0 is the default of 100 ms. A change does not interrupt the
-  // output.
+  // output. A function with an adaptive loop, such as the multiviewer, selects a lower offset if its inputs
+  // allow it, and does not wait for an input that is later than this one.
   uint64 deadline_offset = 7;
 }
 

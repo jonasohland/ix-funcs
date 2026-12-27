@@ -46,6 +46,10 @@ public:
       ix::assetSlot<ix_av_glyph_atlas>("font", IX_LOCATION_HOST),
       ix::assetSlot<ix_multiviewer_background>("background", IX_LOCATION_HOST)};
 
+  // The tiles are drawn while the pictures of later inputs are copied to the
+  // GPU.
+  static constexpr bool waitsForInputs = true;
+
   explicit Multiviewer(Config const &config);
 
   void process(ix::Tick const &tick, Params const &params, Values const &values,

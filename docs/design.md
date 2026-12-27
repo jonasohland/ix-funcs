@@ -125,7 +125,7 @@ message Instance {
 }
 ```
 
-The complete definition is in `proto/ix/control/v1/control.proto`. It is the contract with the control plane, which is not part of this repository. `Instance::deadline_offset` is the offset for functions that align several inputs. A change of it does not interrupt the output.
+The complete definition is in `proto/ix/control/v1/control.proto`. It is the contract with the control plane, which is not part of this repository. `Instance::deadline_offset` is the offset for functions that align several inputs. A function with an `adaptive` loop, such as `multiviewer`, measures the lateness of its inputs and uses this value only as the maximum, see `core.md`. A change of it does not interrupt the output.
 
 There is one service for all media functions. Config and parameters are in a `google.protobuf.Any`, because their types are different for each function. The function checks the type when it gets the message. The control plane has the `.proto` files of all functions and creates the messages with their real types.
 
