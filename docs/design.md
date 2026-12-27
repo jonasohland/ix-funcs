@@ -84,7 +84,7 @@ Media is aligned in two cases only:
 
 All other functions wait for their producer without a deadline. If the producer stops, they produce no output until it continues. They do not repeat grains or generate black. If a function is too slow and MXL has already overwritten the next grain, it continues with a newer grain and reports the lost ones.
 
-When media is aligned, a missing grain is replaced after a deadline, so that one failed source does not stop the output. The function repeats the last grain, switches to black after a configurable number of repeats, and sends an event. Missing audio is replaced with silence and is not repeated. The deadline is the time of the grain index plus an offset. The offset must cover the latency of all functions upstream. Only the control plane knows the whole chain, so the offset is part of the desired state. The function reports how late its input grains are, so that the control plane can choose the value.
+When media is aligned, a missing grain is replaced after a deadline, so that one failed source does not stop the output. The function repeats the last grain, switches to black after a configurable number of repeats, and sends an event. Missing audio is replaced with silence and is not repeated. The deadline is the time of the grain index plus an offset. The offset must cover the latency of all functions upstream. Only the control plane knows the whole chain, so the offset is part of the desired state. The event and a report of how late the input grains are, which the control plane needs to choose the value, are not implemented yet.
 
 ## API between Rust and C++
 
@@ -121,10 +121,11 @@ message Instance {
   repeated Connection connections = 4;
   repeated ScheduledParams schedule = 5;
   repeated Asset assets = 6;
+  uint64 deadline_offset = 7;
 }
 ```
 
-The complete definition is in `proto/ix/control/v1/control.proto`. It is the contract with the control plane, which is not part of this repository. The deadline offset is added when `timeline` loops exist.
+The complete definition is in `proto/ix/control/v1/control.proto`. It is the contract with the control plane, which is not part of this repository. `Instance::deadline_offset` is the offset for functions that align several inputs. A change of it does not interrupt the output.
 
 There is one service for all media functions. Config and parameters are in a `google.protobuf.Any`, because their types are different for each function. The function checks the type when it gets the message. The control plane has the `.proto` files of all functions and creates the messages with their real types.
 
@@ -153,7 +154,7 @@ The control plane always sends the complete `DesiredState` and never a partial c
 | Instance is missing | Stop it. The process is empty again |
 | Name, outputs or config | Stop the instance and create a new one in the same process |
 | Connections | Open the new flows and switch the inputs |
-| Schedule | Pass the new schedule to the loops |
+| Schedule, deadline offset | Pass them to the loops |
 | Assets | Fetch the new data and switch the slots |
 
 There are no separate calls to create, connect or change something. A function that connects again gets the same message as a new one, and a message that is sent twice has no effect.
@@ -253,7 +254,7 @@ The first version can work without TLS in tests. TLS is added before a control p
 
 ### Tests
 
-`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function, or a list of states at times relative to its start, and writes the answers to the log. The times in a schedule can also be relative to its start. It sends an empty snapshot for tables, so all rows have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
+`mock-control-plane` is a control plane for tests. It sends the states that it gets and has no logic of its own. As a library, a test uses it to send states and to check the answers. As a program, it sends one state to each function, or a list of states at times relative to its start, and writes the answers to the log. The times in a schedule and in its parameters can also be relative to its start. It sends an empty snapshot for tables, so all rows have their defaults. It sends assets from the files in a directory. The states are JSON, so it can also be used on a development machine.
 
 `ix-testing` has a temporary MXL domain, functions that write and read small flows, and a media function without a GPU.
 
@@ -351,7 +352,7 @@ The workflow presets of CMake also run the C++ tests. `native/test/gpu` needs a 
 - `ix-core` has the feature `native` for processors in C++, and `gpu` for inputs, outputs and C++ processors on the GPU. The image of a function without `gpu` has no CUDA libraries. The C++ build always needs the CUDA compiler.
 - Each `.cu` file contains or includes all device code that it needs. CUDA then needs no separate link step for device code.
 - The Rust crates of MXL are a Cargo dependency with the same commit as the flake input. They use `mxl-sdk` through `MXL_PREBUILT_DIR`. This was tested with a small program. MXL is loaded at run time, so the path of the library is set in the binary when it is built.
-- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut`, `GpuPictureScaler` and the planar conversions are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
+- Tests of the core use a temporary MXL domain and no GPU. GPU tests run on the cluster. The calculations of `applyLut`, `GpuPictureScaler`, the transitions and the planar conversions are in functions that also compile for the CPU, so `native/test/av` tests them without a GPU.
 
 `functions/video-invert` tests the complete path: the CMake and Cargo builds, a Rust binary with the static C++ and CUDA libraries, the Nix image and two chained instances on each GPU node. `functions/video-invert/test/run.sh` runs the test. The code that it shares with the tests of other functions is in `test/pods.sh`. The tests of the core run without a GPU, also in the Nix build.
 

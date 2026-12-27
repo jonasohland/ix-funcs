@@ -3,9 +3,10 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
+    time::Duration,
 };
 
 use ix_proto::InvalidField;
@@ -14,7 +15,6 @@ use crate::{
     AssetLoader, AssetSpec, Error, LoadedAsset, Need, Result, TableUpdate,
     assets::AssetSender,
     exchange::Object,
-    follow::Run,
     input::{Connector, FlowRequest, OldFlows, OpenFlow},
     mxl::Instance,
     schedule::{Schedule, ScheduleLink},
@@ -22,6 +22,7 @@ use crate::{
     stats::Stats,
     tables::{Master, TableResult},
     wait::ThreadCounter,
+    work::{Run, run_until},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +50,10 @@ struct RunningLoop<Params> {
     current: Schedule<Params>,
 }
 
+pub(crate) fn nanoseconds(duration: Duration) -> u64 {
+    duration.as_nanos().try_into().unwrap_or(u64::MAX)
+}
+
 fn spawn<Params: 'static>(
     name: String,
     mut runner: Box<dyn Run<Params>>,
@@ -57,13 +62,23 @@ fn spawn<Params: 'static>(
     events: Events,
 ) -> Result<JoinHandle<Result<Stats>>> {
     let run = move || {
-        let result = runner.run_until(&counter, &stop, &events);
+        let result = run_until(&mut *runner, &counter, &stop, &events);
         if let Err(error) = &result {
             events(Event::Failed { message: error.to_string() });
         }
         result
     };
     std::thread::Builder::new().name(name).spawn(run).map_err(|error| Error::Io("cannot start a thread".into(), error))
+}
+
+/// The sides of the loops that the management layer uses.
+pub(crate) struct Links {
+    /// With the index of the loop.
+    pub connectors: Vec<(Connector, usize)>,
+    pub tables: Master,
+    pub assets: Vec<AssetSender>,
+    /// In nanoseconds.
+    pub deadline_offset: Arc<AtomicU64>,
 }
 
 /// An instance whose loops run. Dropping it stops the loops.
@@ -73,6 +88,8 @@ pub struct Running<Params> {
     connectors: Vec<(Connector, usize)>,
     tables: Master,
     assets: Vec<AssetSender>,
+    /// In nanoseconds.
+    deadline_offset: Arc<AtomicU64>,
     loops: Vec<RunningLoop<Params>>,
     stop: Arc<AtomicBool>,
 }
@@ -80,15 +97,14 @@ pub struct Running<Params> {
 impl<Params: Clone + Send + 'static> Running<Params> {
     pub(crate) fn start(
         mxl: Arc<Instance>,
-        connectors: Vec<(Connector, usize)>,
-        tables: Master,
-        assets: Vec<AssetSender>,
+        links: Links,
         parts: Vec<LoopParts<Params>>,
         schedule: Schedule<Params>,
         events: Events,
     ) -> Result<Self> {
-        let mut running =
-            Self { mxl, connectors, tables, assets, loops: Vec::with_capacity(parts.len()), stop: Arc::default() };
+        let Links { connectors, tables, assets, deadline_offset } = links;
+        let loops = Vec::with_capacity(parts.len());
+        let mut running = Self { mxl, connectors, tables, assets, loops, deadline_offset, stop: Arc::default() };
         for (position, LoopParts { runner, counter, schedule: link }) in parts.into_iter().enumerate() {
             link.incoming.send(Object::new(schedule.clone()));
             let name = format!("loop-{position}");
@@ -155,6 +171,11 @@ impl<Params: Clone + Send + 'static> Running<Params> {
             running.schedule.incoming.collect();
             running.schedule.incoming.send(Object::new(running.current.clone()));
         }
+    }
+
+    /// Changes the time between a tick of a `timeline` loop and its deadline. Other loops have no deadline.
+    pub fn set_deadline_offset(&self, offset: Duration) {
+        self.deadline_offset.store(nanoseconds(offset), Ordering::Relaxed);
     }
 
     pub fn has_tables(&self) -> bool {

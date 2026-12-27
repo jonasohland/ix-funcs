@@ -54,6 +54,7 @@ pub fn instance() -> Instance {
         connections: vec![Connection { input: "input".into(), flow_id: INPUT.into() }],
         schedule: vec![params(0, 0)],
         assets: Vec::new(),
+        deadline_offset: 0,
     }
 }
 

@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+// Is not used by the control plane.
+package ix.video_mixer.internal.v1;
+
+import "ix/options.proto";
+
+// Is calculated for each tick.
+message Values {
+  option (ix.native) = true;
+
+  // The positions of the inputs on the output `program`. They are the same outside of a transition.
+  optional uint32 from = 1;
+  optional uint32 to = 2;
+  // The part of `to`, from 0 to 16384. It is 0 outside of a transition.
+  optional uint32 amount = 3;
+}

@@ -82,6 +82,11 @@
             inherit (self.packages.${system}) ix-native;
           };
           video-lut-image = image pkgs self.packages.${system}.video-lut;
+          video-mixer = rustPackage {
+            name = "video-mixer";
+            inherit (self.packages.${system}) ix-native;
+          };
+          video-mixer-image = image pkgs self.packages.${system}.video-mixer;
           video-scale = rustPackage {
             name = "video-scale";
             inherit (self.packages.${system}) ix-native;

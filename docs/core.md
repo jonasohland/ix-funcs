@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut`, `functions/video-scale` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
 
-These parts do not exist yet: asset slots on the GPU, `timeline`, loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `select`, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot and a failed loop.
 
 ## Model
 
@@ -35,7 +35,7 @@ pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
     let b = setup.video_input("b", Location::Gpu, Accepts::Only(format))?;
     let program = setup.video_output("program", Location::Gpu, &format)?;
 
-    setup.timeline(format.rate, Loop {
+    setup.timeline(format.rate, config.max_repeats, Loop {
         inputs: vec![a, b],
         outputs: vec![program],
         tables: vec![],
@@ -53,7 +53,7 @@ pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {
 
 `Config`, `Params` and `Values` are generated structs that Rust and C++ share. `Native` calls a C++ processor through the C API. A processor in Rust implements the same trait, `Processor`, as `Native`. `Native::new` is `unsafe` because the compiler cannot check that the structs belong to the C++ processor. Only their sizes are compared.
 
-In the current version, `prepare` has no argument `inputs`, because a loop has only the input that it follows.
+`prepare` of a `follow` loop has no argument `inputs`, because the loop has only the input that it follows.
 
 `Setup` gets the MXL domain, the name of the instance, the GPU and the flow IDs of the outputs. `Setup::start` starts the loops with the first schedule and returns a `Running`. The management layer uses it to control the instance:
 
@@ -65,6 +65,7 @@ In the current version, `prepare` has no argument `inputs`, because a loop has o
 | `disconnect(input)` | Removes the flow from the input. The loop reports when it does not use the flow anymore |
 | `old_flows()` | Returns the flows that the loops do not use anymore. Releasing them can block |
 | `set_schedule(schedule)` | Replaces the parameters of all loops from the first time in the schedule on |
+| `set_deadline_offset(offset)` | Changes the deadline of `timeline` loops |
 | `has_tables()` | Returns whether the function has tables |
 | `update_tables(update)` | Checks the rows of an update and passes them to the loops |
 | `load(slot, spec)` | Checks the description of an asset and returns a loader, which gets the data in chunks on another thread |
@@ -234,11 +235,13 @@ This source reads an MXL flow. The media stays in the ring buffer of the flow.
 | `MXL_STATUS_OK`, index matches | `Ready` |
 | `MXL_STATUS_OK`, index does not match | `Lost`, the ring buffer still has an older grain in this position |
 | `MXL_STATUS_OK` with `MXL_GRAIN_FLAG_INVALID` | `Lost`, the producer has marked the grain as invalid or has skipped it |
-| `MXL_ERR_TIMEOUT`, `MXL_ERR_OUT_OF_RANGE_TOO_EARLY` | `Pending` |
+| `MXL_ERR_TIMEOUT`, `MXL_ERR_OUT_OF_RANGE_TOO_EARLY` | `Pending`, or `Lost` if the flow has a newer grain |
 | `MXL_ERR_OUT_OF_RANGE_TOO_LATE` | `Lost` |
 | `MXL_ERR_FLOW_INVALID` | `Closed` |
 
 If a running writer skips indexes, MXL marks the skipped grains as invalid. This does not work across a writer crash. A new writer opens the existing flow and does not know the last index of the old one, so the grains between them are not marked. A read of such an index returns `MXL_STATUS_OK` and an older grain without the invalid flag. The MXL reader does not compare the index, so the flow source does. This was tested with MXL 1.1.0 by killing a writer.
+
+MXL also does not mark the grains before the first one of a new flow. A read of them returns `MXL_ERR_TIMEOUT`, as for a grain that is not complete. The flow source therefore returns `Lost` for each incomplete grain before the head.
 
 A flow keeps 200 ms of media by default, which is 10 grains at 50 grains per second. A writer can overwrite a grain while a slow function is still reading it. After the work of the tick has finished, the loop therefore checks that all grains read directly from a flow are still available. If not, it marks the output grain as invalid and reports it.
 
@@ -468,13 +471,17 @@ An ST 2110 sender is a queue sink. Its thread sends each grain at the time of th
 A function declares each loop with one of these calls:
 
 - `setup.follow(input, ...)`: the loop runs for each grain of one input and waits for it without a deadline. The output keeps its index. A lost grain is not replaced. The loop writes an output grain that is marked as invalid, or a block of silence, so that functions downstream do not wait for it. If the producer stops, the loop produces nothing.
-- `setup.timeline(rate, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing.
+- `setup.timeline(rate, max_repeats, ...)`: the loop runs for each index of the output rate. It calls the processor when all inputs that are not skipped are ready, but not before the time of the index. At the deadline, which is the time of the index plus the offset, it replaces what is missing. An input without a flow is not waited for.
 
 The lower limit in `timeline` matters for functions whose inputs are always ready, such as a clip player or a multiviewer. Without it they would run faster than real time.
 
 A `follow` loop can have more inputs, for example a graphic that is keyed over the followed video. They must use `Latest`, so that they never delay the loop. `Setup` reports an error for other inputs. A function that has to align several inputs uses `timeline`.
 
-If a `timeline` loop falls behind, it continues with the first index whose deadline has not passed, and reports the skipped grains. When the output writes the next grain, MXL marks the skipped ones as invalid.
+A missing grain is replaced with the newest one before it, if this one is not more than `max_repeats` ticks old, and otherwise with black. The age is calculated from the times of the grain and the tick, so an input that was skipped does not repeat an old grain. The last good frame is kept when the flow is closed or replaced, but not when the control plane disconnects the input. The loop also has ticks if no input is connected.
+
+An input that is skipped is not read, but the loop still checks if its flow is closed, so that it is opened again before it is needed.
+
+The first index of a `timeline` loop is the one after the current time. If the loop falls behind, it continues with the first index whose deadline has not passed, and reports the skipped grains. When the output writes the next grain, MXL marks the skipped ones as invalid.
 
 ### Running a loop
 
@@ -483,11 +490,13 @@ A loop never blocks its thread. It is a state machine that runs as far as it can
 ```rust
 pub struct WaitFor {
     pub flow: Option<Notification>,  // counter of an MXL flow
-    pub until: Option<Timestamp>,    // continue at this time in any case
+    pub timeout: Option<Duration>,   // continue after this time in any case
 }
 
 fn run(&mut self) -> WaitFor;
 ```
+
+It also returns after each start of a tick, so that a loop that is always behind can be stopped.
 
 The thread always waits for its own counter as well. Finished GPU work, local sources and new connections change this counter, so they need no field.
 

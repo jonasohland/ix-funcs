@@ -11,6 +11,10 @@ pub struct Stats {
     pub overwritten: u64,
     /// Grains for which the output was already ahead.
     pub dropped: u64,
+    /// Input grains that a `timeline` loop has replaced with an older one or with black.
+    pub replaced: u64,
+    /// Ticks that a `timeline` loop has skipped because it was behind.
+    pub skipped: u64,
     /// Microseconds from the start of the processing to the commit, for the last grains.
     processing: Vec<f32>,
     /// Microseconds from the commit of the input to the commit of the output. Is empty for audio.
@@ -62,8 +66,9 @@ fn summary(values: &[f32]) -> Option<(f32, f32)> {
 
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let Self { grains, lost, overwritten, dropped, .. } = self;
+        let Self { grains, lost, overwritten, dropped, replaced, skipped, .. } = self;
         write!(f, "{grains} grains, {lost} lost, {overwritten} overwritten, {dropped} dropped")?;
+        write!(f, ", {replaced} replaced, {skipped} skipped")?;
         if let Some((median, max)) = self.processing() {
             write!(f, ", processing: median {median:.0} us, max {max:.0} us")?;
         }

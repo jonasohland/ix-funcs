@@ -50,12 +50,13 @@ impl<F: MediaFunction> Instance<F> {
         desired: Desired<F>,
         environment: &Environment,
     ) -> Result<(Self, Vec<Message>), ix_core::Error> {
-        let Desired { revision, spec, native, schedule, slots } = desired;
+        let Desired { revision, spec, native, schedule, slots, deadline_offset } = desired;
         let mut setup = Setup::new(Context {
             mxl: environment.mxl.clone(),
             name: spec.name.clone(),
             gpu: environment.gpu,
             outputs: spec.outputs.iter().map(|flow| (flow.output.clone(), flow.flow_id.clone())).collect(),
+            deadline_offset,
         });
         F::setup(&native, &mut setup)?;
         let events = environment.events.clone();
@@ -83,6 +84,7 @@ impl<F: MediaFunction> Instance<F> {
     pub fn update(&mut self, desired: Desired<F>) -> Result<Vec<Message>, InvalidField> {
         desired.slots.check(&self.running)?;
         self.running.set_schedule(desired.schedule);
+        self.running.set_deadline_offset(desired.deadline_offset);
         self.revision = desired.revision;
         Ok(self.set_slots(desired.slots))
     }

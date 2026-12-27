@@ -2,6 +2,7 @@
 
 mod assets;
 pub mod audio;
+mod black;
 mod exchange;
 mod flow;
 mod follow;
@@ -23,8 +24,11 @@ pub mod sink;
 pub mod source;
 mod stats;
 mod tables;
+mod time;
+mod timeline;
 pub mod video;
 pub mod wait;
+mod work;
 
 pub use assets::{Asset, AssetBuffer, AssetError, AssetId, AssetLoader, AssetSpec, Assets, LoadedAsset, Need, Raw};
 pub use function::{MediaFunction, NativeParams};
@@ -34,6 +38,7 @@ pub use schedule::Schedule;
 pub use setup::{Context, Loop, Setup};
 pub use stats::Stats;
 pub use tables::{Table, TableId, TableResult, TableRow, TableUpdate, Tables};
+pub use timeline::{DEFAULT_DEADLINE_OFFSET, Inputs};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

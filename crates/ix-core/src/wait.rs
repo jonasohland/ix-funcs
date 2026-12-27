@@ -25,6 +25,8 @@ pub struct Notification {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WaitFor {
     pub flow: Option<Notification>,
+    /// The loop continues after this time in any case.
+    pub timeout: Option<Duration>,
 }
 
 #[repr(C)]
@@ -71,15 +73,15 @@ impl ThreadCounter {
         unsafe { libc::syscall(libc::SYS_futex, self.0.as_ptr(), operation, i32::MAX) };
     }
 
-    /// Returns when the counter or the flow has changed, after the timeout, or on a signal.
-    pub fn wait(&self, value: u32, wait_for: WaitFor, timeout: Duration) -> Result<()> {
+    /// Returns when the counter or the flow has changed, after the timeout or `max_wait`, or on a signal.
+    pub fn wait(&self, value: u32, wait_for: WaitFor, max_wait: Duration) -> Result<()> {
         let mut waiters = [Waiter::new(self.0.as_ptr(), value, FUTEX_32 | FUTEX_PRIVATE), Waiter::default()];
         let mut count = 1;
         if let Some(flow) = wait_for.flow {
             waiters[1] = Waiter::new(flow.address, flow.value, FUTEX_32);
             count = 2;
         }
-        let deadline = deadline(timeout);
+        let deadline = deadline(wait_for.timeout.map_or(max_wait, |timeout| timeout.min(max_wait)));
         let status = unsafe {
             libc::syscall(libc::SYS_futex_waitv, waiters.as_ptr(), count, 0, &deadline, libc::CLOCK_MONOTONIC)
         };

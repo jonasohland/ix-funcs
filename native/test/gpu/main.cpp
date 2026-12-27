@@ -11,6 +11,7 @@
 
 #include "../planar_cases.hpp"
 #include "../scaler_cases.hpp"
+#include "../transition_cases.hpp"
 
 namespace {
 using namespace ix::test;
@@ -103,6 +104,41 @@ void testPlanar(ix::Stream &stream) {
     }
   }
 }
+
+void testTransitions(ix::Stream &stream) {
+  for (auto const &test : transitionCases()) {
+    auto const from = randomWords(test, 1);
+    auto const to = randomWords(test, 2);
+    auto output = std::vector<std::uint32_t>(from.size(), UNUSED);
+    auto const first = ix::GpuMemory{bytes(from)};
+    auto const second = ix::GpuMemory{bytes(to)};
+    auto const result = ix::GpuMemory{bytes(output)};
+    stream.copy(first.data(), from.data(), first.size());
+    stream.copy(second.data(), to.data(), second.size());
+    auto const layout = test.layout();
+    auto const a = ix::Frame<ix::Gpu>{layout, {first.data(), nullptr}};
+    auto const b = ix::Frame<ix::Gpu>{layout, {second.data(), nullptr}};
+    auto const target
+        = ix::MutableFrame<ix::Gpu>{layout, {result.data(), nullptr}};
+    switch (test.kind) {
+    case TransitionKind::MIX:
+      ix::av::mix(stream, a, b, test.amount, target);
+      break;
+    case TransitionKind::WIPE_RIGHT:
+      ix::av::wipeRight(stream, a, b, test.amount, target);
+      break;
+    case TransitionKind::WIPE_DOWN:
+      ix::av::wipeDown(stream, a, b, test.amount, target);
+      break;
+    }
+    stream.copy(output.data(), result.data(), result.size());
+    ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                  "cudaStreamSynchronize");
+    if (output != expectedTransition(test, from, to)) {
+      throw std::runtime_error{test.name() + " is wrong"};
+    }
+  }
+}
 } // namespace
 
 int main() {
@@ -116,6 +152,7 @@ int main() {
     testScaler(stream);
     testScalerChanges(stream);
     testPlanar(stream);
+    testTransitions(stream);
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

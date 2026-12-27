@@ -17,6 +17,7 @@
 
 #include "../planar_cases.hpp"
 #include "../scaler_cases.hpp"
+#include "../transition_cases.hpp"
 
 namespace {
 using namespace ix::av;
@@ -342,6 +343,41 @@ void testPlanar() {
           "packed " + test.name() + " is different from the CPU");
   }
 }
+
+void testTransitions() {
+  using ix::test::TransitionKind;
+  for (auto const &test : ix::test::transitionCases()) {
+    auto const from = ix::test::randomWords(test, 1);
+    auto const to = ix::test::randomWords(test, 2);
+    auto output = std::vector<std::uint32_t>(from.size(), 0xffffffffU);
+    if (test.kind == TransitionKind::MIX) {
+      for (auto i = std::size_t{0}; i < output.size(); ++i) {
+        output[i] = mixWords(from[i], to[i], test.amount);
+      }
+    } else {
+      auto const isRight = test.kind == TransitionKind::WIPE_RIGHT;
+      auto const groups = test.wordsPerLine() / V210Group::WORDS;
+      auto const step = WipeStep{
+          from.data(),
+          to.data(),
+          output.data(),
+          isRight ? wipePosition(test.width, test.amount, 2) : UINT32_MAX,
+          isRight ? test.height : wipePosition(test.height, test.amount, 1),
+          groups};
+      for (auto line = 0U; line < test.height; ++line) {
+        for (auto group = 0U; group < groups; ++group) {
+          wipeGroup(step, line, group);
+        }
+      }
+    }
+    check(output == ix::test::expectedTransition(test, from, to),
+          test.name() + " is wrong");
+  }
+  for (auto amount = 0U; amount <= TRANSITION_END; ++amount) {
+    check(mixWords(0x3ff00401U, 0x3ff00401U, amount) == 0x3ff00401U,
+          "a mix changes samples that are the same");
+  }
+}
 } // namespace
 
 int main() {
@@ -353,6 +389,7 @@ int main() {
     testReference();
     testScaler();
     testPlanar();
+    testTransitions();
     return 0;
   } catch (std::exception const &exception) {
     std::fprintf(stderr, "failed: %s\n", exception.what());

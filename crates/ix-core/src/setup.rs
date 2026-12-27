@@ -2,8 +2,12 @@
 
 mod data;
 mod follow;
+mod timeline;
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, atomic::AtomicU64},
+    time::Duration,
+};
 
 use self::data::Declared;
 pub use self::follow::Loop;
@@ -14,14 +18,14 @@ use crate::{
     input::{Connector, Input, video_input},
     mxl::Instance,
     output::VideoOutput,
-    running::{Event, Running},
+    running::{Event, Links, Running, nanoseconds},
     schedule::Schedule,
     tables::{Master, TableDefinition, TableSender},
     video::{Accepts, Location, VideoFormat},
 };
 
 /// Refers to an input of the same `Setup`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputId(usize);
 
 /// Refers to an output of the same `Setup`.
@@ -36,6 +40,9 @@ pub struct Context {
     pub gpu: Option<i32>,
     /// The name and the flow ID of each output.
     pub outputs: Vec<(String, String)>,
+    /// The time between a tick of a `timeline` loop and the deadline for its inputs. It must cover the latency
+    /// of all functions upstream.
+    pub deadline_offset: Duration,
 }
 
 enum DeclaredInput {
@@ -54,6 +61,8 @@ enum DeclaredOutput {
 
 pub struct Setup<Params> {
     context: Context,
+    /// In nanoseconds.
+    deadline_offset: Arc<AtomicU64>,
     /// An input or output is taken by its loop.
     inputs: Vec<Option<DeclaredInput>>,
     input_names: Vec<String>,
@@ -82,6 +91,7 @@ fn check_channel_count(name: &str, channel_count: u32) -> Result<()> {
 impl<Params: Clone + Send + 'static> Setup<Params> {
     pub fn new(context: Context) -> Self {
         Self {
+            deadline_offset: Arc::new(nanoseconds(context.deadline_offset).into()),
             context,
             inputs: Vec::new(),
             input_names: Vec::new(),
@@ -199,14 +209,12 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         self.check_complete()?;
         let definitions = self.tables.into_iter().map(|table| table.definition).collect();
         let tables = Master::new(definitions, self.table_senders);
-        Running::start(
-            self.context.mxl,
-            self.connectors,
+        let links = Links {
+            connectors: self.connectors,
             tables,
-            self.asset_senders,
-            self.loops,
-            schedule,
-            Arc::new(events),
-        )
+            assets: self.asset_senders,
+            deadline_offset: self.deadline_offset,
+        };
+        Running::start(self.context.mxl, links, self.loops, schedule, Arc::new(events))
     }
 }

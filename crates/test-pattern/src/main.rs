@@ -1,14 +1,20 @@
 //! Writes and checks a 1080p50 v210 flow for tests of media functions.
 //!
-//!     test-pattern write <domain> <flow-id> <frames> [--colors]
+//!     test-pattern write <domain> <flow-id> <frames> [--colors|<color>]
 //!     test-pattern check <domain> <flow-id> <frames> [--inverted|--colors]
 //!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
+//!     test-pattern check-mix <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern compare <domain> <flow-id> <frames> <other-flow-id>
 //!
 //! With `--colors`, all samples are valid colors, so their RGB values are between 0 and 1.
 //!
 //! `check-change` checks that all grains have the color `from`, and then the color `to` for the number
-//! of frames. It writes the index of the first grain with `to`. A color is `<Y>,<Cb>,<Cr>`.
+//! of frames. It writes the index of the first grain with `to`. A color is `<Y>,<Cb>,<Cr>`, `black`, or
+//! `bits` for the pattern without options. Black grains before the first one with `from` are ignored,
+//! because a function that aligns its inputs writes them until the inputs are connected.
+//!
+//! `check-mix` does the same, but the grains between both colors can each have any one color. It writes
+//! them as `mixed <index> <Y> <Cb> <Cr>`.
 //!
 //! `compare` checks that two flows with the same size have the same content. The size can be different
 //! from the pattern.
@@ -60,13 +66,24 @@ enum Pattern {
 }
 
 impl Pattern {
-    fn flat(color: &str) -> Result<Self> {
+    const BLACK: Self = Self::flat([64, 512, 512]);
+
+    const fn flat([y, cb, cr]: [u32; 3]) -> Self {
+        Self::Flat([word([cb, y, cr]), word([y, cb, y]), word([cr, y, cb]), word([y, cr, y])])
+    }
+
+    fn parse(color: &str) -> Result<Self> {
+        match color {
+            "black" => return Ok(Self::BLACK),
+            "bits" => return Ok(Self::Bits),
+            _ => {}
+        }
         let samples = color.split(',').map(str::parse).collect::<std::result::Result<Vec<u32>, _>>()?;
         let [y, cb, cr] = samples[..] else { return Err("a color does not have three samples".into()) };
         if samples.iter().any(|sample| *sample > 1023) {
             return Err("a sample is above 1023".into());
         }
-        Ok(Self::Flat([word([cb, y, cr]), word([y, cb, y]), word([cr, y, cb]), word([y, cr, y])]))
+        Ok(Self::flat([y, cb, cr]))
     }
 
     fn word(self, index: u64, position: usize) -> u32 {
@@ -97,7 +114,7 @@ impl Pattern {
     }
 }
 
-fn word([a, b, c]: [u32; 3]) -> u32 {
+const fn word([a, b, c]: [u32; 3]) -> u32 {
     a | b << 10 | c << 20
 }
 
@@ -110,11 +127,15 @@ fn main() -> Result<()> {
     match (*command, options) {
         ("write", []) => write(instance()?, flow_id, frames, Pattern::Bits),
         ("write", ["--colors"]) => write(instance()?, flow_id, frames, Pattern::Colors),
+        ("write", [color]) => write(instance()?, flow_id, frames, Pattern::parse(color)?),
         ("check", []) => check(instance()?, flow_id, frames, Pattern::Bits),
         ("check", ["--inverted"]) => check(instance()?, flow_id, frames, Pattern::Inverted),
         ("check", ["--colors"]) => check(instance()?, flow_id, frames, Pattern::Colors),
         ("check-change", [from, to]) => {
-            check_change(instance()?, flow_id, frames, Pattern::flat(from)?, Pattern::flat(to)?)
+            check_change(instance()?, flow_id, frames, Pattern::parse(from)?, Pattern::parse(to)?, false)
+        }
+        ("check-mix", [from, to]) => {
+            check_change(instance()?, flow_id, frames, Pattern::parse(from)?, Pattern::parse(to)?, true)
         }
         ("compare", [other]) => compare(instance()?, [flow_id, other], frames),
         _ => usage(),
@@ -122,7 +143,7 @@ fn main() -> Result<()> {
 }
 
 fn usage() -> Result<()> {
-    Err("usage: test-pattern write|check|check-change|compare <domain> <flow-id> <frames> [options]".into())
+    Err("usage: test-pattern write|check|check-change|check-mix|compare <domain> <flow-id> <frames> [options]".into())
 }
 
 fn words(grain: &Grain) -> usize {
@@ -169,8 +190,22 @@ fn check(instance: Arc<Instance>, flow_id: &str, frames: u64, pattern: Pattern) 
     if good == frames { Ok(()) } else { Err("the flow does not have the expected pattern".into()) }
 }
 
-/// The lost grains before the first one that can be read are ignored.
-fn check_change(instance: Arc<Instance>, flow_id: &str, frames: u64, from: Pattern, to: Pattern) -> Result<()> {
+/// The color of the first pixel.
+fn first_color(grain: &Grain) -> [u32; 3] {
+    let word = unsafe { grain.data.cast::<u32>().read() };
+    [word >> 10 & 0x3ff, word & 0x3ff, word >> 20 & 0x3ff]
+}
+
+/// The lost grains before the first one that can be read are ignored. With `mixes`, there can be flat
+/// grains with other colors between both patterns.
+fn check_change(
+    instance: Arc<Instance>,
+    flow_id: &str,
+    frames: u64,
+    from: Pattern,
+    to: Pattern,
+    mixes: bool,
+) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     let mut source = open_flow(&instance, flow_id, deadline)?;
     let mut before = 0;
@@ -192,6 +227,11 @@ fn check_change(instance: Arc<Instance>, flow_id: &str, frames: u64, from: Patte
                 println!("changed at the grain {first}, after {before} grains");
                 return Ok(());
             }
+        } else if before == 0 && Pattern::BLACK.matches(&grain) {
+            continue;
+        } else if mixes && before > 0 && change.is_none() && Pattern::flat(first_color(&grain)).matches(&grain) {
+            let [y, cb, cr] = first_color(&grain);
+            println!("mixed {index} {y} {cb} {cr}");
         } else {
             return Err(format!("the grain {index} has a wrong color").into());
         }

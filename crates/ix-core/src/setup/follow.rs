@@ -5,7 +5,7 @@ use crate::{
     AssetId, Assets, Error, Result, TableId, Tables, Tick,
     assets::assets,
     audio::{AudioBuffer, check_block_size},
-    follow::{FollowLoop, Resources, Run},
+    follow::FollowLoop,
     gpu::Stream,
     input::{Connector, Input, audio_input},
     output::{AudioOutput, Output},
@@ -14,6 +14,7 @@ use crate::{
     tables::tables,
     video::{Frame, Location},
     wait::ThreadCounter,
+    work::{Run, Work},
 };
 
 /// One processor with its inputs and outputs, in the order that the processor declares.
@@ -31,6 +32,21 @@ pub(crate) struct LoopParts<Params> {
     pub runner: Box<dyn Run<Params>>,
     pub counter: ThreadCounter,
     pub schedule: Arc<ScheduleLink<Params>>,
+}
+
+/// The other side of a loop.
+pub(super) struct Link<Params> {
+    pub connectors: Vec<Connector>,
+    counter: ThreadCounter,
+    schedule: Arc<ScheduleLink<Params>>,
+}
+
+/// What a loop gets from the declarations of its slots.
+pub(super) struct Parts<Params, Process> {
+    /// With their memory.
+    pub inputs: Vec<(Input, Media)>,
+    pub work: Work<Params, Process>,
+    pub link: Link<Params>,
 }
 
 impl<Params: Clone + Send + 'static> Setup<Params> {
@@ -79,25 +95,45 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         Process: Processor<Params, Values> + 'static,
     {
         let [input] = &declaration.inputs[..] else {
-            return Err(Error::Unsupported("loops with several inputs are not implemented".into()));
+            return Err(Error::Unsupported("a loop with several inputs must be declared with timeline".into()));
         };
         if input.0 != followed.0 {
             return error("the loop does not have the input that it follows");
         }
-        if declaration.outputs.is_empty() {
+        let Loop { inputs, outputs, tables, assets, prepare, process } = declaration;
+        let mut parts = self.take_parts(&inputs, &outputs, (&tables, &assets), process, block_size)?;
+        let (input, media) = parts.inputs.pop().expect("the loop has one input");
+        self.push_loop(Box::new(FollowLoop::new(prepare, parts.work, input, media)), parts.link);
+        Ok(())
+    }
+
+    pub(super) fn take_parts<Values, Process: Processor<Params, Values>>(
+        &mut self,
+        input_ids: &[InputId],
+        output_ids: &[OutputId],
+        (table_ids, asset_ids): (&[TableId], &[AssetId]),
+        process: Process,
+        block_size: Option<u32>,
+    ) -> Result<Parts<Params, Process>> {
+        if output_ids.is_empty() {
             return Err(Error::Unsupported("loops without an output are not implemented".into()));
         }
-        let (input, connector, input_media) = self.take_input(*input, block_size)?;
-        let (outputs, output_media) = self.take_outputs(&declaration.outputs, block_size)?;
-        let table_definitions = self.use_tables(&declaration.tables)?;
-        let asset_definitions = self.use_assets(&declaration.assets)?;
+        let (mut inputs, mut connectors) = (Vec::with_capacity(input_ids.len()), Vec::with_capacity(input_ids.len()));
+        for id in input_ids {
+            let (input, connector, media) = self.take_input(*id, block_size)?;
+            inputs.push((input, media));
+            connectors.push(connector);
+        }
+        let outputs = self.take_outputs(output_ids, block_size)?;
+        let table_definitions = self.use_tables(table_ids)?;
+        let asset_definitions = self.use_assets(asset_ids)?;
         let slots = Slots {
-            inputs: vec![input.slot()],
-            outputs: outputs.iter().map(Output::slot).collect(),
+            inputs: inputs.iter().map(|(input, _)| input.slot()).collect(),
+            outputs: outputs.0.iter().map(Output::slot).collect(),
             tables: table_definitions.iter().map(|(_, definition)| definition.slot()).collect(),
             assets: asset_definitions.iter().filter_map(|(_, definition)| definition.slot()).collect(),
         };
-        if let Some(declared) = declaration.process.slots()
+        if let Some(declared) = process.slots()
             && declared != slots
         {
             return error(format!("the processor has {declared:?}, but the loop has {slots:?}"));
@@ -112,25 +148,15 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         self.table_senders.push(table_sender);
         self.asset_senders.extend(asset_senders);
         let mxl = self.context.mxl.clone();
-        let schedule_link = schedule.clone();
-        let resources = Resources {
-            stream,
-            input,
-            input_media,
-            outputs,
-            output_media,
-            schedule: schedule_link,
-            tables,
-            assets,
-            mxl,
-        };
-        self.connectors.push((connector, self.loops.len()));
-        self.loops.push(LoopParts {
-            runner: Box::new(FollowLoop::new(declaration.prepare, declaration.process, resources)),
-            counter,
-            schedule,
-        });
-        Ok(())
+        let work = Work::new(stream, process, outputs, schedule.clone(), (tables, assets), mxl);
+        Ok(Parts { inputs, work, link: Link { connectors, counter, schedule } })
+    }
+
+    pub(super) fn push_loop(&mut self, runner: Box<dyn Run<Params>>, link: Link<Params>) {
+        let Link { connectors, counter, schedule } = link;
+        let position = self.loops.len();
+        self.connectors.extend(connectors.into_iter().map(|connector| (connector, position)));
+        self.loops.push(LoopParts { runner, counter, schedule });
     }
 
     /// Returns the input and its memory.

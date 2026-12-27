@@ -1,6 +1,10 @@
+use std::time::Duration;
+
 use ix_control::v1::{self, Connection, Instance, OutputFlow, ScheduledParams};
-use ix_core::{AssetSpec, MediaFunction, NativeParams, Running, Schedule};
+use ix_core::{AssetSpec, DEFAULT_DEADLINE_OFFSET, MediaFunction, NativeParams, Running, Schedule};
 use ix_proto::{InvalidField, ToNative, unpack};
+
+const MAX_DEADLINE_OFFSET: Duration = Duration::from_secs(1);
 
 /// A state that has been checked.
 pub struct Desired<F: MediaFunction> {
@@ -9,6 +13,7 @@ pub struct Desired<F: MediaFunction> {
     pub native: NativeConfig<F>,
     pub schedule: Schedule<NativeParams<F>>,
     pub slots: Slots,
+    pub deadline_offset: Duration,
 }
 
 #[derive(PartialEq)]
@@ -47,6 +52,7 @@ impl<F: MediaFunction> Desired<F> {
     pub fn check(revision: u64, mut instance: Instance) -> Result<Self, InvalidField> {
         check_names(&instance)?;
         let assets = check_assets(instance.assets)?;
+        let deadline_offset = check_deadline_offset(instance.deadline_offset)?;
         // The order has no meaning, so another order must not create a new instance.
         instance.outputs.sort_by(|a, b| a.output.cmp(&b.output));
         let (config, native) = unpack::<F::Config>(instance.config.as_ref(), "config")?;
@@ -58,6 +64,7 @@ impl<F: MediaFunction> Desired<F> {
             native,
             schedule,
             slots: Slots { connections: instance.connections, assets },
+            deadline_offset,
         })
     }
 }
@@ -102,6 +109,17 @@ fn check_assets(assets: Vec<v1::Asset>) -> Result<Vec<(String, AssetSpec)>, Inva
     assets.into_iter().enumerate().map(check).collect()
 }
 
+fn check_deadline_offset(nanoseconds: u64) -> Result<Duration, InvalidField> {
+    match Duration::from_nanos(nanoseconds) {
+        Duration::ZERO => Ok(DEFAULT_DEADLINE_OFFSET),
+        offset if offset > MAX_DEADLINE_OFFSET => {
+            let reason = format!("{nanoseconds} is above the maximum {}", MAX_DEADLINE_OFFSET.as_nanos());
+            Err(InvalidField::new("deadline_offset", reason))
+        }
+        offset => Ok(offset),
+    }
+}
+
 fn check_schedule<F: MediaFunction>(
     config: &NativeConfig<F>,
     entries: &[ScheduledParams],
@@ -123,6 +141,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_deadline_offset_has_a_default_and_a_maximum() {
+        assert_eq!(check_deadline_offset(0).unwrap(), DEFAULT_DEADLINE_OFFSET);
+        assert_eq!(check_deadline_offset(1_000_000_000).unwrap(), MAX_DEADLINE_OFFSET);
+        assert_eq!(check_deadline_offset(1_000_000_001).unwrap_err().path, "deadline_offset");
+    }
+
+    #[test]
     fn the_order_of_the_outputs_has_no_meaning() {
         let outputs = |names: [&str; 2]| {
             let flow = |name: &str| OutputFlow { output: name.into(), flow_id: format!("flow-{name}") };
@@ -136,6 +161,7 @@ mod tests {
                     params: Some(prost_types::Any::from_msg(&proto::Params::default()).unwrap()),
                 }],
                 assets: Vec::new(),
+                deadline_offset: 0,
             };
             Desired::<Invert>::check(1, instance).map(|desired| desired.spec.outputs).unwrap()
         };

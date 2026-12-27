@@ -4,7 +4,7 @@ mod definition;
 
 use ix_proto::{
     InvalidField,
-    v1::native::{IX_COLORSPACE_BT2100, IX_PIXEL_V210, IX_RANGE_FULLPROTECT, ix_rational},
+    v1::native::{IX_COLORSPACE_BT2100, IX_PIXEL_V210, IX_RANGE_FULLPROTECT, IX_RANGE_NARROW, ix_rational},
 };
 
 pub use ix_proto::v1::native::ix_video_format as VideoFormat;
@@ -132,6 +132,17 @@ impl Accepts {
         )))
     }
 
+    /// The layout and the range of the largest accepted frame.
+    pub(crate) fn largest_frame(&self) -> Result<(VideoLayout, u32)> {
+        match self {
+            Self::Only(format) | Self::Within(format) => Ok((VideoLayout::new(format)?, format.range)),
+            Self::UpTo { pixels, width, height } => {
+                let pixel = *pixels.first().ok_or_else(|| Error::Setup("the input accepts no pixel format".into()))?;
+                Ok((VideoLayout::with_size(pixel, *width, *height)?, IX_RANGE_NARROW))
+            }
+        }
+    }
+
     pub(crate) fn max_size(&self) -> Result<usize> {
         match self {
             Self::Only(format) | Self::Within(format) => {
@@ -164,8 +175,7 @@ fn same(a: &VideoFormat, b: &VideoFormat) -> bool {
 #[cfg(test)]
 mod tests {
     use ix_proto::v1::native::{
-        IX_COLORSPACE_BT709, IX_COLORSPACE_BT2020, IX_RANGE_FULL, IX_RANGE_NARROW, IX_TRANSFER_HLG, IX_TRANSFER_PQ,
-        IX_TRANSFER_SDR,
+        IX_COLORSPACE_BT709, IX_COLORSPACE_BT2020, IX_RANGE_FULL, IX_TRANSFER_HLG, IX_TRANSFER_PQ, IX_TRANSFER_SDR,
     };
 
     use super::*;

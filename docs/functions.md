@@ -1,6 +1,6 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. `video-lut`, `video-text`, `audio-matrix` and `video-scale` are implemented, the others are not. The order of the others is not decided. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. `multiviewer` is not implemented, the others are. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
 `functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are tested with `video-text`, `audio-matrix` and `native/test/processor`, but not with a processor on a GPU.
 
@@ -14,14 +14,14 @@ The order is the recommended one.
 | `video-text` | Draws text on the CPU | Fonts as a Rust object, message assets, tables together with assets | Nothing, it is implemented |
 | `audio-matrix` | Mixes 64 × 64 audio channels on the CPU | Thousands of rows, large updates, gain ramps | Nothing, it is implemented |
 | `video-scale` | Makes two smaller versions of a source on the CPU or the GPU | Input with several sizes, several outputs | Nothing, it is implemented |
-| `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | `timeline`, loops with several inputs |
-| `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | The same as `video-mixer`, and `Select::Latest` |
+| `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | Nothing, it is implemented |
+| `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | `Select::Latest` |
 
 `video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` is the first function with several outputs and the first C++ processor for video without a GPU.
 
 ## Functions
 
-The messages are sketches, except those of `video-lut`, `video-text`, `audio-matrix` and `video-scale`. Field numbers, limits and defaults are left out.
+The messages of `multiviewer` are sketches. Field numbers, limits and defaults are left out for all functions.
 
 ### video-lut
 
@@ -165,14 +165,26 @@ Tests:
 
 Cuts, mixes and wipes between sources, with a program and a preview output.
 
-- Inputs and outputs: four inputs with one format, and the outputs `program` and `preview`. All are on the GPU.
-- Config: `{VideoFormat format}`.
-- Parameters: `{program; preview; Transition {from; to; start; duration; type}}`.
-- Tables and assets: none in the first version.
+- Inputs and outputs: `input_a` to `input_d` with one format, and the outputs `program` and `preview`. All are on the GPU.
+- Config: `{VideoFormat format; uint32 max_repeats = 25}`. The width is even.
+- Parameters: `{Input program; Input preview; Transition transition {Input from; uint64 start; uint32 duration_ms; TransitionKind kind = MIX | WIPE_RIGHT | WIPE_DOWN}}`.
+- Tables and assets: none.
 
-This function tests aligned inputs, an input that fails while the others work, and values that `prepare` calculates for each tick. Besides `timeline` and loops with several inputs, it needs the replacement of missing grains, `Inputs::skip`, and a field for the deadline in `control.proto`.
+The complete definitions are in `video_mixer.proto`. A cut is a parameter set with another `program` in the schedule. During a transition, `program` is the new input, so there is no field for it in `Transition`. A transition that has ended has no effect and can stay in later sets with the same `program`.
 
-Test: after a cut, the output is identical to the selected input. For a mix of two flat pictures with a defined integer rounding, the test calculates the value of each grain from its index.
+The loop is a `timeline`. `prepare` calculates the position of the transition from the TAI time of the tick and skips the inputs that are on no output. The message for this result is in `video_mixer_values.proto`, which the control plane does not use.
+
+A mix is calculated with the code values of Y, Cb and Cr. The part of the new picture has 14 bits, and each sample is rounded to the nearest integer. A wipe has a hard edge, which is always between two pairs of pixels. The kernels are in `native/av/transition.cu`. Without a transition, the picture is copied without a change.
+
+A source without a new grain delays both outputs until the deadline if one of them needs it, see `deadline_offset` in `control.proto`. Its last grain is then repeated for up to `max_repeats` grains, and after that the picture is black. If its flow was closed, there is no delay. The processor writes a warning to the log when an input that it needs becomes black.
+
+These things are not implemented: a fade to black, keys, wipes with a soft edge, and a report of missing grains to the control plane.
+
+Tests:
+
+- `cargo test -p video-mixer` tests the calculation of the transitions, the selection of the inputs and wrong values. It does not process video, because the function needs a GPU. The `timeline` loop is tested in `ix-core` with a processor on the CPU.
+- `native/test/av` runs the calculations of the transitions on the CPU and `native/test/gpu` runs them on a GPU. Both compare all samples with a separate calculation.
+- `functions/video-mixer/test/run.sh` runs two instances in a pod on each GPU node. One has a mix of two flat pictures, and the script calculates the color of each grain from its index. Its preview must become black after a writer has ended. The other one has a cut in the schedule, and the output must be identical to the new input from the exact grain on.
 
 ### multiviewer
 
@@ -195,7 +207,7 @@ Test: flat sources with tiles on whole pixels.
 | Feature | `video-lut` | `video-text` | `audio-matrix` | `video-scale` | `video-mixer` | `multiviewer` |
 |---|---|---|---|---|---|---|
 | `check` of the config | yes | yes | yes | yes | yes | yes |
-| `check_params` with the config | | yes | | partly | yes | yes |
+| `check_params` with the config | | yes | | partly | | yes |
 | Parameters with a time | yes | yes | partly | yes | yes | yes |
 | New connection of an input | yes | yes | yes | yes | yes | yes |
 | Input with several formats | | | | yes | | yes |
@@ -226,7 +238,7 @@ These gaps were found by reading the code, not with tests.
 
 Needed for one of the functions:
 
-- `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. A `follow` loop must therefore use `Accepts::Only` or `Accepts::Within`, but `Setup` does not check this.
+- `Accepts::UpTo` accepts each grain rate. A `follow` loop uses the grain index of the input for the output, so a flow with 25 Hz gets wrong times on an output with 50 Hz. A `follow` loop must therefore use `Accepts::Only` or `Accepts::Within`, but `Setup` does not check this. A `timeline` loop converts the index. `Setup` also does not check that the rate of a `timeline` loop is the rate of its outputs.
 - The `mock-control-plane` program sends only default rows for tables, so it cannot show the fields of `video-text`, and `audio-matrix` is silent with it. The library can send all rows. `test-pattern` has only 1080p50.
 - A function cannot report that a parameter selects an optional asset slot that is empty. `check_params` does not get the assets, and an error from the processor ends the process. `video-lut` copies the input without a LUT, but the control plane does not get a message about it.
 

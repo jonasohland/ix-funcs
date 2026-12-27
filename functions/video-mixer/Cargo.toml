@@ -1,0 +1,21 @@
+[package]
+name = "video-mixer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ix-core = { workspace = true, features = ["gpu"] }
+ix-management.workspace = true
+ix-processor.workspace = true
+ix-proto.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+ix-codegen = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+ix-control.workspace = true
+ix-function-testing.workspace = true
+ix-testing.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

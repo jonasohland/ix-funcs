@@ -2,7 +2,13 @@ use std::{mem::zeroed, path::Path, ptr::null_mut, sync::Arc};
 
 use mxl::Error as MxlError;
 
-use crate::{Availability, Error, Grain, Result, Tick, flow::Reader, mxl::Instance, wait::Notification};
+use crate::{
+    Availability, Error, Grain, Result, Tick,
+    flow::Reader,
+    mxl::Instance,
+    time::{Position, position},
+    wait::Notification,
+};
 
 /// What a loop follows. An index is a grain of a video flow or a block of an audio flow. No function
 /// blocks.
@@ -48,6 +54,11 @@ impl FlowSource {
         &self.reader.directory
     }
 
+    /// The grain that contains the time of an index of a loop with this rate.
+    pub(crate) fn position(&self, index: u64, rate: &mxl_sys::Rational) -> Position {
+        position(index, rate, &self.reader.config.common.grainRate)
+    }
+
     pub fn grain(&mut self, index: u64) -> Result<Option<Grain>> {
         Ok(self.read(index)?.1)
     }
@@ -62,6 +73,8 @@ impl FlowSource {
             Availability::Ready if info.index != index || info.flags & mxl_sys::MXL_GRAIN_FLAG_INVALID != 0 => {
                 Availability::Lost
             }
+            // A new writer does not mark the grains before its first one, so they look like unfinished ones.
+            Availability::Pending if self.reader.head()?.is_some_and(|head| index < head) => Availability::Lost,
             availability => availability,
         };
         let grain = (availability == Availability::Ready).then(|| Grain {

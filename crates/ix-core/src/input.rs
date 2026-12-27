@@ -1,5 +1,8 @@
+mod aligned;
+
 use std::sync::Arc;
 
+pub(crate) use self::aligned::{AlignedInput, Arrival};
 use crate::{
     Availability, Result,
     audio::{AudioSource, FadeIn, check_definition},
@@ -7,6 +10,7 @@ use crate::{
     gpu::{Memory, RegisteredGrains, Stream},
     mxl::Instance,
     processor::{Media, MediaKind, Slot},
+    running::Event,
     source::{FlowSource, Source},
     video::{Accepts, Frame, Location, VideoLayout, from_definition},
     wait::ThreadCounter,
@@ -75,14 +79,33 @@ impl Input {
 
     /// Takes a new connection. Must not be called while the GPU uses the current one.
     pub fn update(&mut self) -> bool {
-        let Some(new) = self.exchange.take() else { return false };
+        let Some(new) = self.take_new() else { return false };
+        self.replace(new);
+        true
+    }
+
+    /// Returns a new connection. `replace` must be called with it.
+    fn take_new(&self) -> Option<Box<Object<Option<Connection>>>> {
+        self.exchange.take()
+    }
+
+    fn replace(&mut self, new: Box<Object<Option<Connection>>>) {
         if let Some(old) = self.connection.replace(new) {
             self.exchange.give_back(old);
         }
         if let Kind::Audio(fade) = &mut self.kind {
             fade.restart();
         }
-        true
+    }
+
+    /// The event after a new connection was taken.
+    pub fn connection_event(&mut self) -> Event {
+        let flow_id = self.connection().map(|connection| connection.flow_id.clone());
+        let input = self.name.clone();
+        match flow_id {
+            Some(flow_id) => Event::Connected { input, flow_id },
+            None => Event::Disconnected { input },
+        }
     }
 
     /// Passes the connection back, because the flow can only be opened again after it is released.
@@ -180,6 +203,14 @@ impl Connector {
             flow_id: flow_id.into(),
             accepts: self.accepts.clone(),
             destination: self.destination(counter),
+        }
+    }
+
+    /// The layout and the range of the largest accepted frame. Is empty for audio.
+    pub fn largest_frame(&self) -> Result<Option<(VideoLayout, u32)>> {
+        match &self.accepts {
+            AcceptedFlow::Video { accepts, .. } => accepts.largest_frame().map(Some),
+            AcceptedFlow::Audio { .. } => Ok(None),
         }
     }
 

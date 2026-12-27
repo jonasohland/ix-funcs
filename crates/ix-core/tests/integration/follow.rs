@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use ix_core::{
-    Availability, Context, Error, Event, Loop, Result, Schedule, Setup, Tables, Tick,
+    Availability, Context, DEFAULT_DEADLINE_OFFSET, Error, Event, Loop, Result, Schedule, Setup, Tables, Tick,
     mxl::Instance,
     processor::{Info, Processor},
     sink::FlowSink,
@@ -207,7 +207,8 @@ fn an_open_flow_goes_to_the_input_of_its_request() {
     let _writers = [domain.create_flow(INPUT), domain.create_flow(OTHER)];
     let outputs = vec![("first".into(), OUTPUT.into()), ("second".into(), MISSING.into())];
     let mxl = Instance::open(domain.path()).unwrap();
-    let mut setup = Setup::new(Context { mxl, name: "test".into(), gpu: None, outputs });
+    let deadline_offset = DEFAULT_DEADLINE_OFFSET;
+    let mut setup = Setup::new(Context { mxl, name: "test".into(), gpu: None, outputs, deadline_offset });
     for name in ["first", "second"] {
         let input = setup.video_input(name, Location::Host, Accepts::Only(format())).unwrap();
         let output = setup.video_output(name, Location::Host, &format()).unwrap();

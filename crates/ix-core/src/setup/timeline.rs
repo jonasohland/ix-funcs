@@ -1,0 +1,52 @@
+use ix_proto::v1::native::ix_rational;
+
+use super::{Loop, Setup, error};
+use crate::{
+    Assets, Error, Inputs, Result, Tables, Tick, black::BlackFrames, input::AlignedInput, processor::Processor,
+    time::Rate, timeline::TimelineLoop, video::Location,
+};
+
+impl<Params: Clone + Send + 'static> Setup<Params> {
+    /// Declares a loop that runs for each index of `rate`, which is the rate of its outputs. All inputs have
+    /// video. The loop reads the grains at the time of the index and waits for them until the deadline, see
+    /// `Context::deadline_offset`. An input without a flow is not waited for.
+    ///
+    /// A missing grain is replaced with the last good one for up to `max_repeats` ticks, and then with
+    /// black.
+    pub fn timeline<Values, Prepare, Process>(
+        &mut self,
+        rate: ix_rational,
+        max_repeats: u32,
+        declaration: Loop<Prepare, Process>,
+    ) -> Result<()>
+    where
+        Values: Send + 'static,
+        Prepare: FnMut(Tick, &Params, &Tables, &Assets, &mut Inputs) -> Values + Send + 'static,
+        Process: Processor<Params, Values> + 'static,
+    {
+        if rate.numerator == 0 || rate.denominator == 0 {
+            return error("the rate of the loop is not valid");
+        }
+        let Loop { inputs: ids, outputs, tables, assets, prepare, process } = declaration;
+        let mut parts = self.take_parts(&ids, &outputs, (&tables, &assets), process, None)?;
+        let rate = Rate::new(rate, self.context.mxl.clone());
+        // Times are rounded, so the limit is between two ticks.
+        let max_age = rate.tick(max_repeats.into()).time + rate.tick(1).time / 2;
+
+        let mut black = BlackFrames::default();
+        let mut inputs = Vec::with_capacity(ids.len());
+        for ((input, _), connector) in parts.inputs.into_iter().zip(&parts.link.connectors) {
+            let frame = connector.largest_frame()?;
+            let (layout, range) = frame.ok_or_else(|| Error::Unsupported("the input has no video".into()))?;
+            let gpu = match input.slot().location {
+                Location::Host => None,
+                Location::Gpu => Some((self.gpu()?, parts.work.stream.as_mut().expect("the loop has a stream"))),
+            };
+            inputs.push(AlignedInput::new(input, black.get(layout, range, gpu)?, max_age));
+        }
+        let offset = self.deadline_offset.clone();
+        let runner = TimelineLoop::new(parts.work, prepare, inputs, Inputs::new(&ids), rate, offset);
+        self.push_loop(Box::new(runner), parts.link);
+        Ok(())
+    }
+}

@@ -1,0 +1,177 @@
+# Template for run.sh, which replaces the names between @ characters.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: video-mixer-@NODE@
+  labels:
+    app.kubernetes.io/name: video-mixer-test
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/hostname: @NODE@
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: domain
+      emptyDir:
+        medium: Memory
+        sizeLimit: 1Gi
+  # Kubernetes sends SIGTERM to these containers when the others have ended.
+  initContainers:
+    - name: control-plane
+      image: @CONTROL_PLANE_IMAGE@
+      # The image is imported into containerd on the node. There is no registry.
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args:
+        - 127.0.0.1:50051
+        - |-
+          mix={
+            "revision": 1,
+            "instance": {
+              "name": "mixer-mix",
+              "outputs": [
+                {"output": "program", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a910"},
+                {"output": "preview", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a911"}
+              ],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_mixer.v1.Config",
+                "format": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                }
+              },
+              "connections": [
+                {"input": "input_a", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a900"},
+                {"input": "input_b", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a901"},
+                {"input": "input_c", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a902"},
+                {"input": "input_d", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a903"}
+              ],
+              "schedule": [
+                {"params": {"@type": "type.googleapis.com/ix.video_mixer.v1.Params", "preview": "INPUT_D"}},
+                {
+                  "time": "+12",
+                  "params": {
+                    "@type": "type.googleapis.com/ix.video_mixer.v1.Params",
+                    "program": "INPUT_B", "preview": "INPUT_D",
+                    "transition": {"from": "INPUT_A", "start": "+12", "durationMs": 500}
+                  }
+                }
+              ]
+            }
+          }
+        - |-
+          cut={
+            "revision": 1,
+            "instance": {
+              "name": "mixer-cut",
+              "outputs": [
+                {"output": "program", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a912"},
+                {"output": "preview", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a913"}
+              ],
+              "config": {
+                "@type": "type.googleapis.com/ix.video_mixer.v1.Config",
+                "format": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                }
+              },
+              "connections": [
+                {"input": "input_a", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a900"},
+                {"input": "input_b", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a901"},
+                {"input": "input_c", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a902"},
+                {"input": "input_d", "flowId": "4c0a8e52-7b1d-4c39-9d57-61d2f0b3a903"}
+              ],
+              "schedule": [
+                {"params": {"@type": "type.googleapis.com/ix.video_mixer.v1.Params", "preview": "INPUT_D"}},
+                {
+                  "time": "+12",
+                  "params": {
+                    "@type": "type.googleapis.com/ix.video_mixer.v1.Params",
+                    "program": "INPUT_C", "preview": "INPUT_D"
+                  }
+                }
+              ]
+            }
+          }
+      securityContext: &security
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+    - name: mix
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: mix }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+      securityContext: *security
+      resources: &resources
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts: &domain
+        - { name: domain, mountPath: /domain }
+    - name: cut
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: cut }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+      securityContext: *security
+      resources: *resources
+      volumeMounts: *domain
+  containers:
+    - name: writer-a
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a900, "1000", "@A@"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: writer-b
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a901, "1000", "@B@"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: writer-c
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a902, "1000"]
+      securityContext: *security
+      volumeMounts: *domain
+    # Ends before the others, and its flow is removed.
+    - name: writer-d
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a903, "500", "500,500,500"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: check-mix
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check-mix, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a910, "100", "@A@", "@B@"]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: check-black
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check-change, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a911, "100", "500,500,500", black]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: check-cut
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check-change, /domain, 4c0a8e52-7b1d-4c39-9d57-61d2f0b3a912, "100", "@A@", bits]
+      securityContext: *security
+      volumeMounts: *domain

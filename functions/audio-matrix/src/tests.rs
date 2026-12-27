@@ -34,6 +34,7 @@ fn instance(channels: u32, schedule: Vec<ScheduledParams>) -> Instance {
         connections: vec![Connection { input: "input".into(), flow_id: INPUT.into() }],
         schedule,
         assets: vec![],
+        deadline_offset: 0,
     }
 }
 

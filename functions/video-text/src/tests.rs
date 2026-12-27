@@ -122,6 +122,7 @@ fn instance(schedule: Vec<ScheduledParams>, assets: Vec<Asset>) -> Instance {
         connections: vec![Connection { input: "input".into(), flow_id: INPUT.into() }],
         schedule,
         assets,
+        deadline_offset: 0,
     }
 }
 

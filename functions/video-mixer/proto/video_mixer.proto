@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package ix.video_mixer.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  // The format of all inputs and outputs. The width is even.
+  ix.v1.VideoFormat format = 1;
+  // If a grain of an input is missing, its last good one is repeated for up to this number of grains.
+  // The input is then black.
+  optional uint32 max_repeats = 2 [(ix.default) = "25", (ix.max) = 1000];
+}
+
+enum Input {
+  INPUT_UNSPECIFIED = 0;
+  // The input `input_a`, and so on.
+  INPUT_A = 1;
+  INPUT_B = 2;
+  INPUT_C = 3;
+  INPUT_D = 4;
+}
+
+// A cut is a new parameter set with another `program` and without a transition, in the schedule at the
+// time of the cut.
+message Params {
+  option (ix.native) = true;
+
+  // The input on the output `program`. During a transition, this is the new input.
+  optional Input program = 1 [(ix.default) = "INPUT_A"];
+  // The input on the output `preview`.
+  optional Input preview = 2 [(ix.default) = "INPUT_B"];
+  // How the output `program` changes to its input. A transition that has ended has no effect, so it can
+  // stay in later parameter sets with the same `program`.
+  Transition transition = 3;
+}
+
+// Is calculated from the TAI time of each grain, so a lost grain does not delay it.
+message Transition {
+  // The input before and at the start.
+  optional Input from = 1 [(ix.default) = "INPUT_A"];
+  // TAI time in nanoseconds. The output shows `from` before it.
+  optional uint64 start = 2 [(ix.default) = "0"];
+  // There is no transition if this is 0.
+  optional uint32 duration_ms = 3 [(ix.default) = "0", (ix.max) = 60000];
+  optional TransitionKind kind = 4 [(ix.default) = "TRANSITION_KIND_MIX"];
+}
+
+enum TransitionKind {
+  TRANSITION_KIND_UNSPECIFIED = 0;
+  TRANSITION_KIND_MIX = 1;
+  // The new input appears from the left.
+  TRANSITION_KIND_WIPE_RIGHT = 2;
+  // The new input appears from the top.
+  TRANSITION_KIND_WIPE_DOWN = 3;
+}

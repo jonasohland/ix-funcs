@@ -9,7 +9,7 @@ use crate::{
     assets::RawAsset,
     audio::AudioBuffer,
     gpu::Stream,
-    processor::{AssetSlot, Info, Media, MediaKind, Processor, Slot, Slots, TableSlot},
+    processor::{AssetSlot, Info, InputState, InputStatus, Media, MediaKind, Processor, Slot, Slots, TableSlot},
     tables::RawTable,
     video::{Frame, Location},
 };
@@ -106,15 +106,26 @@ fn video_frame(frame: &Frame) -> ffi::ix_video_frame {
     ffi::ix_video_frame { layout: layout(frame), planes: frame.planes.map(|plane| plane.cast_const().cast()) }
 }
 
-fn video_input(frame: &ffi::ix_video_frame) -> ffi::ix_input {
-    let mut input = ffi::ix_input { media: ffi::IX_MEDIA_VIDEO, state: ffi::IX_INPUT_LIVE, ..Default::default() };
-    input.__bindgen_anon_1.video = ffi::ix_video_input { frames: frame, before: 0, after: 0, phase: 0.0 };
+fn input(media: ffi::ix_media, status: &InputStatus) -> ffi::ix_input {
+    let state = match status.state {
+        InputState::Live => ffi::IX_INPUT_LIVE,
+        InputState::Repeated => ffi::IX_INPUT_REPEATED,
+        InputState::Replaced => ffi::IX_INPUT_REPLACED,
+        InputState::Skipped => ffi::IX_INPUT_SKIPPED,
+        InputState::Unconnected => ffi::IX_INPUT_UNCONNECTED,
+    };
+    ffi::ix_input { media, state, age_ns: status.age, ..Default::default() }
+}
+
+fn video_input(frame: &ffi::ix_video_frame, status: &InputStatus) -> ffi::ix_input {
+    let mut input = input(ffi::IX_MEDIA_VIDEO, status);
+    input.__bindgen_anon_1.video = ffi::ix_video_input { frames: frame, before: 0, after: 0, phase: status.phase };
     input
 }
 
 /// `channels` has the addresses of the channels of this block.
-fn audio_input(block: &AudioBuffer, channels: &[*mut f32]) -> ffi::ix_input {
-    let mut input = ffi::ix_input { media: ffi::IX_MEDIA_AUDIO, state: ffi::IX_INPUT_LIVE, ..Default::default() };
+fn audio_input(block: &AudioBuffer, status: &InputStatus, channels: &[*mut f32]) -> ffi::ix_input {
+    let mut input = input(ffi::IX_MEDIA_AUDIO, status);
     input.__bindgen_anon_1.audio = ffi::ix_audio_input {
         channels: channels.as_ptr().cast(),
         channel_count: channels.len() as u32,
@@ -171,7 +182,7 @@ fn refill<T>(values: &mut Vec<T>, new: impl Iterator<Item = T>) {
 }
 
 impl<Params, Values> Native<Params, Values> {
-    fn fill_media(&mut self, inputs: &[Media], outputs: &mut [Media]) {
+    fn fill_media(&mut self, inputs: &[Media], statuses: &[InputStatus], outputs: &mut [Media]) {
         // The addresses are written before pointers to them are used. The vectors only grow in the
         // first tick.
         self.frames.clear();
@@ -199,9 +210,9 @@ impl<Params, Values> Native<Params, Values> {
         };
         refill(
             &mut self.inputs,
-            inputs.iter().map(|input| match input {
-                Media::Video(_) => video_input(frames.next().expect("there is a frame for each video input")),
-                Media::Audio(block) => audio_input(block, take(block)),
+            inputs.iter().zip(statuses).map(|(input, status)| match input {
+                Media::Video(_) => video_input(frames.next().expect("there is a frame for each video input"), status),
+                Media::Audio(block) => audio_input(block, status, take(block)),
             }),
         );
         refill(
@@ -227,7 +238,7 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
     fn process(&mut self, info: Info<Params, Values>) -> Result<()> {
         // A loop has a stream if one of its slots is on the GPU, and `Setup` compares the slots. An asset
         // slot on the GPU does not exist yet.
-        self.fill_media(info.inputs, info.outputs);
+        self.fill_media(info.inputs, info.input_statuses, info.outputs);
         refill(&mut self.tables, info.tables.raw().map(table));
         refill(&mut self.assets, info.assets.raw().map(asset));
         let native = ffi::ix_process_info {

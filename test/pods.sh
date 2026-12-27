@@ -41,7 +41,8 @@ import() {
     [[ -n $(ssh "ix@$node.$domain" sudo k3s ctr images ls -q "name==$1") ]] || missing+=("$node")
   done
   [[ ${#missing[@]} -gt 0 ]] || return 0
-  archive=$work/image.gz
+  # Several images can be imported at the same time.
+  archive=$(mktemp "$work/image.XXXXXX")
   ssh "$builder" "$2 2>/dev/null | gzip" >"$archive"
   for node in "${missing[@]}"; do
     ssh "ix@$node.$domain" 'gunzip | sudo k3s ctr images import -' <"$archive" &

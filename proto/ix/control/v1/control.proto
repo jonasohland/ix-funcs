@@ -114,6 +114,12 @@ message Instance {
   repeated ScheduledParams schedule = 5;
   // An asset slot that is not in the list is empty.
   repeated Asset assets = 6;
+  // Only for functions that align several inputs, such as a mixer. The function waits for a missing grain
+  // until the TAI time of its index plus this offset, and then replaces it. The offset must cover the
+  // latency of all functions upstream, and be shorter than the history of the flows, which is 200 ms by
+  // default. In nanoseconds, up to 1 second. 0 is the default of 100 ms. A change does not interrupt the
+  // output.
+  uint64 deadline_offset = 7;
 }
 
 message OutputFlow {

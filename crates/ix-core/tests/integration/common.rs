@@ -4,7 +4,7 @@ use std::{
 };
 
 use ix_core::{
-    Context, Event, Result, Running, Schedule, Setup, Stats,
+    Context, DEFAULT_DEADLINE_OFFSET, Event, Result, Running, Schedule, Setup, Stats,
     mxl::Instance,
     processor::{Info, Processor},
     video::{self, VideoFormat},
@@ -35,6 +35,7 @@ pub fn setup(domain: &Domain) -> Setup<u8> {
         name: "test".into(),
         gpu: None,
         outputs: vec![("output".into(), OUTPUT.into())],
+        deadline_offset: DEFAULT_DEADLINE_OFFSET,
     })
 }
 

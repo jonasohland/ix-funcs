@@ -24,10 +24,43 @@ pub struct Info<'a, Params, Values> {
     pub assets: &'a Assets,
     /// In the order of the declaration of the loop.
     pub inputs: &'a [Media],
+    /// One for each input.
+    pub input_statuses: &'a [InputStatus],
     /// They have undefined content, so the processor must write all of it.
     pub outputs: &'a mut [Media],
     /// Is empty if the loop has no input or output on the GPU.
     pub stream: Option<&'a mut Stream>,
+}
+
+/// How an input got its media for one tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputStatus {
+    pub state: InputState,
+    /// The time in nanoseconds between the grain and the tick. Is 0 without a grain.
+    pub age: i64,
+    /// From 0 to 1, the position of the tick between the grain and the next one.
+    pub phase: f32,
+}
+
+impl InputStatus {
+    pub(crate) const LIVE: Self = Self::without_grain(InputState::Live);
+
+    pub(crate) const fn without_grain(state: InputState) -> Self {
+        Self { state, age: 0, phase: 0.0 }
+    }
+}
+
+/// The frame is black in the last three states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputState {
+    /// The media of the tick.
+    Live,
+    /// The media of the tick is missing, so this is the newest one before it.
+    Repeated,
+    Replaced,
+    /// The input is not needed in this tick.
+    Skipped,
+    Unconnected,
 }
 
 /// The media of an input or output in one tick.

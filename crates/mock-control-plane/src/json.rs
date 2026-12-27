@@ -22,7 +22,8 @@ pub fn state_from_json(json: &str) -> Result<DesiredState> {
 /// Reads one state, or a list of steps such as `{"after": 1.5, "state": {...}}`. `after` is the time
 /// in seconds after the start, in ascending order.
 ///
-/// The time of a schedule entry can also be relative to the start, for example `"time": "+2.5"`.
+/// The time of a schedule entry can also be relative to the start, for example `"time": "+2.5"`. The same
+/// applies to each text in its parameters that is a `+` and a number, such as the start of a transition.
 /// `start` is the TAI time of the start in nanoseconds.
 pub fn steps_from_json(json: &str, start: u64) -> Result<Vec<Step>> {
     let steps = match serde_json::from_str(json)? {
@@ -43,13 +44,35 @@ fn read_step(mut step: Value, start: u64) -> Result<Step> {
 
 fn read_state(mut state: Value, start: u64) -> Result<DesiredState> {
     let schedule = state.pointer_mut("/instance/schedule").and_then(Value::as_array_mut);
-    for time in schedule.into_iter().flatten().filter_map(|entry| entry.get_mut("time")) {
-        if let Some(seconds) = time.as_str().and_then(|time| time.strip_prefix('+')) {
-            let offset = Duration::try_from_secs_f64(seconds.parse()?)?;
-            *time = (start + offset.as_nanos() as u64).into();
+    for entry in schedule.into_iter().flatten() {
+        if let Some(time) = entry.get_mut("time")
+            && let Some(seconds) = time.as_str().and_then(|time| time.strip_prefix('+'))
+        {
+            *time = absolute_time(seconds.parse()?, start)?.into();
+        }
+        if let Some(params) = entry.get_mut("params") {
+            replace_relative_times(params, start)?;
         }
     }
     state_from_value(state)
+}
+
+fn absolute_time(seconds: f64, start: u64) -> Result<u64> {
+    Ok(start + Duration::try_from_secs_f64(seconds)?.as_nanos() as u64)
+}
+
+fn replace_relative_times(value: &mut Value, start: u64) -> Result<()> {
+    match value {
+        Value::Object(fields) => fields.values_mut().try_for_each(|field| replace_relative_times(field, start)),
+        Value::Array(values) => values.iter_mut().try_for_each(|value| replace_relative_times(value, start)),
+        Value::String(text) => {
+            if let Some(Ok(seconds)) = text.strip_prefix('+').map(str::parse) {
+                *value = absolute_time(seconds, start)?.into();
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn state_from_value(state: Value) -> Result<DesiredState> {
@@ -80,6 +103,13 @@ mod tests {
         assert_eq!(steps.iter().map(|step| step.after.as_millis()).collect::<Vec<_>>(), [0, 1500]);
         assert_eq!(steps[0].state, DesiredState { revision: 1, instance: None });
         assert_eq!(times(&steps[1].state), [0, 7, 8, START + 2_500_000_000]);
+    }
+
+    #[test]
+    fn replaces_relative_times_in_parameters() {
+        let mut params = serde_json::json!({"a": [{"start": "+1.5"}, "+x"], "b": "1.5", "c": 2});
+        replace_relative_times(&mut params, START).unwrap();
+        assert_eq!(params, serde_json::json!({"a": [{"start": START + 1_500_000_000}, "+x"], "b": "1.5", "c": 2}));
     }
 
     #[test]
