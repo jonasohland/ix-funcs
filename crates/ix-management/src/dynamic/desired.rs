@@ -1,5 +1,5 @@
 use ix_control::v1::{Instance, ScheduledParams};
-use ix_proto::{InvalidField, ToNative, unpack};
+use ix_proto::{InvalidField, ToNative, unpack, unpack_boxed};
 
 use super::{DynamicFunction, Names, Native};
 use crate::desired_state::check_names;
@@ -26,7 +26,7 @@ pub struct InstanceSpec<Config> {
 
 pub struct ParamSet<Params: ToNative> {
     pub message: Params,
-    pub native: Params::Native,
+    pub native: Box<Params::Native>,
 }
 
 /// A difference in these values closes an input or output and opens it again.
@@ -49,7 +49,7 @@ impl<F: DynamicFunction> Desired<F> {
         F::check(&native).map_err(|error| error.within("config"))?;
 
         const PATH: &str = "schedule[0].params";
-        let (message, params) = unpack::<F::Params>(only_entry(&instance.schedule)?.params.as_ref(), PATH)?;
+        let (message, params) = unpack_boxed::<F::Params>(only_entry(&instance.schedule)?.params.as_ref(), PATH)?;
         let names = Names {
             inputs: instance.connections.iter().map(|connection| &*connection.input).collect(),
             outputs: instance.outputs.iter().map(|flow| &*flow.output).collect(),

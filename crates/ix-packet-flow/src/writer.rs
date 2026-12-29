@@ -30,6 +30,8 @@ pub struct Writer {
     end: u64,
     /// The index after the last slot that was changed, also by entries that were not committed.
     reserved: u64,
+    /// The size of the open entry in bytes.
+    size: usize,
 }
 
 impl Writer {
@@ -51,7 +53,7 @@ impl Writer {
 
         for _ in 0..MAX_ATTEMPTS {
             if temporary.publish(&directory)? {
-                return Ok(Self { mapping, data, domain: domain.into(), directory, end: 0, reserved: 0 });
+                return Ok(Self { mapping, data, domain: domain.into(), directory, end: 0, reserved: 0, size: 0 });
             }
             if remove_if_unused(domain, &directory)? == Removal::InUse {
                 return Err(Error::InUse(id.into()));
@@ -69,17 +71,64 @@ impl Writer {
         self.config().max_entry_size()
     }
 
-    /// Starts an entry. This overwrites the oldest slots, also if the entry is not committed.
-    pub fn begin(&mut self) -> EntryWriter<'_> {
-        EntryWriter { writer: self, size: 0 }
+    /// Writes a complete entry. Data that was added with `append` before is discarded.
+    pub fn write(&mut self, data: &[u8], info: EntryInfo) -> Result<()> {
+        self.discard();
+        self.append(data)?;
+        self.commit(info);
+        Ok(())
     }
 
-    /// Writes a complete entry.
-    pub fn write(&mut self, data: &[u8], info: EntryInfo) -> Result<()> {
-        let mut entry = self.begin();
-        entry.append(data)?;
-        entry.commit(info);
+    /// Adds data to the end of the open entry, which readers do not see before `commit`. This overwrites the oldest
+    /// slots, also if the entry is not committed. If the entry would be too large, nothing is added.
+    pub fn append(&mut self, mut data: &[u8]) -> Result<()> {
+        let (size, max) = (self.size + data.len(), self.max_entry_size());
+        if size > max {
+            return Err(Error::TooLarge { size, max });
+        }
+        let slot_size = self.config().slot_size as usize;
+        while !data.is_empty() {
+            let slot = self.end + (self.size / slot_size) as u64;
+            let offset = self.size % slot_size;
+            let (part, rest) = data.split_at(data.len().min(slot_size - offset));
+            self.reserve(slot);
+            unsafe { copy_nonoverlapping(part.as_ptr(), self.mapping.payload(slot).add(offset), part.len()) };
+            self.size += part.len();
+            data = rest;
+        }
         Ok(())
+    }
+
+    /// The number of bytes that were added to the open entry.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Removes all data from the open entry.
+    pub fn discard(&mut self) {
+        self.size = 0;
+    }
+
+    /// Makes the complete entry visible and wakes the readers. The next entry is empty.
+    pub fn commit(&mut self, info: EntryInfo) {
+        let size = std::mem::take(&mut self.size);
+        let slot_size = self.config().slot_size as usize;
+        // An empty entry also has a slot.
+        let count = size.div_ceil(slot_size).max(1);
+        let commit_time = tai_time();
+        for position in 0..count {
+            let index = self.end + position as u64;
+            self.reserve(index);
+            let fragment = Fragment {
+                entry: Entry { index, commit_time, info },
+                size: (size - position * slot_size).min(slot_size),
+                is_first: position == 0,
+                is_last: position + 1 == count,
+            };
+            fragment.store(self.mapping.descriptor(index));
+        }
+        self.end += count as u64;
+        self.mapping.commit(self.end);
     }
 
     fn reserve(&mut self, slot: u64) {
@@ -95,56 +144,6 @@ impl Drop for Writer {
         self.mapping.close();
         // If this fails, the flow has no lock after this, and the next writer or `remove_unused` removes it.
         let _ = remove_locked(&self.domain, &self.directory, &self.data);
-    }
-}
-
-/// An entry that readers do not see yet. Dropping it without `commit` discards it.
-#[must_use]
-pub struct EntryWriter<'a> {
-    writer: &'a mut Writer,
-    size: usize,
-}
-
-impl EntryWriter<'_> {
-    /// Adds data to the end of the entry. If the entry would be too large, nothing is added.
-    pub fn append(&mut self, mut data: &[u8]) -> Result<()> {
-        let (size, max) = (self.size + data.len(), self.writer.max_entry_size());
-        if size > max {
-            return Err(Error::TooLarge { size, max });
-        }
-        let slot_size = self.writer.config().slot_size as usize;
-        while !data.is_empty() {
-            let slot = self.writer.end + (self.size / slot_size) as u64;
-            let offset = self.size % slot_size;
-            let (part, rest) = data.split_at(data.len().min(slot_size - offset));
-            self.writer.reserve(slot);
-            unsafe { copy_nonoverlapping(part.as_ptr(), self.writer.mapping.payload(slot).add(offset), part.len()) };
-            self.size += part.len();
-            data = rest;
-        }
-        Ok(())
-    }
-
-    /// Makes the complete entry visible and wakes the readers.
-    pub fn commit(self, info: EntryInfo) {
-        let Self { writer, size } = self;
-        let slot_size = writer.config().slot_size as usize;
-        // An empty entry also has a slot.
-        let count = size.div_ceil(slot_size).max(1);
-        let commit_time = tai_time();
-        for position in 0..count {
-            let index = writer.end + position as u64;
-            writer.reserve(index);
-            let fragment = Fragment {
-                entry: Entry { index, commit_time, info },
-                size: (size - position * slot_size).min(slot_size),
-                is_first: position == 0,
-                is_last: position + 1 == count,
-            };
-            fragment.store(writer.mapping.descriptor(index));
-        }
-        writer.end += count as u64;
-        writer.mapping.commit(writer.end);
     }
 }
 

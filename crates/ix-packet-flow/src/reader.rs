@@ -29,6 +29,12 @@ pub enum Read {
     Closed,
 }
 
+struct Visit {
+    read: Read,
+    /// The number of slots that the entry uses.
+    slot_count: u64,
+}
+
 /// Reads a flow. The writer does not know its readers and does not wait for them.
 pub struct Reader {
     mapping: Mapping,
@@ -79,24 +85,72 @@ impl Reader {
     /// an entry. Does not block.
     pub fn read(&mut self, buffer: &mut Vec<u8>) -> Result<Read> {
         buffer.clear();
+        let result = self.visit(|payload, size| {
+            buffer.reserve(size);
+            unsafe {
+                copy_nonoverlapping(payload, buffer.as_mut_ptr().add(buffer.len()), size);
+                buffer.set_len(buffer.len() + size);
+            }
+        });
+        if !matches!(result, Ok(Visit { read: Read::Entry(_), .. })) {
+            buffer.clear();
+        }
+        Ok(self.advance(result?))
+    }
+
+    /// Copies the next entry to the start of the buffer, and returns its size. The size is 0 if the result is not
+    /// an entry. An entry that is larger than the buffer is skipped, and the error is `TooLarge`.
+    pub fn read_to(&mut self, buffer: &mut [u8]) -> Result<(Read, usize)> {
+        let mut size = 0;
+        let visit = self.visit(|payload, fragment_size| {
+            if let Some(target) = buffer.get_mut(size..size + fragment_size) {
+                unsafe { copy_nonoverlapping(payload, target.as_mut_ptr(), fragment_size) };
+            }
+            size += fragment_size;
+        })?;
+        let read = self.advance(visit);
+        if !matches!(read, Read::Entry(_)) {
+            return Ok((read, 0));
+        }
+        if size > buffer.len() {
+            return Err(Error::TooLarge { size, max: buffer.len() });
+        }
+        Ok((read, size))
+    }
+
+    /// Returns the next entry without its data. The next call of `read` returns it again, or `Lost`.
+    pub fn peek(&mut self) -> Result<Read> {
+        Ok(self.visit(|_, _| ())?.read)
+    }
+
+    /// Continues after the next entry.
+    pub fn skip(&mut self) -> Result<Read> {
+        let visit = self.visit(|_, _| ())?;
+        Ok(self.advance(visit))
+    }
+
+    fn advance(&mut self, Visit { read, slot_count }: Visit) -> Read {
+        self.next += slot_count;
+        read
+    }
+
+    /// Calls `copy` with the address and the size of each fragment of the next entry. The copied data is only
+    /// correct if the result is an entry.
+    fn visit(&mut self, copy: impl FnMut(*const u8, usize)) -> Result<Visit> {
         // Is read before the end, because there can be commits between the two.
         let is_closed = self.is_deleted || self.has_closed_flag();
         let end = self.end();
         if self.next >= end {
-            return Ok(if is_closed { Read::Closed } else { Read::Pending });
+            let read = if is_closed { Read::Closed } else { Read::Pending };
+            return Ok(Visit { read, slot_count: 0 });
         }
-        let copied = self.copy(end, buffer);
+        let visited = self.visit_fragments(end, copy);
         if self.next < self.mapping.oldest_slot() {
-            buffer.clear();
             self.seek();
-            return Ok(Read::Lost);
+            return Ok(Visit { read: Read::Lost, slot_count: 0 });
         }
-        let Some((entry, count)) = copied else {
-            buffer.clear();
-            return Err(Error::Damaged(self.next));
-        };
-        self.next += count;
-        Ok(Read::Entry(entry))
+        let (entry, slot_count) = visited.ok_or(Error::Damaged(self.next))?;
+        Ok(Visit { read: Read::Entry(entry), slot_count })
     }
 
     /// Waits until `read` has another result than `Pending`. Returns false after the timeout.
@@ -145,7 +199,7 @@ impl Reader {
     /// Returns the next entry and the number of its slots, or `None` if its descriptors are not consistent. The
     /// writer can overwrite the entry at the same time, so the result is only correct if the slots are still
     /// there afterwards.
-    fn copy(&self, end: u64, buffer: &mut Vec<u8>) -> Option<(Entry, u64)> {
+    fn visit_fragments(&self, end: u64, mut copy: impl FnMut(*const u8, usize)) -> Option<(Entry, u64)> {
         let config = self.config();
         let mut first = None;
         for position in 0..config.max_fragments() as u64 {
@@ -160,12 +214,7 @@ impl Reader {
             {
                 return None;
             }
-            buffer.reserve(fragment.size);
-            unsafe {
-                let target = buffer.as_mut_ptr().add(buffer.len());
-                copy_nonoverlapping(self.mapping.payload(slot), target, fragment.size);
-                buffer.set_len(buffer.len() + fragment.size);
-            }
+            copy(self.mapping.payload(slot), fragment.size);
             let entry = *first.get_or_insert(fragment.entry);
             if fragment.is_last {
                 return Some((entry, position + 1));

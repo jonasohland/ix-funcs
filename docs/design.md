@@ -46,7 +46,7 @@ A crash in any part ends the process. Kubernetes restarts the container.
 
 ### Functions with dynamic inputs and outputs
 
-The RTP function will send and receive many streams, which are added and removed while the others continue. The loops in `ix-core` cannot do this, because their inputs and outputs are fixed when an instance is created. Such a function implements `DynamicFunction` in `ix-management` instead of `MediaFunction`, and its `main` calls `run_dynamic`. It has no loops, processors, tables or assets.
+The RTP function sends and receives many streams, which are added and removed while the others continue. The loops in `ix-core` cannot do this, because their inputs and outputs are fixed when an instance is created. Such a function implements `DynamicFunction` in `ix-management` instead of `MediaFunction`, and its `main` calls `run_dynamic`. It has no loops, processors, tables or assets.
 
 As in other functions, the settings are in the parameters, for example the address of each stream. They refer to the inputs and outputs by name. The control plane selects these names, and assigns a flow to each of them in `connections` and `outputs`.
 
@@ -59,7 +59,7 @@ As in other functions, the settings are in the parameters, for example the addre
 
 The function reads and writes the flows itself, for example with `ix-packet-flow`, and starts its own threads. An open input or output reports an error with `Monitor::fail`. The management layer then closes it and opens it again, and the others continue.
 
-Only the tests of `ix-management` have a function of this kind so far.
+`functions/rtp` is the only function of this kind. It is described in `rtp.md`.
 
 ## Core
 
@@ -90,7 +90,7 @@ Reopening and reconnecting use the same code. The management layer opens the flo
 
 ### Coded media
 
-MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. `jpeg-xs-encoder` writes them. The RTP function and the decoders do not exist yet.
+MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. `jpeg-xs-encoder` writes them, `jpeg-xs-decoder` reads them, and `rtp` does both.
 
 ### Timing
 

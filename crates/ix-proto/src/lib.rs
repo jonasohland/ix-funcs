@@ -4,7 +4,7 @@ mod any;
 pub mod convert;
 mod error;
 
-pub use any::unpack;
+pub use any::{unpack, unpack_boxed};
 pub use convert::{ToNative, text};
 pub use error::InvalidField;
 

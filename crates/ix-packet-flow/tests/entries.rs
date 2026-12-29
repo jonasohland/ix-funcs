@@ -95,9 +95,8 @@ fn reads_fragments_across_the_end_of_the_ring() {
     let mut index = 0;
     for (seed, size) in (0..100).zip([128, 1, 64, 65, 127].into_iter().cycle()) {
         let content = data(seed, size);
-        let mut entry = writer.begin();
-        content.chunks(50).for_each(|part| entry.append(part).unwrap());
-        entry.commit(OTHER);
+        content.chunks(50).for_each(|part| writer.append(part).unwrap());
+        writer.commit(OTHER);
         let (entry, copied) = read_entry(&mut reader);
         assert_eq!((entry.index, copied), (index, content));
         index += size.div_ceil(64) as u64;
@@ -105,14 +104,51 @@ fn reads_fragments_across_the_end_of_the_ring() {
 }
 
 #[test]
+fn reads_to_a_buffer_with_a_fixed_size() {
+    let domain = Domain::new();
+    let mut writer = domain.create(6);
+    let mut reader = domain.open();
+    let mut buffer = [0; 100];
+    assert_eq!(reader.read_to(&mut buffer).unwrap(), (Read::Pending, 0));
+    writer.write(&data(1, 100), KEYFRAME).unwrap();
+    writer.write(&data(2, 101), OTHER).unwrap();
+    writer.write(&data(3, 7), OTHER).unwrap();
+
+    let (Read::Entry(entry), 100) = reader.read_to(&mut buffer).unwrap() else { panic!("the entry is not complete") };
+    assert_eq!((entry.index, entry.info, &buffer[..]), (0, KEYFRAME, &data(1, 100)[..]));
+    assert!(matches!(reader.read_to(&mut buffer), Err(Error::TooLarge { size: 101, max: 100 })));
+    let (Read::Entry(entry), 7) = reader.read_to(&mut buffer).unwrap() else { panic!("the entry is not complete") };
+    assert_eq!((entry.index, &buffer[..7]), (4, &data(3, 7)[..]));
+}
+
+#[test]
+fn peeks_at_an_entry_and_skips_it() {
+    let domain = Domain::new();
+    let mut writer = domain.create(4);
+    let mut reader = domain.open();
+    assert_eq!((reader.peek().unwrap(), reader.skip().unwrap()), (Read::Pending, Read::Pending));
+    writer.write(&data(1, 100), KEYFRAME).unwrap();
+    writer.write(&data(2, 5), KEYFRAME).unwrap();
+    let Read::Entry(first) = reader.peek().unwrap() else { panic!("there is no entry") };
+    assert_eq!((reader.peek().unwrap(), reader.skip().unwrap()), (Read::Entry(first), Read::Entry(first)));
+    let Read::Entry(second) = reader.peek().unwrap() else { panic!("there is no entry") };
+    assert_eq!(read_entry(&mut reader), (second, data(2, 5)));
+
+    writer.write(&data(3, 5), KEYFRAME).unwrap();
+    assert!(matches!(reader.peek().unwrap(), Read::Entry(_)));
+    (4..8).for_each(|seed| writer.write(&data(seed, 5), KEYFRAME).unwrap());
+    assert_eq!(reader.peek().unwrap(), Read::Lost);
+    assert_eq!(read_entry(&mut reader).1, data(7, 5));
+}
+
+#[test]
 fn rejects_too_large_entries() {
     let domain = Domain::new();
     let mut writer = domain.create(4);
     let mut reader = domain.open();
-    let mut entry = writer.begin();
-    entry.append(&data(1, 100)).unwrap();
-    assert!(matches!(entry.append(&[0; 29]), Err(Error::TooLarge { size: 129, max: 128 })));
-    entry.commit(OTHER);
+    writer.append(&data(1, 100)).unwrap();
+    assert!(matches!(writer.append(&[0; 29]), Err(Error::TooLarge { size: 129, max: 128 })));
+    writer.commit(OTHER);
     assert_eq!(read_entry(&mut reader).1, data(1, 100));
     assert!(matches!(writer.write(&[0; 129], OTHER), Err(Error::TooLarge { .. })));
     assert_eq!(read_other(&mut reader), Read::Pending);
@@ -150,9 +186,8 @@ fn discarded_entries_overwrite_old_ones() {
     }
     assert_eq!(read_entry(&mut reader).1, data(0, 64));
 
-    let mut discarded = writer.begin();
-    discarded.append(&[0; 128]).unwrap();
-    drop(discarded);
+    writer.append(&[0; 128]).unwrap();
+    writer.discard();
     // Uses only one of the two slots.
     writer.write(&data(4, 64), OTHER).unwrap();
     assert_eq!(read_other(&mut reader), Read::Lost);

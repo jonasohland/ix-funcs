@@ -101,7 +101,7 @@ impl Source for AudioSource {
     }
 
     /// The newest complete block.
-    fn newest(&self) -> Result<Option<u64>> {
+    fn newest(&mut self) -> Result<Option<u64>> {
         Ok(self.reader.head()?.and_then(|head| (head / self.block_size).checked_sub(1)))
     }
 

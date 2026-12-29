@@ -21,8 +21,10 @@ ix-management = { path = "crates/ix-management" }
 ix-packet-flow = { path = "crates/ix-packet-flow" }
 ix-proto = { path = "crates/ix-proto" }
 ix-processor = { path = "crates/ix-processor" }
+ix-rtp = { path = "crates/ix-rtp" }
 ix-testing = { path = "crates/ix-testing" }
 libc = "0.2"
+mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
 mock-control-plane = { path = "crates/mock-control-plane" }
 # The same commit as the mxl input in flake.lock.
 mxl = { git = "https://github.com/jonasohland/mxl", rev = "2f6b7d566d5bb7f8a00c75387846448f9613fffd" }
@@ -34,6 +36,7 @@ prost-types = "0.14"
 protox = "0.9"
 serde_json = "1"
 sha2 = "0.11"
+socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["net"] }

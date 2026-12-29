@@ -256,6 +256,7 @@ typedef enum ix_status
     IX_ERR_OUT_OF_MEMORY,
     IX_ERR_GPU,
     IX_ERR_INTERNAL,
+    IX_ERR_INVALID_INPUT, /* only from finish */
 } ix_status;
 
 typedef struct ix_error
@@ -284,7 +285,8 @@ typedef struct ix_audio_input
 
 typedef struct ix_data_input
 {
-    uint8_t const* data;
+    uint8_t* data; /* a copy, which the processor can change */
+    size_t capacity; /* the maximum size */
     size_t size;
 } ix_data_input;
 
@@ -437,8 +439,8 @@ Each processor exports one symbol, for example `ix_processor_type const* ix_vide
 - `process` does the work of one tick. A CPU step is finished when it returns. A GPU step adds its work to the stream and returns.
 - The core copies GPU inputs in another stream, and `ready` in `ix_video_frame` is the event after the copy. The C++ adapter lets the stream wait for all inputs before it calls `process`. A processor with `static constexpr bool waitsForInputs = true` instead calls `ix::waitFor(stream, input)` before the first work that uses an input, so that this work can start while other inputs are still copied. `multiviewer` does this.
 - A processor without a slot on the GPU gets no stream, and its method `process` in C++ has no argument for it. It is created with `Native::on_host`. The GPU helper is in the separate library `ix_capi_gpu`, so such a function does not link to CUDA.
-- `finish` is called after the work of the tick has finished and before the outputs are committed. It does not block. A processor uses it to check results that the GPU has written, and an error ends the process, so a wrong output is not committed. It is null if the class has no method `finish`.
-- An output with data is in host memory. `process` sets its size, also if the GPU writes the data later. If the size is 0, the loop fails and nothing is written. Inputs with data are not implemented.
+- `finish` is called after the work of the tick has finished and before the outputs are committed. It does not block. A processor uses it to check results that the GPU has written, and an error ends the process, so a wrong output is not committed. If the method throws `ix::InvalidInput`, the status is `IX_ERR_INVALID_INPUT`. The outputs are then committed as invalid, and the loop continues. It is null if the class has no method `finish`.
+- An output with data is in host memory. `process` sets its size, also if the GPU writes the data later. If the size is 0, the loop fails and nothing is written. An input with data is also in host memory.
 - `read_status` is called after the work of the tick has finished. It is null if the processor has no status.
 - `destroy` is called after all GPU work has finished.
 
@@ -532,7 +534,7 @@ The functions call `ix::Stream` and the memory functions in `ix/gpu.hpp`.
 
 - No call lets a C++ exception through. A call that fails writes a message to `error`.
 - The C++ code calls Rust only through the log handler. These functions are `extern "C"`, so a panic in them ends the process and does not reach C++.
-- If `create` fails, the instance is not started, and the function reports the error to the control plane. If `process`, `finish` or a stream fails, the process ends.
+- If `create` fails, the instance is not started, and the function reports the error to the control plane. If `process`, `finish` or a stream fails, the process ends. The status `IX_ERR_INVALID_INPUT` of `finish` is the only exception.
 
 ## Log
 

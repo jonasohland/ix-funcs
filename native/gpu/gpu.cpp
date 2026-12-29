@@ -28,6 +28,14 @@ std::int32_t currentGpu() {
   checkCuda(cudaGetDevice(&gpu), "cudaGetDevice");
   return gpu;
 }
+
+void clear(std::int32_t gpu, void *memory, std::size_t size) {
+  // The default stream would wait for the work of all streams.
+  auto const stream = Stream{gpu};
+  checkCuda(cudaMemsetAsync(memory, 0, size, stream.native()),
+            "cudaMemsetAsync");
+  checkCuda(cudaStreamSynchronize(stream.native()), "cudaStreamSynchronize");
+}
 } // namespace
 
 void checkCuda(cudaError_t status, char const *what) {
@@ -46,6 +54,12 @@ void *allocate(std::int32_t gpu, ix_location location, std::size_t size) {
   auto *memory = static_cast<void *>(nullptr);
   if (location == IX_LOCATION_GPU) {
     checkCuda(cudaMalloc(&memory, size), "cudaMalloc");
+    try {
+      clear(gpu, memory, size);
+    } catch (...) {
+      cudaFree(memory);
+      throw;
+    }
   } else {
     checkCuda(cudaMallocHost(&memory, size), "cudaMallocHost");
   }

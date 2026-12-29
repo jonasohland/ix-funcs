@@ -75,6 +75,11 @@
             inherit (self.packages.${system}) ix-native;
           };
           audio-matrix-image = image pkgs self.packages.${system}.audio-matrix;
+          jpeg-xs-decoder = rustPackage {
+            name = "jpeg-xs-decoder";
+            inherit (self.packages.${system}) ix-native;
+          };
+          jpeg-xs-decoder-image = image pkgs self.packages.${system}.jpeg-xs-decoder;
           jpeg-xs-encoder = rustPackage {
             name = "jpeg-xs-encoder";
             inherit (self.packages.${system}) ix-native;
@@ -85,6 +90,11 @@
             inherit (self.packages.${system}) ix-native;
           };
           multiviewer-image = image pkgs self.packages.${system}.multiviewer;
+          rtp = rustPackage {
+            name = "rtp";
+            tests = [ "ix-rtp" ];
+          };
+          rtp-image = image pkgs self.packages.${system}.rtp;
           video-invert = rustPackage {
             name = "video-invert";
             inherit (self.packages.${system}) ix-native;

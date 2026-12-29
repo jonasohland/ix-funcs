@@ -9,5 +9,5 @@ ix-control.workspace = true
 ix-core.workspace = true
 ix-packet-flow.workspace = true
 ix-proto.workspace = true
+ix-testing.workspace = true
 prost.workspace = true
-serde_json.workspace = true

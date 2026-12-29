@@ -78,6 +78,11 @@ pub fn from_definition(definition: &Value) -> Result<VideoFormat> {
     if definition["media_type"] != "video/v210" {
         return Err(Error::Format(format!("the media type {} is not supported", definition["media_type"])));
     }
+    read_format(definition)
+}
+
+/// The same for any media type.
+pub(crate) fn read_format(definition: &Value) -> Result<VideoFormat> {
     let number = |value: &Value, name: &str| {
         let number = value.as_u64().and_then(|value| u32::try_from(value).ok()).filter(|value| *value > 0);
         number.ok_or_else(|| Error::Format(format!("the flow definition has no valid {name}")))

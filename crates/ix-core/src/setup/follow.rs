@@ -5,7 +5,7 @@ use crate::{
 };
 
 impl<Params: Clone + Send + 'static> Setup<Params> {
-    /// Declares a loop that runs for each grain of the video input `followed`.
+    /// Declares a loop that runs for each grain of the video input `followed`, or for each frame of a packet input.
     pub fn follow<Values, Prepare, Process>(
         &mut self,
         followed: InputId,

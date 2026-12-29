@@ -13,7 +13,7 @@ use crate::{
     gpu::Uploads,
     processor::{InputState, InputStatus, Media},
     running::Event,
-    source::{FlowSource, Source},
+    source::{FlowSource, NEVER, Source},
     video::{Frame, Location},
     wait::Notification,
 };
@@ -53,9 +53,6 @@ impl Kept {
     }
 }
 
-/// Not a real index. A check of it returns whether the flow is closed.
-const NEVER: u64 = u64::MAX;
-
 /// Selects the grain at the time of a tick. If it is missing, the input repeats the newest one before it,
 /// and has a black frame if this one is too old. With `Select::Latest`, it selects the newest good grain of
 /// any age.
@@ -78,7 +75,7 @@ pub(crate) struct AlignedInput {
 fn flow_source(connection: &mut Connection) -> &mut FlowSource {
     match &mut connection.flow {
         Flow::Video { source, .. } => source,
-        Flow::Audio(_) => unreachable!("a timeline loop only has inputs with video"),
+        Flow::Audio(_) | Flow::Packets(_) => unreachable!("a timeline loop only has inputs with video"),
     }
 }
 

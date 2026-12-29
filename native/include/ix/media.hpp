@@ -56,6 +56,14 @@ template <typename Sample> struct AudioBlock {
 inline constexpr std::size_t AUDIO_ALIGNMENT = 64;
 inline constexpr std::uint32_t AUDIO_GRANULARITY = 48;
 
+// The coded media of one tick in host memory. It is a copy, so the processor
+// can change it.
+struct DataInput {
+  void *data;
+  std::size_t capacity; // the maximum size
+  std::size_t size;
+};
+
 // Host memory for the coded media of one tick.
 struct DataBlock {
   void *data;
@@ -75,6 +83,7 @@ struct Input {
   std::uint32_t after = 0;
   float phase = 0;
   AudioBlock<float const> samples = {};
+  DataInput block = {};
 
   template <typename Location>
   Frame<Location> video(std::int32_t offset = 0) const {
@@ -86,6 +95,11 @@ struct Input {
   AudioBlock<float const> const &audio() const {
     assert(slot.media == IX_MEDIA_AUDIO);
     return samples;
+  }
+
+  DataInput const &data() const {
+    assert(slot.media == IX_MEDIA_DATA);
+    return block;
   }
 };
 

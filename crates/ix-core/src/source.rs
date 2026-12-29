@@ -10,19 +10,29 @@ use crate::{
     wait::Notification,
 };
 
+/// An index that no source reaches. A check of it finds a closed flow.
+pub(crate) const NEVER: u64 = u64::MAX;
+
 /// What a loop follows. An index is a grain of a video flow or a block of an audio flow. No function
 /// blocks.
 pub trait Source: Send {
     fn tick(&self, index: u64) -> Tick;
 
     /// Is empty if nothing has been written to the flow yet.
-    fn newest(&self) -> Result<Option<u64>>;
+    fn newest(&mut self) -> Result<Option<u64>>;
 
-    /// The number of the newest indexes that can be read.
+    /// The number of the newest indexes that can be read. With 2, only the newest one is safe, because the writer
+    /// can have begun the one after it.
     fn capacity(&self) -> u64;
 
-    /// TAI time of the last commit in nanoseconds. Is empty for audio, because MXL does not set it.
+    /// TAI time of the last commit in nanoseconds. Is empty for audio, because MXL does not set it. For a packet
+    /// flow, this is the commit of the next frame.
     fn last_write_time(&self) -> Result<Option<u64>>;
+
+    /// The number of frames that the source has skipped since the last call because of their time.
+    fn take_dropped(&mut self) -> u64 {
+        0
+    }
 
     /// Must be called before `check`, so that no change is missed.
     fn notification(&self) -> Notification;
@@ -92,7 +102,7 @@ impl Source for FlowSource {
         self.reader.tick(&self.reader.config.common.grainRate, index)
     }
 
-    fn newest(&self) -> Result<Option<u64>> {
+    fn newest(&mut self) -> Result<Option<u64>> {
         self.reader.head()
     }
 

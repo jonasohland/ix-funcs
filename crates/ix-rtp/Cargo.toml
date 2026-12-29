@@ -1,0 +1,12 @@
+[package]
+name = "ix-rtp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ix-packet-flow.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ix-testing.workspace = true

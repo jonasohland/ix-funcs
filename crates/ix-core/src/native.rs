@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use ix_processor::{Processor as Handle, ffi};
 
 use crate::{
-    Error, Result,
+    Error, Result, Validity,
     assets::RawAsset,
     audio::AudioBuffer,
     gpu::Stream,
@@ -50,9 +50,6 @@ impl<Params, Values> Native<Params, Values> {
     pub unsafe fn new<Config>(kind: &'static ffi::ix_processor_type, config: &Config, gpu: i32) -> Result<Self> {
         let handle = unsafe { Handle::new::<Config, Params, Values>(kind, config, gpu) }?;
         let (inputs, outputs) = (handle.inputs().len(), handle.outputs().len());
-        if handle.inputs().iter().any(|slot| slot.media == ffi::IX_MEDIA_DATA) {
-            return Err(Error::Unsupported("inputs for data are not implemented".into()));
-        }
         let (tables, assets) = (handle.tables().len(), handle.assets().len());
         Ok(Self {
             handle,
@@ -171,6 +168,13 @@ fn video_output(frame: &Frame) -> ffi::ix_output {
     output
 }
 
+fn data_input(buffer: &DataBuffer, status: &InputStatus) -> ffi::ix_input {
+    let mut input = input(ffi::IX_MEDIA_DATA, status);
+    input.__bindgen_anon_1.data =
+        ffi::ix_data_input { data: buffer.data, capacity: buffer.capacity, size: buffer.size };
+    input
+}
+
 fn data_output(buffer: &DataBuffer) -> ffi::ix_output {
     let mut output = ffi::ix_output { media: ffi::IX_MEDIA_DATA, ..Default::default() };
     output.__bindgen_anon_1.data = ffi::ix_data_output { data: buffer.data, capacity: buffer.capacity, size: 0 };
@@ -218,7 +222,7 @@ impl<Params, Values> Native<Params, Values> {
                 Media::Audio(block) => {
                     self.channels.extend(block.channels().map(|channel| channel.as_ptr().cast_mut()));
                 }
-                Media::Data(_) => unreachable!("`Native::new` rejects inputs for data"),
+                Media::Data(_) => {}
             }
         }
         for output in outputs.iter_mut() {
@@ -238,7 +242,7 @@ impl<Params, Values> Native<Params, Values> {
             inputs.iter().zip(statuses).map(|(input, status)| match input {
                 Media::Video(_) => video_input(frames.next().expect("there is a frame for each video input"), status),
                 Media::Audio(block) => audio_input(block, status, take(block)),
-                Media::Data(_) => unreachable!("`Native::new` rejects inputs for data"),
+                Media::Data(buffer) => data_input(buffer, status),
             }),
         );
         refill(
@@ -288,8 +292,12 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<()> {
-        Ok(self.handle.finish()?)
+    fn finish(&mut self) -> Result<Validity> {
+        match self.handle.finish() {
+            Ok(()) => Ok(Validity::Valid),
+            Err(ix_processor::Error::Native { status: ffi::IX_ERR_INVALID_INPUT, .. }) => Ok(Validity::Invalid),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

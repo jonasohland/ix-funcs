@@ -4,13 +4,55 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ix_packet_flow::{EntryInfo, Error, Read, Reader};
-use serde_json::Value;
+use ix_core::{
+    mxl::Instance,
+    packets::{CodedVideo, CodedVideoInfo},
+    video::VideoFormat,
+};
+use ix_packet_flow::{EntryInfo, Error, Read, Reader, Writer};
+use ix_testing::codestream;
 
-use crate::{POLL, Result, TIMEOUT};
+use crate::{
+    POLL, Result, TIMEOUT,
+    format::{index_at, time_of},
+};
 
 const START_OF_CODESTREAM: [u8; 2] = [0xff, 0x10];
 const END_OF_CODESTREAM: [u8; 2] = [0xff, 0x11];
+
+/// The number of different frames that `write` uses. Their order depends on the time only.
+const GENERATED: u64 = 4;
+
+/// Writes data that has the picture header of a codestream but cannot be decoded.
+pub fn write(domain: &Path, flow_id: &str, frames: u64, bits_per_pixel: f64, format: VideoFormat) -> Result<()> {
+    let pixels = f64::from(format.width) * f64::from(format.height);
+    let max_size = (pixels * bits_per_pixel / 8.0) as usize;
+    let video = CodedVideo { format, media_type: "video/jxsv", max_size };
+    let definition = video.to_definition(flow_id, "test-pattern", "packets").to_string();
+    let mut writer = Writer::create(domain, flow_id, &definition, video.ring()?)?;
+    let codestreams: Vec<_> = (0..GENERATED).map(|seed| generate(&format, max_size, seed)).collect();
+    let instance = Instance::open(domain)?;
+    let first = index_at(instance.time(), format.rate) + 1;
+    for index in first..first + frames {
+        let time = time_of(index, format.rate);
+        sleep(Duration::from_nanos(time.saturating_sub(instance.time())));
+        let time = time as i64;
+        let info = EntryInfo {
+            presentation_time: time,
+            decoding_time: time,
+            keyframe: true,
+            discontinuity: false,
+            end_of_frame: true,
+        };
+        writer.write(&codestreams[(index % GENERATED) as usize], info)?;
+    }
+    println!("wrote {frames} frames");
+    Ok(())
+}
+
+fn generate(format: &VideoFormat, size: usize, seed: u64) -> Vec<u8> {
+    codestream(format.width as u16, format.height as u16, size, seed)
+}
 
 struct Codestreams {
     nanoseconds_per_frame: f64,
@@ -45,10 +87,18 @@ impl Codestreams {
     }
 }
 
-/// Starts with the first frame that it reads. `output` is the path for the last codestream.
-pub fn check(domain: impl AsRef<Path>, flow_id: &str, frames: u64, output: Option<&str>) -> Result<()> {
-    let mut reader = open(domain.as_ref(), flow_id)?;
-    let mut codestreams = Codestreams::new(frame_period(&serde_json::from_str(reader.definition())?)?);
+/// Starts with the first frame that it reads. `output` is the path for the last codestream. If `generated` is true, the
+/// frames must have the content from `write`.
+pub fn check(domain: &Path, flow_id: &str, frames: u64, output: Option<&str>, generated: bool) -> Result<()> {
+    let mut reader = open(domain, flow_id)?;
+    let video = CodedVideoInfo::from_definition(reader.definition())?;
+    if video.media_type != "video/jxsv" {
+        return Err(format!("the media type is {}", video.media_type).into());
+    }
+    let rate = video.format.rate;
+    let mut codestreams = Codestreams::new(f64::from(rate.denominator) * 1e9 / f64::from(rate.numerator));
+    let mut expected: Vec<Vec<u8>> = Vec::new();
+    let mut delays = Vec::new();
     let mut data = Vec::new();
     let deadline = Instant::now() + TIMEOUT;
     while codestreams.count < frames {
@@ -63,12 +113,31 @@ pub fn check(domain: impl AsRef<Path>, flow_id: &str, frames: u64, output: Optio
             Read::Closed => return Err("the flow is closed".into()),
         };
         codestreams.add(&data, entry.info)?;
+        let time = entry.info.presentation_time;
+        delays.push(entry.commit_time as i64 - time);
+        if generated {
+            if expected.is_empty() {
+                expected = (0..GENERATED).map(|seed| generate(&video.format, data.len(), seed)).collect();
+            }
+            // The time can be rounded down.
+            let index = index_at(time as u64 + 1, rate);
+            if data != expected[(index % GENERATED) as usize] {
+                return Err(format!("the frame at {time} has other content").into());
+            }
+        }
     }
     if let Some(path) = output {
         std::fs::write(path, &data)?;
     }
     let Codestreams { size, last_time, .. } = codestreams;
     println!("checked {frames} codestreams with {size} bytes, time of the last one {}", last_time.unwrap_or(0));
+    delays.sort_unstable();
+    if let [min, .., max] = delays[..] {
+        let [min, median, max] = [min, delays[delays.len() / 2], max].map(|delay| delay as f64 / 1e6);
+        println!(
+            "from the time of a frame to its commit: minimum {min:.3} ms, median {median:.3} ms, maximum {max:.3} ms"
+        );
+    }
     Ok(())
 }
 
@@ -80,19 +149,6 @@ fn open(domain: &Path, flow_id: &str) -> Result<Reader> {
             result => return Ok(result?),
         }
     }
-}
-
-/// In nanoseconds.
-fn frame_period(definition: &Value) -> Result<f64> {
-    if definition["media_type"] != "video/jxsv" {
-        return Err(format!("the media type is {}", definition["media_type"]).into());
-    }
-    let rate = &definition["grain_rate"];
-    let (numerator, denominator) = (rate["numerator"].as_f64(), rate["denominator"].as_f64());
-    let (Some(numerator), Some(denominator)) = (numerator, denominator) else {
-        return Err("the definition has no grain rate".into());
-    };
-    Ok(denominator * 1e9 / numerator)
 }
 
 #[cfg(test)]

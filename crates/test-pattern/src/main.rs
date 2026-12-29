@@ -6,8 +6,9 @@
 //!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern check-mix <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern check-areas <domain> <flow-id> <frames> <picture>... [--tolerance=<n>]
-//!     test-pattern check-packets <domain> <flow-id> <frames> [--output=<file>]
-//!     test-pattern compare <domain> <flow-id> <frames> <other-flow-id>
+//!     test-pattern write-packets <domain> <flow-id> <frames> [--format=<format>] [--bits-per-pixel=<n>]
+//!     test-pattern check-packets <domain> <flow-id> <frames> [--generated] [--output=<file>]
+//!     test-pattern compare <domain> <flow-id> <frames> <other-flow-id> [--tolerance=<n>]
 //!     test-pattern picture <file> <color> [--format=<format>]
 //!     test-pattern bundle <file> <content>...
 //!
@@ -37,11 +38,16 @@
 //! <index>, time <TAI time in nanoseconds>` for each of them. A sample can be different from the color by
 //! the tolerance, which is 0 by default.
 //!
-//! `check-packets` checks a packet flow with JPEG XS: the format in its definition, the markers at the start and
-//! the end of each codestream, and that no frame is missing between the first and the last one. With `--output`, it
-//! writes the last codestream to a file.
+//! `write-packets` writes a packet flow with the media type of JPEG XS. The frames have a valid picture header, and the
+//! rest cannot be decoded. The default for `--bits-per-pixel` is 3.
 //!
-//! `compare` checks that two flows with the same size have the same content.
+//! `check-packets` checks a packet flow with JPEG XS: the format in its definition, the markers at the start and
+//! the end of each codestream, and that no frame is missing between the first and the last one. With
+//! `--generated`, the frames must have the content from `write-packets`. With `--output`, it writes the last codestream
+//! to a file.
+//!
+//! `compare` checks that two flows with the same size have the same content. Each sample can differ by the tolerance,
+//! which is 0 by default.
 //!
 //! `picture` writes one v210 picture, and `bundle` writes an `ix.control.v1.Bundle` with the files, for
 //! example fonts. Both are data of assets.
@@ -133,18 +139,36 @@ fn main() -> Result<()> {
         }
         ("check-packets", options) => {
             let (output, options) = split_option(options, "--output=");
+            let generated = match options[..] {
+                [] => false,
+                ["--generated"] => true,
+                _ => return usage(),
+            };
+            packets::check(Path::new(domain), flow_id, frames, output, generated)
+        }
+        ("write-packets", options) => {
+            let (format, options) = split_option(options, "--format=");
+            let (bits_per_pixel, options) = split_option(&options, "--bits-per-pixel=");
             if !options.is_empty() {
                 return usage();
             }
-            packets::check(domain, flow_id, frames, output)
+            let bits_per_pixel = bits_per_pixel.map_or(Ok(3.0), str::parse)?;
+            packets::write(Path::new(domain), flow_id, frames, bits_per_pixel, parse_format(format)?)
         }
-        ("compare", [other]) => compare(instance()?, [flow_id, other], frames),
+        ("compare", [other, options @ ..]) => {
+            let (tolerance, options) = split_option(options, "--tolerance=");
+            if !options.is_empty() {
+                return usage();
+            }
+            compare(instance()?, [flow_id, other], frames, tolerance.map(str::parse).transpose()?)
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> Result<()> {
-    Err("usage: test-pattern write|check|check-change|check-mix|check-areas|check-packets|compare <domain> <flow-id> <frames> \
+    Err("usage: test-pattern write|check|check-change|check-mix|check-areas|write-packets|check-packets|\
+         compare <domain> <flow-id> <frames> \
          [options], or test-pattern picture|bundle <file> <arguments>"
         .into())
 }
@@ -301,12 +325,14 @@ fn check_areas(
     unreachable!("the range of indexes has no end")
 }
 
-/// Starts with the first grain that both flows have.
-fn compare(instance: Arc<Instance>, flow_ids: [&str; 2], frames: u64) -> Result<()> {
+/// Starts with the first grain that both flows have. No sample may differ by more than the tolerance. Without a
+/// tolerance, all words must be the same, also those after the last sample of a line.
+fn compare(instance: Arc<Instance>, flow_ids: [&str; 2], frames: u64, tolerance: Option<u32>) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     let [first, second] = flow_ids.map(|flow_id| open_flow(&instance, flow_id, deadline));
     let mut sources = [first?, second?];
-    let mut compared = 0;
+    let (mut compared, mut largest) = (0, 0);
+    let width = from_definition(&instance.flow_definition(flow_ids[0])?)?.width;
     for index in current_index(&instance, flow_ids[0])?.. {
         let mut is_lost = false;
         for source in &mut sources {
@@ -327,16 +353,45 @@ fn compare(instance: Arc<Instance>, flow_ids: [&str; 2], frames: u64) -> Result<
         let grains = [first.grain(index)?, second.grain(index)?];
         let [Some(a), Some(b)] = &grains else { return Err("a grain was overwritten".into()) };
         let word = |grain: &Grain, position| unsafe { grain.data.cast::<u32>().add(position).read() };
-        if a.size != b.size || (0..words(a)).any(|position| word(a, position) != word(b, position)) {
+        if a.size != b.size {
+            return Err(format!("the grain {index} has another size").into());
+        }
+        let is_same = (0..words(a)).all(|position| word(a, position) == word(b, position));
+        if tolerance.is_none() && !is_same {
             return Err(format!("the grain {index} is different").into());
         }
+        let differences = (0..words(a)).map(|position| {
+            let [a, b] = [a, b].map(|grain| word(grain, position) & sample_mask(position, width));
+            largest_difference(a, b)
+        });
+        let difference = differences.max().unwrap_or(0);
+        if difference > tolerance.unwrap_or(0) {
+            return Err(format!("a sample of the grain {index} differs by {difference}").into());
+        }
+        largest = largest.max(difference);
         compared += 1;
         if compared == frames {
-            println!("compared {frames} grains up to {index}, all are the same");
+            println!("compared {frames} grains up to {index}, the largest difference of a sample is {largest}");
             return Ok(());
         }
     }
     unreachable!("the range of indexes has no end")
+}
+
+/// The bits of a v210 word that have samples of a line with this width.
+fn sample_mask(position: usize, width: u32) -> u32 {
+    let line_words = width.div_ceil(48) as usize * 32;
+    let count = (2 * width as usize).saturating_sub(position % line_words * 3).min(3);
+    (1 << (10 * count)) - 1
+}
+
+/// The largest difference between the samples of two v210 words.
+fn largest_difference(a: u32, b: u32) -> u32 {
+    if a == b {
+        return 0;
+    }
+    let difference = |shift: u32| (a >> shift & 0x3ff).abs_diff(b >> shift & 0x3ff);
+    difference(0).max(difference(10)).max(difference(20))
 }
 
 /// The newest index of the flow whose time is not after the current time.
@@ -376,6 +431,22 @@ fn read_grain_unless_lost(source: &mut FlowSource, index: u64, deadline: Instant
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_the_samples_of_a_word() {
+        let word = |a: u32, b: u32, c: u32| a | b << 10 | c << 20;
+        assert_eq!(largest_difference(word(1, 2, 3), word(1, 2, 3)), 0);
+        assert_eq!(largest_difference(word(1023, 5, 0), word(1020, 5, 1)), 3);
+        assert_eq!(largest_difference(word(0, 0, 1023), word(0, 7, 1000)), 23);
+    }
+
+    #[test]
+    fn finds_the_samples_of_a_line() {
+        let samples = |width: u32| (0..64).map(|position| sample_mask(position, width).count_ones() / 10).sum::<u32>();
+        // Two lines with 32 words, or one with 64.
+        assert_eq!([2, 4, 46, 48, 50, 96].map(samples), [8, 16, 184, 192, 100, 192]);
+        assert_eq!([0, 1, 2, 32].map(|position| sample_mask(position, 2)), [0x3fff_ffff, 0x3ff, 0, 0x3fff_ffff]);
+    }
 
     #[test]
     fn options_can_have_any_position() {

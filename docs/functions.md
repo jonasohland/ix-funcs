@@ -1,6 +1,6 @@
 # Proposed media functions
 
-Proposal, 2026-12-26. All functions are implemented. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
+Proposal, 2026-12-26. All functions are implemented. `jpeg-xs-decoder` has not run on a GPU yet. They are basic functions that are useful in a facility and that together test the management features: parameters, tables, assets, connections and the statuses of an instance. The general architecture is in `design.md`, the core library is in `core.md`.
 
 `functions/video-invert` is a function for tests. It has one input, one output and a schedule, but no tables or assets. Tables are tested with `video-text`, `audio-matrix` and `native/test/processor`, and with a processor on a GPU in `multiviewer`.
 
@@ -17,6 +17,8 @@ The order is the recommended one.
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | Nothing, it is implemented |
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | Nothing, it is implemented |
 | `jpeg-xs-encoder` | Encodes video to JPEG XS on the GPU | Output to a packet flow | Nothing, it is implemented |
+| `jpeg-xs-decoder` | Decodes JPEG XS to video on the GPU | Input from a packet flow, damaged input | A test on a GPU |
+| `rtp` | Sends and receives RTP, see `rtp.md` | Inputs and outputs that are added and removed at runtime | Nothing, it is implemented |
 
 `video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` is the first function with several outputs and the first C++ processor for video without a GPU.
 
@@ -277,6 +279,30 @@ Tests:
 - `cargo test -p jpeg-xs-encoder` tests the checks of the config. It does not process video, because the function needs a GPU.
 - `ix-core` tests the packet output with a processor on the CPU.
 - `functions/jpeg-xs-encoder/test/run.sh` runs an instance in a pod on each GPU node. `test-pattern check-packets` checks the times and the markers of the codestreams, but does not decode them. The tests of `ix-jpeg-xs` compare the codestreams with those of a CPU encoder.
+
+### jpeg-xs-decoder
+
+Decodes a packet flow with JPEG XS to v210. The decoder is the library in the flake `ix-jpeg-xs`.
+
+- Input and output: `input` is a packet flow, see [packet-flow.md](packet-flow.md), and `output` is on the GPU.
+- Config: `{VideoFormat format; float max_bits_per_pixel = 4}`. The input flow must have the same format, and a bit rate up to this maximum.
+- Parameters: none, so `Params` is an empty message.
+- Tables and assets: none.
+
+The complete definition is in `jpeg_xs_decoder.proto`.
+
+The library needs the picture header of the stream to create a decoder. The processor therefore creates it in the first tick, and again if the header changes. This blocks the loop, and frames are lost if it takes longer than the 16 frames in the flow.
+
+The processor compares the header of each codestream before it is decoded. The library requires the same bytes also in comments, for example a timecode. If only the content of comments is different, the processor replaces it in its copy of the codestream, and keeps the decoder. A codestream with a header that is not valid is not decoded, and also does not replace the decoder.
+
+These frames cannot be decoded: damaged ones, those with another size than the format, with an alpha channel, or with a feature that the library does not support. The output has an invalid grain for each of them, and the function continues. The log has the reason of the first one, and the number of frames when the function decodes again.
+
+Tests:
+
+- `cargo test -p jpeg-xs-decoder` tests the checks of the config. It does not decode, because the function needs a GPU.
+- `functions/jpeg-xs-decoder/processor/test` tests the comparison of the headers without a GPU.
+- `ix-core` tests the packet input with a processor on the CPU: lost, damaged and too large frames, and a flow that is closed and opened again. `native/test/processor` tests the C API for it.
+- `functions/jpeg-xs-decoder/test/run.sh` runs the encoder and the decoder in a pod on each GPU node. `test-pattern compare` compares each decoded grain with the one at the input of the encoder. It has not been run yet.
 
 ## Coverage
 

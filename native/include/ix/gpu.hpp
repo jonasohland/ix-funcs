@@ -14,7 +14,8 @@ using Completion = ix_completion;
 // Throws an exception if the status is an error.
 void checkCuda(cudaError_t status, char const *what);
 
-// Allocates GPU memory, or host memory that is registered with CUDA.
+// Allocates GPU memory, which is filled with 0, or host memory that is
+// registered with CUDA.
 void *allocate(std::int32_t gpu, ix_location location, std::size_t size);
 void release(std::int32_t gpu, ix_location location, void *memory) noexcept;
 

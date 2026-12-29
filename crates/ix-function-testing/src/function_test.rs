@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use ix_control::v1::{
     AssetStatus, DesiredState, Instance, Result as Applied, Row, TableStatus, TableUpdate, asset_status,
-    function_message::Message, input_status, result::Outcome, table_status,
+    function_message::Message, input_status, output_status, result::Outcome, table_status,
 };
 use ix_core::MediaFunction;
-use ix_management::{Error, Settings, serve};
+use ix_management::{DynamicFunction, Error, Settings, serve, serve_dynamic};
 use ix_testing::Domain;
 use mock_control_plane::{ControlPlane, Fetch, Session, Watch};
 use tokio::{task::JoinHandle, time::timeout};
@@ -32,6 +32,14 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
 
 impl FunctionTest {
     pub async fn start<F: MediaFunction>(domain: &Domain) -> Self {
+        Self::start_with(domain, |settings| tokio::spawn(serve::<F>(settings, std::future::pending()))).await
+    }
+
+    pub async fn start_dynamic<F: DynamicFunction>(domain: &Domain) -> Self {
+        Self::start_with(domain, |settings| tokio::spawn(serve_dynamic::<F>(settings, std::future::pending()))).await
+    }
+
+    async fn start_with(domain: &Domain, start: impl FnOnce(Settings) -> JoinHandle<Result<(), Error>>) -> Self {
         let control_plane = ControlPlane::start("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let settings = Settings {
             control_plane: format!("http://{}", control_plane.address()),
@@ -39,7 +47,7 @@ impl FunctionTest {
             domain: domain.path().into(),
             gpu: None,
         };
-        let function = tokio::spawn(serve::<F>(settings, std::future::pending()));
+        let function = start(settings);
         let session = within(control_plane.accept()).await;
         Self { control_plane, session, fetches: Vec::new(), function }
     }
@@ -81,6 +89,15 @@ impl FunctionTest {
             _ => None,
         })
         .await;
+    }
+
+    /// Waits until the output with this name has this state, and returns its error.
+    pub async fn expect_output(&mut self, name: &str, state: output_status::State) -> String {
+        self.receive(|message| match message {
+            Message::Output(status) => (status.output == name && status.state() == state).then_some(status.error),
+            _ => None,
+        })
+        .await
     }
 
     pub async fn accept_watch(&self) -> Watch {

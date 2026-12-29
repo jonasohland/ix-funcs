@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <concepts>
+#include <stdexcept>
 
 #include <ix/assets.hpp>
 #include <ix/media.hpp>
@@ -11,6 +12,12 @@
 namespace ix {
 // For processors without parameters, values or status.
 struct None {};
+
+// Is thrown by finish if an input could not be used, for example a damaged
+// codestream. The loop commits the outputs as invalid and continues.
+struct InvalidInput : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 
 template <typename T>
 concept HasTables = requires { T::tables; };
@@ -64,7 +71,8 @@ concept HasProcess
 //   static constexpr bool waitsForInputs;  // optional, see WAITS_FOR_INPUTS
 //   void readStatus(Status&);  // only if Status is not None
 //   void finish();  // optional, called after the work of process has finished
-//                   // and before the outputs are committed. Does not block
+//                   // and before the outputs are committed. Does not block.
+//                   // Can throw InvalidInput
 //
 // With tables, process has the argument Tables after the values, and with
 // assets then Assets. A processor that only uses the host has no argument

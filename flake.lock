@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798533851,
-        "narHash": "sha256-hmyj44OLYCZ1rAsSVVSfB+i38BiPmL4FblM78HahHxQ=",
+        "lastModified": 1798560776,
+        "narHash": "sha256-vzSJfjEjsGeidc3+JKJHdRgsbT5VuxogYFZv4u41gUY=",
         "ref": "refs/heads/main",
-        "rev": "90153522c232fc7e81a42c44cd1f7e0766f224ed",
-        "revCount": 72,
+        "rev": "8c47d46b74d1dc86b98e817e76a6258c98ae220f",
+        "revCount": 109,
         "type": "git",
         "url": "ssh://git@github.com/jonasohland/ix-jpeg-xs.git"
       },

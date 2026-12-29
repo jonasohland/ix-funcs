@@ -14,7 +14,7 @@ use crate::{
     Error, Result,
     assets::{AssetDefinition, AssetSender},
     deadline::DeadlineOffset,
-    input::{Connector, Input, Select, video_input},
+    input::{Connector, Input, Select, packet_input, video_input},
     mxl::Instance,
     output::VideoOutput,
     packets::{CodedVideo, PacketOutput},
@@ -48,6 +48,7 @@ pub struct Context {
 enum DeclaredInput {
     Video(Box<(Input, Connector)>),
     Audio { channel_count: u32 },
+    Packets(Box<(Input, Connector)>),
 }
 
 enum DeclaredOutput {
@@ -144,6 +145,15 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         self.check_input_name(name)?;
         check_channel_count(name, channel_count)?;
         Ok(self.add_input(name, DeclaredInput::Audio { channel_count }))
+    }
+
+    /// Declares an input for packet flows with coded video of this format, media type and maximum size. It belongs to
+    /// a loop with `follow`. Each frame is one tick, and its slot has data on the host. For a processor on the GPU,
+    /// the memory for the frame is registered with CUDA.
+    pub fn packet_input(&mut self, name: &str, processor: Location, video: &CodedVideo) -> Result<InputId> {
+        self.check_input_name(name)?;
+        let input = packet_input(name, video, self.gpu_for(processor)?)?;
+        Ok(self.add_input(name, DeclaredInput::Packets(Box::new(input))))
     }
 
     fn check_input_name(&self, name: &str) -> Result<()> {

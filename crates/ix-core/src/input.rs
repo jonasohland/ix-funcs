@@ -9,6 +9,7 @@ use crate::{
     exchange::{Exchange, Object},
     gpu::{RegisteredGrains, UploadTarget, Uploads},
     mxl::Instance,
+    packets::{CodedVideo, FrameMemory, PacketSource},
     processor::{Media, MediaKind, Slot},
     running::Event,
     source::{FlowSource, Source},
@@ -42,6 +43,7 @@ enum Flow {
         grains: Option<RegisteredGrains>,
     },
     Audio(AudioSource),
+    Packets(PacketSource),
 }
 
 impl Connection {
@@ -49,6 +51,7 @@ impl Connection {
         match &mut self.flow {
             Flow::Video { source, .. } => source,
             Flow::Audio(source) => source,
+            Flow::Packets(source) => source,
         }
     }
 
@@ -65,6 +68,8 @@ enum Kind {
         memory: Option<UploadTarget>,
     },
     Audio(FadeIn),
+    /// Memory for one frame.
+    Packets(FrameMemory),
 }
 
 /// The part of an input that its loop uses.
@@ -82,6 +87,7 @@ impl Input {
             Kind::Video { memory: Some(_) } => (MediaKind::Video, Location::Gpu),
             Kind::Video { memory: None } => (MediaKind::Video, Location::Host),
             Kind::Audio(_) => (MediaKind::Audio, Location::Host),
+            Kind::Packets(_) => (MediaKind::Data, Location::Host),
         };
         Slot { name: self.name.clone(), media, location }
     }
@@ -128,7 +134,8 @@ impl Input {
         }
     }
 
-    /// Reads the media of one tick. Audio is copied into `media`. Returns false if it is lost.
+    /// Reads the media of one tick. Audio is copied into `media`, and a coded frame into the memory of the input.
+    /// Returns false if it is lost.
     pub fn read(&mut self, index: u64, uploads: Option<&mut Uploads>, media: &mut Media) -> Result<bool> {
         let Some(connection) = self.connection.as_mut().and_then(|connection| connection.as_mut().as_mut()) else {
             return Ok(false);
@@ -157,6 +164,11 @@ impl Input {
                 fade.apply(index, block);
                 Ok(true)
             }
+            (Kind::Packets(memory), Flow::Packets(source), Media::Data(buffer)) => {
+                let Some(size) = source.read(memory.bytes_mut())? else { return Ok(false) };
+                *buffer = memory.buffer(size);
+                Ok(true)
+            }
             _ => unreachable!("the input, its flow and its memory have the same kind of media"),
         }
     }
@@ -166,7 +178,7 @@ impl Input {
         match &mut self.connection().expect("the input is connected during a tick").flow {
             Flow::Video { source, .. } => Ok(source.check(index)? == Availability::Ready),
             // The processor uses a copy, which `read` has checked.
-            Flow::Audio(_) => Ok(true),
+            Flow::Audio(_) | Flow::Packets(_) => Ok(true),
         }
     }
 }
@@ -182,6 +194,7 @@ enum AcceptedFlow {
         channel_count: u32,
         block_size: u32,
     },
+    Packets(CodedVideo),
 }
 
 struct Destination {
@@ -219,11 +232,11 @@ impl Connector {
         }
     }
 
-    /// The layout and the color of a black frame with the largest accepted size. Is empty for audio.
+    /// The layout and the color of a black frame with the largest accepted size. Is empty for audio and coded video.
     pub fn largest_frame(&self) -> Result<Option<(VideoLayout, VideoColor)>> {
         match &self.accepts {
             AcceptedFlow::Video { accepts, .. } => accepts.largest_frame().map(Some),
-            AcceptedFlow::Audio { .. } => Ok(None),
+            AcceptedFlow::Audio { .. } | AcceptedFlow::Packets(_) => Ok(None),
         }
     }
 
@@ -270,6 +283,7 @@ impl FlowRequest {
                 check_definition(&self.instance.flow_definition(&self.flow_id)?, channel_count)?;
                 Flow::Audio(source)
             }
+            AcceptedFlow::Packets(video) => Flow::Packets(PacketSource::open(self.instance, &self.flow_id, &video)?),
         };
         Ok(OpenFlow { connection: Connection { flow_id: self.flow_id, flow }, destination: self.destination })
     }
@@ -319,6 +333,12 @@ pub(crate) fn video_input(
 
 pub(crate) fn audio_input(name: &str, channel_count: u32, block_size: u32) -> (Input, Connector) {
     input(name, Select::At, Kind::Audio(FadeIn::default()), AcceptedFlow::Audio { channel_count, block_size })
+}
+
+/// For a processor on the GPU, the memory is registered with CUDA.
+pub(crate) fn packet_input(name: &str, video: &CodedVideo, gpu: Option<i32>) -> Result<(Input, Connector)> {
+    let memory = FrameMemory::new(video.max_size, gpu)?;
+    Ok(input(name, Select::At, Kind::Packets(memory), AcceptedFlow::Packets(*video)))
 }
 
 fn input(name: &str, select: Select, kind: Kind, accepts: AcceptedFlow) -> (Input, Connector) {

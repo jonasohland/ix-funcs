@@ -1,5 +1,7 @@
 // Runs steps on the first GPU. Returns 77 if there is none.
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -326,6 +328,25 @@ void testWaitFor(ix::Stream &stream) {
     }
   }
 }
+void testClearedMemory(ix::Stream &stream) {
+  constexpr auto SIZE = std::size_t{8} << 20;
+  auto content = std::vector<std::uint8_t>(SIZE, 0xff);
+  // CUDA can return the memory of the first allocation again.
+  for (auto i = 0; i < 2; ++i) {
+    auto const memory = ix::GpuMemory{SIZE};
+    stream.copy(content.data(), memory.data(), SIZE);
+    ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                  "cudaStreamSynchronize");
+    if (std::ranges::any_of(content, [](auto byte) { return byte != 0; })) {
+      throw std::runtime_error{"new memory is not filled with 0"};
+    }
+    std::ranges::fill(content, 0xff);
+    stream.copy(memory.data(), content.data(), SIZE);
+    ix::checkCuda(cudaStreamSynchronize(stream.native()),
+                  "cudaStreamSynchronize");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -345,6 +366,7 @@ int main() {
     testFill(stream);
     testConvertColor(stream);
     testText(stream);
+    testClearedMemory(stream);
     testWaitFor(stream);
     return 0;
   } catch (std::exception const &exception) {

@@ -18,6 +18,10 @@ inline Input fromC(Slot const &slot, ix_input const &input) {
     auto const &audio = input.audio;
     result.samples
         = {{audio.channels, audio.channel_count}, audio.sample_count};
+  } else if (slot.media == IX_MEDIA_DATA) {
+    result.block = {.data = input.data.data,
+                    .capacity = input.data.capacity,
+                    .size = input.data.size};
   } else {
     result.frames = input.video.frames;
     result.before = input.video.before;

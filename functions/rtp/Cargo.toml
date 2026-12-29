@@ -1,0 +1,26 @@
+[package]
+name = "rtp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ix-core.workspace = true
+ix-management.workspace = true
+ix-packet-flow.workspace = true
+ix-proto.workspace = true
+ix-rtp.workspace = true
+libc.workspace = true
+mio.workspace = true
+prost.workspace = true
+socket2.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+ix-codegen = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+ix-control.workspace = true
+ix-function-testing.workspace = true
+ix-testing.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

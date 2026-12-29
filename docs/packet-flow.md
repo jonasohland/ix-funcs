@@ -1,6 +1,6 @@
 # Packet flows
 
-A packet flow has coded video or audio in shared memory. The function that sends and receives RTP uses packet flows to exchange media with the encoder and decoder functions, which run in other processes on the same host. `functions/jpeg-xs-encoder` writes them. No function reads them yet. The code is in `crates/ix-packet-flow`, which does not depend on MXL or `ix-core`.
+A packet flow has coded video or audio in shared memory. The function that sends and receives RTP uses packet flows to exchange media with the encoder and decoder functions, which run in other processes on the same host. `functions/jpeg-xs-encoder` writes them, `functions/jpeg-xs-decoder` reads them, and `functions/rtp` does both. The code is in `crates/ix-packet-flow`, which does not depend on MXL or `ix-core`.
 
 An entry of a flow is a coded frame or a NAL unit, not an RTP packet. The RTP function splits entries into packets and joins them again, so encoders and decoders do not depend on RTP. A flow has one stream, one writer and any number of readers. Video and audio have separate flows.
 
@@ -10,7 +10,7 @@ The writer never waits for a reader. It overwrites the oldest entries, as in MXL
 
 A flow is the directory `<uuid>.ix-packet-flow` in the MXL domain. MXL ignores it, because its functions only use directories that end with `.mxl-flow`. The directory has two files:
 
-- `flow_def.json` is the definition of the stream. The library passes it to the readers and does not interpret it. For video, it has the fields of an MXL flow definition with v210, with these differences: `media_type` is the coded format, for example `video/jxsv`, and `bit_rate` is the maximum bit rate in kbit/s, as in NMOS. `Setup::packet_output` in `ix-core` creates it. The fields for audio are not defined yet.
+- `flow_def.json` is the definition of the stream. The library passes it to the readers and does not interpret it. For video, it has the fields of an MXL flow definition with v210, with these differences: `media_type` is the coded format, for example `video/jxsv`, and `bit_rate` is the maximum bit rate in kbit/s, as in NMOS. `CodedVideo::to_definition` in `ix-core` creates it, and `CodedVideoInfo` reads it. The fields for audio are not defined yet.
 - `data` is the shared memory. All processes map the complete file.
 
 `data` starts with a header, followed by the descriptors of all slots and the payloads of all slots. The writer chooses the number of slots and the size of a payload when it creates the flow. Both are fixed after that, and all memory is allocated. If the tmpfs does not have enough space, the creation fails.
@@ -44,7 +44,7 @@ A writer needs write permission for the domain, and for the files of a flow that
 
 ## Writing
 
-`Writer::begin` starts an entry, `append` adds data to it and `commit` makes it visible. The size does not have to be known at the start, so a receiver can append the payload of each RTP packet. All slots of an entry become visible at the same time. An entry that is dropped without `commit` is discarded, but it has still overwritten the oldest slots.
+`Writer::append` adds data to the open entry and `commit` makes it visible. The size does not have to be known at the start, so a receiver can append the payload of each RTP packet directly to the shared memory. All slots of an entry become visible at the same time. `discard` removes the data of an entry that is not committed, but it has still overwritten the oldest slots.
 
 `EntryInfo` has the times and these flags:
 
@@ -64,6 +64,8 @@ An entry is one complete codestream, from the marker SOC to the marker EOC. It h
 - `Pending`: there is no new entry.
 - `Lost`: the writer has overwritten the next entry. The reader continues at the newest keyframe in the flow, or after the last entry if there is none. A new reader starts at the same position.
 - `Closed`: there will be no more entries. The reader has to open the flow again.
+
+`Reader::read_to` copies the entry into memory of a fixed size instead, for example memory that is registered with CUDA. It skips an entry that is larger. `peek` returns the next entry without its data, and `skip` continues after it.
 
 The error `Damaged` means that the descriptors are not consistent although they were not overwritten. The reader does not continue after it, so the flow has to be opened again.
 

@@ -99,7 +99,7 @@ async fn start(
     test.expect_applied(1, instance(channels, schedule)).await;
     test.expect_connected_input().await;
     let watch = test.accept_watch().await;
-    let output = domain.open_audio_flow(OUTPUT, BLOCK_SIZE);
+    let mut output = domain.open_audio_flow(OUTPUT, BLOCK_SIZE);
     assert_eq!(output.newest().unwrap(), None);
     test.expect_update(&watch, 1, true, rows).await;
     let mut audio = Audio { input, output, channels, index: FIRST };

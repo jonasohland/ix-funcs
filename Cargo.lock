@@ -716,6 +716,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ix-rtp"
+version = "0.1.0"
+dependencies = [
+ "ix-packet-flow",
+ "ix-testing",
+ "thiserror",
+]
+
+[[package]]
 name = "ix-testing"
 version = "0.1.0"
 dependencies = [
@@ -724,6 +733,22 @@ dependencies = [
  "ix-proto",
  "prost",
  "serde_json",
+]
+
+[[package]]
+name = "jpeg-xs-decoder"
+version = "0.1.0"
+dependencies = [
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-processor",
+ "ix-proto",
+ "ix-testing",
+ "prost",
+ "tokio",
 ]
 
 [[package]]
@@ -915,6 +940,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys",
 ]
@@ -1279,6 +1305,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "rtp"
+version = "0.1.0"
+dependencies = [
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-packet-flow",
+ "ix-proto",
+ "ix-rtp",
+ "ix-testing",
+ "libc",
+ "mio",
+ "prost",
+ "socket2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1490,8 +1537,8 @@ dependencies = [
  "ix-core",
  "ix-packet-flow",
  "ix-proto",
+ "ix-testing",
  "prost",
- "serde_json",
 ]
 
 [[package]]

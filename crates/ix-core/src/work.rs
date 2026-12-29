@@ -149,15 +149,16 @@ impl<Params, Process> Work<Params, Process> {
         Ok(())
     }
 
-    /// Commits the outputs. They are invalid if an input was overwritten during the tick. Returns the time since
-    /// the start of the tick.
+    /// Commits the outputs. They are invalid if an input was overwritten during the tick, or if the processor could
+    /// not use it. Returns the time since the start of the tick.
     pub fn commit<Values>(&mut self, intact: bool) -> Result<Duration>
     where
         Process: Processor<Params, Values>,
     {
-        self.process.finish()?;
+        let validity = self.process.finish()?;
         let current = self.current.take().expect("a tick has started");
-        let validity = if intact { Validity::Valid } else { Validity::Invalid };
+        self.stats.rejected += u64::from(validity == Validity::Invalid);
+        let validity = if intact { validity } else { Validity::Invalid };
         for (output, media) in self.outputs.iter_mut().zip(&self.output_media) {
             output.commit(current.tick, media, validity)?;
         }

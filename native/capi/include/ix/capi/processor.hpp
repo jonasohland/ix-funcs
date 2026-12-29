@@ -62,11 +62,7 @@ template <Processor T> class ProcessorType {
   static constexpr bool isSupported(Slot const &slot) {
     return slot.media == IX_MEDIA_VIDEO || slot.location == IX_LOCATION_HOST;
   }
-  // Data inputs are not implemented yet.
-  static constexpr bool isSupportedInput(Slot const &slot) {
-    return isSupported(slot) && slot.media != IX_MEDIA_DATA;
-  }
-  static_assert(std::ranges::all_of(T::inputs, isSupportedInput)
+  static_assert(std::ranges::all_of(T::inputs, isSupported)
                 && std::ranges::all_of(T::outputs, isSupported));
 
   static Instance &unwrapInstance(ix_processor *processor) {
@@ -140,13 +136,20 @@ template <Processor T> class ProcessorType {
   }
 
   static ix_status finish(ix_processor *processor, ix_error *error) {
-    return guarded(error, IX_ERR_INTERNAL, [&] {
+    auto hasInvalidInput = false;
+    auto const status = guarded(error, IX_ERR_INTERNAL, [&] {
       if constexpr (HAS_FINISH) {
         auto &instance = unwrapInstance(processor);
         selectGpu(instance.gpu);
-        instance.processor.finish();
+        try {
+          instance.processor.finish();
+        } catch (InvalidInput const &) {
+          hasInvalidInput = true;
+          throw;
+        }
       }
     });
+    return hasInvalidInput ? IX_ERR_INVALID_INPUT : status;
   }
 
   static void readStatus(ix_processor *processor, void *status) {

@@ -18,6 +18,9 @@ typedef enum ix_status {
   IX_ERR_OUT_OF_MEMORY,
   IX_ERR_GPU,
   IX_ERR_INTERNAL,
+  /* Only from finish. An input could not be used, for example a damaged
+   * codestream. The outputs are not valid, and the loop continues. */
+  IX_ERR_INVALID_INPUT,
 } ix_status;
 
 typedef struct ix_error {
@@ -44,7 +47,8 @@ typedef struct ix_audio_input {
 } ix_audio_input;
 
 typedef struct ix_data_input {
-  uint8_t const *data;
+  uint8_t *data;   /* a copy, which the processor can change */
+  size_t capacity; /* the maximum size */
   size_t size;
 } ix_data_input;
 

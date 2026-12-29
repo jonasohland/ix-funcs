@@ -8,7 +8,7 @@ use crate::{
     gpu::{Stream, Uploads},
     input::{Connector, Input, audio_input},
     output::{AudioOutput, Output},
-    processor::{Media, Processor, Slots},
+    processor::{DataBuffer, Media, Processor, Slots},
     runner::Run,
     schedule::ScheduleLink,
     tables::tables,
@@ -111,6 +111,10 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
                 let (input, connector) = *declared;
                 let media = Media::Video(Frame::empty(input.slot().location));
                 Ok((input, connector, media))
+            }
+            (Some(DeclaredInput::Packets(declared)), None) => {
+                let (input, connector) = *declared;
+                Ok((input, connector, Media::Data(DataBuffer::EMPTY)))
             }
             (Some(DeclaredInput::Audio { channel_count }), Some(size)) => {
                 let (input, connector) = audio_input(name, channel_count, size);

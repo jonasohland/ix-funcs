@@ -1,5 +1,5 @@
 use crate::{
-    Assets, Result, Tables, Tick,
+    Assets, Result, Tables, Tick, Validity,
     audio::AudioBuffer,
     gpu::Stream,
     video::{Frame, Location},
@@ -18,8 +18,11 @@ pub trait Processor<Params, Values>: Send {
 
     /// Is called after the work of the last call of `process` has finished, and before its outputs are committed.
     /// Does not block.
-    fn finish(&mut self) -> Result<()> {
-        Ok(())
+    ///
+    /// The outputs are not valid if the processor could not use an input, for example a damaged codestream. The
+    /// loop then commits them as invalid and continues. After an error, the loop ends.
+    fn finish(&mut self) -> Result<Validity> {
+        Ok(Validity::Valid)
     }
 }
 
@@ -114,7 +117,7 @@ impl Media {
         }
     }
 
-    /// Panics if the slot was not declared with `Setup::packet_output`.
+    /// Panics if the slot was not declared with `Setup::packet_input` or `Setup::packet_output`.
     pub fn data(&self) -> &DataBuffer {
         match self {
             Self::Data(buffer) => buffer,
@@ -135,13 +138,19 @@ impl Media {
 #[derive(Debug)]
 pub struct DataBuffer {
     pub data: *mut u8,
+    /// The maximum size.
     pub capacity: usize,
-    /// The number of bytes that the processor writes. It sets this in `process`, also if the GPU writes the data
+    /// The number of bytes. For an output, the processor sets this in `process`, also if the GPU writes the data
     /// later. The loop fails if it is 0.
     pub size: usize,
 }
 
-// The pointer belongs to the output, which is used by the same loop.
+impl DataBuffer {
+    /// A placeholder until the first tick.
+    pub(crate) const EMPTY: Self = Self { data: std::ptr::null_mut(), capacity: 0, size: 0 };
+}
+
+// The pointer belongs to the input or output, which is used by the same loop.
 unsafe impl Send for DataBuffer {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

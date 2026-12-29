@@ -21,8 +21,19 @@ impl Rate {
         &self.raw
     }
 
+    /// TAI time in nanoseconds.
+    pub fn now(&self) -> u64 {
+        self.mxl.time()
+    }
+
     pub fn tick(&self, index: u64) -> Tick {
         Tick { index, time: self.mxl.index_to_time(&self.raw, index) }
+    }
+
+    /// The index with the nearest time.
+    pub fn nearest_index(&self, time: u64) -> u64 {
+        let denominator = self.raw.denominator as u128 * 1_000_000_000;
+        ((u128::from(time) * self.raw.numerator as u128 + denominator / 2) / denominator) as u64
     }
 
     /// The first index whose time is not before `time`.

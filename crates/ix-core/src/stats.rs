@@ -9,7 +9,10 @@ pub struct Stats {
     pub lost: u64,
     /// Input grains that were overwritten during the processing.
     pub overwritten: u64,
-    /// Grains for which the output was already ahead.
+    /// Ticks in which the processor could not use an input, for example a damaged codestream.
+    pub rejected: u64,
+    /// Grains for which the output was already ahead, and frames of a packet flow with a time that is before the
+    /// expected one or too far in the future.
     pub dropped: u64,
     /// Input grains that a `timeline` or `adaptive` loop has replaced with an older one or with black.
     pub replaced: u64,
@@ -79,8 +82,8 @@ fn summary(values: &[f32]) -> Option<(f32, f32)> {
 
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let Self { grains, lost, overwritten, dropped, replaced, skipped, .. } = self;
-        write!(f, "{grains} grains, {lost} lost, {overwritten} overwritten, {dropped} dropped")?;
+        let Self { grains, lost, overwritten, rejected, dropped, replaced, skipped, .. } = self;
+        write!(f, "{grains} grains, {lost} lost, {overwritten} overwritten, {rejected} rejected, {dropped} dropped")?;
         write!(f, ", {replaced} replaced, {skipped} skipped")?;
         if let Some((median, max)) = self.processing() {
             write!(f, ", processing: median {median:.0} us, max {max:.0} us")?;

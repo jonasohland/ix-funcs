@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package ix.rtp.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {}
+
+// The settings of all streams. Each input needs a sender and each output needs a receiver with its name. Other
+// senders and receivers are not used.
+message Params {
+  option (ix.native) = true;
+
+  repeated Sender senders = 1 [(ix.max_count) = 128];
+  repeated Receiver receivers = 2 [(ix.max_count) = 128];
+}
+
+enum Codec {
+  CODEC_UNSPECIFIED = 0;
+  // `video/jxsv`, RFC 9134 with progressive frames in the codestream packetization mode.
+  CODEC_JPEG_XS = 1;
+}
+
+// Sends the packet flow of an input. The codec and the format are in the definition of the flow.
+message Sender {
+  // The name of the input.
+  optional string input = 1 [(ix.max_length) = 63];
+  // One or two. With two, all packets are sent on both, as in SMPTE ST 2022-7.
+  repeated Destination paths = 2 [(ix.max_count) = 2];
+  optional uint32 payload_type = 3 [(ix.default) = "96", (ix.max) = 127];
+  // A frame is sent at its presentation time plus this offset, or at once if it is later. The offset must
+  // cover the latency of all functions before this one.
+  optional uint32 offset_us = 4 [(ix.max) = 250000];
+  // A random value is used if this is 0.
+  optional uint32 ssrc = 5 [(ix.default) = "0"];
+  // The maximum size of a UDP payload in bytes. The default is the standard limit of SMPTE ST 2110-10.
+  optional uint32 packet_size = 6 [(ix.default) = "1460", (ix.min) = 256, (ix.max) = 8960];
+}
+
+message Destination {
+  // An IPv4 address.
+  optional string address = 1 [(ix.max_length) = 15];
+  optional uint32 port = 2 [(ix.min) = 1, (ix.max) = 65535];
+  // The name of the network interface. If it is empty, the kernel selects one.
+  optional string interface = 3 [(ix.default) = "", (ix.max_length) = 15];
+}
+
+enum TimeSource {
+  TIME_SOURCE_UNSPECIFIED = 0;
+  // The RTP timestamps are PTP times, as in SMPTE ST 2110-10.
+  TIME_SOURCE_TIMESTAMP = 1;
+  // For senders without PTP. The first packet sets the time, and the times of the following frames have the
+  // distances of the RTP timestamps.
+  TIME_SOURCE_ARRIVAL = 2;
+}
+
+// Writes a received stream to the packet flow of an output.
+message Receiver {
+  // The name of the output.
+  optional string output = 1 [(ix.max_length) = 63];
+  // One or two. With two, the packets of both are combined, as in SMPTE ST 2022-7.
+  repeated Source paths = 2 [(ix.max_count) = 2];
+  optional uint32 payload_type = 3 [(ix.default) = "96", (ix.max) = 127];
+  optional Codec codec = 4 [(ix.default) = "CODEC_JPEG_XS"];
+  // The format before the encoder. The pixel format is v210. Frames with another size are dropped.
+  ix.v1.VideoFormat format = 5;
+  // The maximum bit rate of the codec in kbit/s, without the headers of the packets. It sets the size of the flow.
+  optional uint32 bit_rate = 6 [(ix.min) = 1, (ix.max) = 20000000];
+  // How long a packet waits for missing packets before it. With two paths, it must be longer than the difference
+  // between their delays.
+  optional uint32 reorder_limit_us = 7 [(ix.default) = "10000", (ix.max) = 50000];
+  optional TimeSource time_source = 8 [(ix.default) = "TIME_SOURCE_TIMESTAMP"];
+}
+
+message Source {
+  // An IPv4 address: a multicast group, or a local address for unicast.
+  optional string address = 1 [(ix.max_length) = 15];
+  optional uint32 port = 2 [(ix.min) = 1, (ix.max) = 65535];
+  optional string interface = 3 [(ix.default) = "", (ix.max_length) = 15];
+  // Only packets from this IPv4 address are received. All addresses are allowed if it is empty.
+  optional string sender = 4 [(ix.default) = "", (ix.max_length) = 15];
+}

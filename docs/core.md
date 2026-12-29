@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` and `adaptive` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. A `follow` or `timeline` loop with video can also have packet flows as outputs. `functions/audio-matrix`, `functions/jpeg-xs-encoder`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` and `adaptive` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. A `follow` or `timeline` loop with video can also have packet flows as outputs, and a `follow` loop can have one as its input. `functions/audio-matrix`, `functions/jpeg-xs-decoder`, `functions/jpeg-xs-encoder`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
 
-These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, inputs for data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot, an input that an `adaptive` loop does not wait for or waits for again, and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, inputs for clips, packet flows as inputs of `timeline` loops, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot, an input that an `adaptive` loop does not wait for or waits for again, and a failed loop.
 
 ## Model
 
@@ -450,6 +450,18 @@ Both were tested with MXL 1.1.0.
 The processor has a slot with data on the host. It writes one complete frame to the memory of the output and sets its size in `process`. If the size is 0, the loop fails and nothing is written. For a processor on the GPU, this memory is registered with CUDA, so that the GPU can write to it. The output copies the frame into the flow after the GPU work has finished. The flow has 16 slots with the maximum size of a frame.
 
 A packet flow has no invalid entries. If the grain is lost or was overwritten during the tick, nothing is written, and the next entry has the flag `discontinuity`. This also applies if no entry was written before.
+
+### Packet flow input
+
+`Setup::packet_input` declares an input for packet flows with coded video. The loop is declared with `follow` and runs once for each frame. The input accepts a flow with the same format and media type, and with a bit rate up to the one of the declared maximum size.
+
+The processor has a slot with data on the host. The input copies each frame from the flow into this memory before the tick. For a processor on the GPU, the memory is registered with CUDA. The writer cannot change the copy, so there is no check at the end of the tick.
+
+The index of a tick is the one of the grain with the nearest time. If the times are in the middle between two grains, small differences could change the nearest one. The next index is therefore also used if its time is up to 3/4 of a period away.
+
+Frames are read in their order. If the next frame has a higher index than the expected one, the frames between them are lost, and the output has invalid grains for them. The same applies to a frame that is larger than the maximum. A frame with a lower index is skipped, because an MXL flow cannot go back. If the times of a sender jump back, there is no output until they reach the last index again. A frame whose time is more than 1 s in the future is also skipped, because the output could not go back after it. `Stats::dropped` counts the skipped frames.
+
+The processor can find out that it cannot use a frame, for example because the codestream is damaged. `finish` then returns `Validity::Invalid`, or throws `ix::InvalidInput` in C++. The outputs of this tick are invalid, `Stats::rejected` counts it, and the loop continues.
 
 ### Audio flow sink
 

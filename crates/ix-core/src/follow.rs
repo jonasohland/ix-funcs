@@ -9,13 +9,11 @@ use crate::{
     processor::{InputStatus, Media, Processor},
     runner::{Progress, Run},
     running::{Event, Events},
-    source::Source,
+    source::{NEVER, Source},
     stats::Stats,
     wait::WaitFor,
     work::{Read, Work},
 };
-
-const NEVER: u64 = u64::MAX;
 
 pub(crate) struct FollowLoop<Params, Prepare, Process, Values> {
     // Dropped first, because this waits for GPU work that uses the input.
@@ -73,7 +71,7 @@ where
     }
 }
 
-fn first_index(source: &dyn Source, head: Option<u64>) -> Result<u64> {
+fn first_index(source: &mut dyn Source, head: Option<u64>) -> Result<u64> {
     // The flow is empty. This index is never reached, but the check finds a closed flow.
     let Some(newest) = source.newest()? else { return Ok(NEVER) };
     // After the last grain of the output, if the flow already existed.
@@ -115,7 +113,9 @@ where
                 Some(index) => index,
                 None => first_index(source, self.work.head())?,
             };
-            match source.check(index)? {
+            let availability = source.check(index)?;
+            self.work.stats.dropped += source.take_dropped();
+            match availability {
                 Availability::Ready => {
                     self.start(index)?;
                     return Ok(Progress::Continue);

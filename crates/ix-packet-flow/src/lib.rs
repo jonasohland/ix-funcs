@@ -17,7 +17,7 @@ pub use entry::{Entry, EntryInfo};
 pub use futex::Notification;
 pub use layout::Config;
 pub use reader::{Read, Reader};
-pub use writer::{EntryWriter, Writer};
+pub use writer::Writer;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -33,7 +33,7 @@ pub enum Error {
     /// Another version of this library has created the flow, or it is damaged.
     #[error("the layout of the flow {0} is not known")]
     UnknownLayout(String),
-    /// An entry that would use more than half of the slots.
+    /// An entry that would use more than half of the slots, or that is larger than the buffer of the reader.
     #[error("an entry of {size} bytes is larger than the maximum of {max} bytes")]
     TooLarge { size: usize, max: usize },
     #[error("the entry {0} is damaged")]

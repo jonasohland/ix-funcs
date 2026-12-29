@@ -11,9 +11,9 @@ use ix_proto::{
 
 pub use ix_proto::v1::native::ix_video_format as VideoFormat;
 
-pub(crate) use self::definition::same_field;
 use self::definition::{COLORSPACE, RANGE, TRANSFER};
 pub use self::definition::{from_definition, to_definition};
+pub(crate) use self::definition::{read_format, same_field};
 use crate::{Error, Grain, Result};
 
 /// Checks rules that depend on several fields. `path` is the path of the format in the config.
@@ -186,7 +186,7 @@ pub fn same_rate(a: ix_rational, b: ix_rational) -> bool {
     cross(a, b) == cross(b, a)
 }
 
-fn same(a: &VideoFormat, b: &VideoFormat) -> bool {
+pub fn same(a: &VideoFormat, b: &VideoFormat) -> bool {
     (a.pixel, a.width, a.height) == (b.pixel, b.width, b.height)
         && (a.colorspace, a.transfer, a.range) == (b.colorspace, b.transfer, b.range)
         && same_rate(a.rate, b.rate)
