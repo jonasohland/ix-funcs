@@ -29,14 +29,15 @@ void JpegXsCpuEncoder::Close::operator()(
   delete encoder;
 }
 
-void JpegXsCpuEncoder::check(ix_video_format const &format) {
+void JpegXsCpuEncoder::check(Config const &config) {
+  auto const &format = config.format;
   if (format.width % 2 != 0 || format.width < MIN_WIDTH) {
     throw std::invalid_argument{"the width is not even or below 64"};
   }
   if (format.height < MIN_HEIGHT) {
     throw std::invalid_argument{"the height is below 4"};
   }
-  selectLevel(format, 1);
+  selectLevel(format, config.bits_per_pixel);
 }
 
 std::size_t JpegXsCpuEncoder::codestreamSize(Config const &config) {

@@ -9,7 +9,63 @@
 #include <ix/svt_jpeg_xs.hpp>
 
 namespace {
-// Errors that depend on the codestream do not end the function.
+constexpr auto BIT_DEPTH = 10;
+constexpr auto START_OF_CODESTREAM = 0xff10;
+constexpr auto COMPONENT_TABLE = 0xff13;
+constexpr auto SLICE_HEADER = 0xff20;
+
+// Whether the marker has a segment that can be before the first slice.
+bool isHeaderSegment(int marker) {
+  constexpr auto PICTURE_HEADER = 0xff12;
+  constexpr auto COMPONENT_REGISTRATION = 0xff19;
+  constexpr auto CAPABILITIES = 0xff50;
+  return (marker >= PICTURE_HEADER && marker <= COMPONENT_REGISTRATION)
+         || marker == CAPABILITIES;
+}
+
+// Returns whether all components have 10 bits, because the library only returns
+// the bit depth of the first one. Throws InvalidInput if the segments before
+// the first slice are not complete. For such a codestream, the library can read
+// one byte after the end.
+bool hasTenBits(std::span<std::uint8_t const> codestream) {
+  auto position = std::size_t{0};
+  auto const readNumber = [&] {
+    if (codestream.size() - position < 2) {
+      throw ix::InvalidInput{"the header of the codestream is not complete"};
+    }
+    auto const number = codestream[position] << 8 | codestream[position + 1];
+    position += 2;
+    return number;
+  };
+  if (readNumber() != START_OF_CODESTREAM) {
+    throw ix::InvalidInput{"the codestream has no start marker"};
+  }
+  auto result = true;
+  for (auto marker = readNumber(); marker != SLICE_HEADER;
+       marker = readNumber()) {
+    if (!isHeaderSegment(marker)) {
+      throw ix::InvalidInput{std::format(
+          "the codestream has the marker {:#x} in its header", marker)};
+    }
+    auto const start = position;
+    auto const size = static_cast<std::size_t>(readNumber());
+    if (size < 2 || size > codestream.size() - start) {
+      throw ix::InvalidInput{"the header of the codestream is not complete"};
+    }
+    auto const end = start + size;
+    if (marker == COMPONENT_TABLE) {
+      // The bit depth is the first of the two bytes of each component.
+      for (; position < end; position += 2) {
+        result = result && codestream[position] == BIT_DEPTH;
+      }
+    }
+    position = end;
+  }
+  return result;
+}
+
+// Errors that depend on the codestream do not end the function. The library
+// returns SvtJxsErrorDecoderInternal if it cannot allocate memory.
 void checkSvt(SvtJxsErrorType_t error) {
   switch (error) {
   case SvtJxsErrorNone:
@@ -17,7 +73,6 @@ void checkSvt(SvtJxsErrorType_t error) {
   case SvtJxsErrorCorrupt_Frame:
   case SvtJxsErrorBadParameter:
   case SvtJxsErrorDecoderInvalidBitstream:
-  case SvtJxsErrorDecoderInternal:
   case SvtJxsErrorDecoderBitstreamTooShort:
   case SvtJxsErrorDecoderConfigChange:
     throw ix::InvalidInput{ix::svt::toText(error)};
@@ -84,11 +139,12 @@ JpegXsCpuDecoder::readHeader(ix::DataInput const &input) const {
   if (input.size == 0) {
     throw ix::InvalidInput{"the codestream is empty"};
   }
+  auto const data = static_cast<std::uint8_t *>(input.data);
+  auto const tenBits = hasTenBits({data, input.size});
   auto image = svt_jpeg_xs_image_config_t{};
   auto size = std::uint32_t{0};
   checkSvt(svt_jpeg_xs_decoder_get_single_frame_size_with_proxy(
-      static_cast<std::uint8_t const *>(input.data), input.size, &image, &size,
-      1, proxy_mode_full));
+      data, input.size, &image, &size, 1, proxy_mode_full));
   if (image.width != _width || image.height != _height) {
     throw ix::InvalidInput{
         std::format("the codestream has {}x{} pixels instead of {}x{}",
@@ -97,14 +153,14 @@ JpegXsCpuDecoder::readHeader(ix::DataInput const &input) const {
   if (image.components_num == 4) {
     throw ix::InvalidInput{"the codestream has an alpha channel"};
   }
-  if (image.format != COLOUR_FORMAT_PLANAR_YUV422 || image.bit_depth != 10) {
+  if (image.format != COLOUR_FORMAT_PLANAR_YUV422 || !tenBits) {
     throw ix::InvalidInput{"the codestream is not 4:2:2 with 10 bits"};
   }
   if (size > input.size) {
     throw ix::InvalidInput{std::format(
         "the codestream has {} bytes instead of {}", input.size, size)};
   }
-  return {static_cast<std::uint8_t *>(input.data), size};
+  return {data, size};
 }
 
 JpegXsCpuDecoder::Decoder

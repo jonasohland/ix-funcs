@@ -30,6 +30,8 @@ void writeLog(void *, SvtLogLevel, char const *, char const *format,
 char const *describe(SvtJxsErrorType_t error) {
   switch (error) {
   case SvtJxsErrorInsufficientResources:
+  // The decoder only returns this error after a failed allocation.
+  case SvtJxsErrorDecoderInternal:
     return "there is not enough memory or a thread cannot be created";
   case SvtJxsErrorBadParameter:
     return "a parameter is not valid";

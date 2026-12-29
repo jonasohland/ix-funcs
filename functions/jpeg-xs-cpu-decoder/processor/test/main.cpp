@@ -251,6 +251,17 @@ void testPictures() {
   }
 }
 
+// Changes the bit depth of a component in the component table (CDT).
+Bytes withBitDepth(Bytes codestream, int component, std::uint8_t bitDepth) {
+  auto const marker = Bytes{0xff, 0x13, 0x00, 0x08};
+  auto const table = std::ranges::search(codestream, marker);
+  check(!table.empty(), "the component table");
+  auto &value = table.end()[component * 2];
+  check(value == 10, "the bit depth in the component table");
+  value = bitDepth;
+  return codestream;
+}
+
 void testRejections() {
   auto const format = makeFormat(96, 48);
   auto const picture = makePicture(format, 0);
@@ -274,8 +285,20 @@ void testRejections() {
     expect(encodeWith(format, {.bitDepth = 8}),
            "the codestream is not 4:2:2 with 10 bits");
     expect({good.begin(), good.end() - 1}, "the codestream has 4607 bytes");
-    expect({good.begin(), good.begin() + 20}, "SVT-JPEG-XS: ");
-    expect(Bytes(4608, 0xff), "SVT-JPEG-XS: ");
+    expect({good.begin(), good.begin() + 20},
+           "the header of the codestream is not complete");
+    expect(Bytes(4608, 0xff), "the codestream has no start marker");
+    // The library would read the byte after the length of the segment.
+    expect({0xff, 0x10, 0xff, 0x17, 0x00, 0x03},
+           "the header of the codestream is not complete");
+    expect({0xff, 0x10, 0xff, 0x17, 0x00, 0x02},
+           "the header of the codestream is not complete");
+    expect({0xff, 0x10, 0xff, 0x10, 0xff, 0x17, 0x00, 0x02},
+           "the codestream has the marker 0xff10 in its header");
+    for (auto const component : {0, 1, 2}) {
+      expect(withBitDepth(good, component, 12),
+             "the codestream is not 4:2:2 with 10 bits");
+    }
   }
 }
 

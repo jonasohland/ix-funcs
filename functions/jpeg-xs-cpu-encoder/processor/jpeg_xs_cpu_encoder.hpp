@@ -23,8 +23,8 @@ public:
   static constexpr ix::Slot outputs[]
       = {{"output", IX_MEDIA_DATA, IX_LOCATION_HOST}};
 
-  // Throws an exception if the format is not supported.
-  static void check(ix_video_format const &format);
+  // Throws an exception if the format or the bit rate is not supported.
+  static void check(Config const &config);
   // The size of each codestream in bytes.
   static std::size_t codestreamSize(Config const &config);
   // A size that is enough for each picture, also for one with noise. The
