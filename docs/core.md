@@ -447,9 +447,9 @@ Both were tested with MXL 1.1.0.
 
 `Setup::packet_output` creates a packet flow for coded video, see [packet-flow.md](packet-flow.md). It is for encoders that finish each frame in the tick of its grain, such as JPEG XS. An encoder that returns packets several grains later needs a queue sink.
 
-The processor has a slot with data on the host. It writes one complete frame to the memory of the output and sets its size in `process`. For a processor on the GPU, this memory is registered with CUDA, so that the GPU can write to it. The output copies the frame into the flow after the GPU work has finished. The flow has 16 slots with the maximum size of a frame.
+The processor has a slot with data on the host. It writes one complete frame to the memory of the output and sets its size in `process`. If the size is 0, the loop fails and nothing is written. For a processor on the GPU, this memory is registered with CUDA, so that the GPU can write to it. The output copies the frame into the flow after the GPU work has finished. The flow has 16 slots with the maximum size of a frame.
 
-A packet flow has no invalid entries. If the grain is lost or was overwritten during the tick, nothing is written, and the next entry has the flag `discontinuity`.
+A packet flow has no invalid entries. If the grain is lost or was overwritten during the tick, nothing is written, and the next entry has the flag `discontinuity`. This also applies if no entry was written before.
 
 ### Audio flow sink
 

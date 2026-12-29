@@ -60,7 +60,8 @@ pub(crate) struct PacketOutput {
     writer: Writer,
     /// The index of the last frame that was written or skipped.
     head: Option<u64>,
-    last_written: Option<u64>,
+    /// Whether a frame was skipped since the last one that was written.
+    has_skipped: bool,
 }
 
 impl PacketOutput {
@@ -83,7 +84,7 @@ impl PacketOutput {
         };
         let definition = video.to_definition(flow_id, instance, name).to_string();
         let writer = Writer::create(domain, flow_id, &definition, Config { slot_count: SLOT_COUNT, slot_size })?;
-        Ok(Self { name: name.into(), memory, capacity, writer, head: None, last_written: None })
+        Ok(Self { name: name.into(), memory, capacity, writer, head: None, has_skipped: false })
     }
 
     pub fn name(&self) -> &str {
@@ -101,23 +102,32 @@ impl PacketOutput {
 
     pub fn commit(&mut self, tick: Tick, size: usize) -> Result<()> {
         assert!(size <= self.capacity, "the processor has written more data than the output {} has", self.name);
+        if size == 0 {
+            return Err(Error::Setup(format!("the processor has not set the size of the output {}", self.name)));
+        }
         let time = tick.time as i64;
         let info = EntryInfo {
             presentation_time: time,
             decoding_time: time,
             keyframe: true,
-            discontinuity: self.last_written.is_some_and(|last| last + 1 != tick.index),
+            discontinuity: self.has_skipped || self.head.is_some_and(|head| head + 1 != tick.index),
             end_of_frame: true,
         };
         let frame = unsafe { std::slice::from_raw_parts(self.memory.address(), size) };
         self.writer.write(frame, info)?;
         self.head = Some(tick.index);
-        self.last_written = self.head;
+        self.has_skipped = false;
         Ok(())
     }
 
     /// The next entry then has the flag `discontinuity`.
     pub fn skip(&mut self, index: u64) {
-        self.head = self.head.max(Some(index));
+        if self.head < Some(index) {
+            self.head = Some(index);
+            self.has_skipped = true;
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

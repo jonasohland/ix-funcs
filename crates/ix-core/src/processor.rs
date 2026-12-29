@@ -137,7 +137,7 @@ pub struct DataBuffer {
     pub data: *mut u8,
     pub capacity: usize,
     /// The number of bytes that the processor writes. It sets this in `process`, also if the GPU writes the data
-    /// later.
+    /// later. The loop fails if it is 0.
     pub size: usize,
 }
 

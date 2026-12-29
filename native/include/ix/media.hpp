@@ -61,6 +61,7 @@ struct DataBlock {
   void *data;
   std::size_t capacity;
   // The processor sets it in process, also if the GPU writes the data later.
+  // The loop fails if it is 0.
   std::size_t *size;
 };
 
