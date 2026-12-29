@@ -71,6 +71,10 @@ If a writer exits or crashes, its memory stays valid until a new writer allocate
 
 Reopening and reconnecting use the same code. The management layer opens the flow and checks its format. The loop switches to it between two grains. The old mapping is released after all GPU work that uses it has finished.
 
+### Coded media
+
+MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. The functions that use them do not exist yet.
+
 ### Timing
 
 DMF and MXL are asynchronous. A media function processes a grain as soon as the upstream producer has committed it. It does not wait for a clock.
@@ -279,6 +283,7 @@ crates/
   ix-core/            loops, inputs, outputs, sources, sinks, MXL
   ix-av/              video code shared by the processors in Rust
   ix-management/      connection to the control plane, desired state, metrics
+  ix-packet-flow/     coded media in shared memory
   ix-processor/       Rust side of the C API
   ix-logging/         log output of a media function
   ix-control/         gRPC code of the control service

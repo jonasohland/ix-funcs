@@ -24,6 +24,27 @@ impl Config {
             && isize::try_from(self.file_size()).is_ok()
     }
 
+    /// The writer can change this many slots before it commits them, and readers can use the others.
+    pub(crate) fn max_fragments(&self) -> usize {
+        self.slot_count as usize / 2
+    }
+
+    pub(crate) fn max_entry_size(&self) -> usize {
+        self.max_fragments() * self.slot_size as usize
+    }
+
+    pub(crate) fn descriptor_offset(&self, slot: u64) -> usize {
+        PAGE_SIZE as usize + self.position(slot) * size_of::<Descriptor>()
+    }
+
+    pub(crate) fn slot_offset(&self, slot: u64) -> usize {
+        self.payload_offset() as usize + self.position(slot) * self.slot_size as usize
+    }
+
+    fn position(&self, slot: u64) -> usize {
+        (slot % u64::from(self.slot_count)) as usize
+    }
+
     fn payload_offset(&self) -> u64 {
         (PAGE_SIZE + u64::from(self.slot_count) * size_of::<Descriptor>() as u64).next_multiple_of(PAGE_SIZE)
     }
@@ -50,7 +71,8 @@ struct Constants {
 pub(crate) struct Header {
     constants: Aligned<Constants>,
     pub state: Aligned<State>,
-    /// The index after the last slot that the writer may have changed.
+    /// The index after the last slot that the writer may have changed. It never decreases. The writer stores it
+    /// before it changes a slot, and readers load it after they have copied one.
     pub reserved: Aligned<AtomicU64>,
 }
 

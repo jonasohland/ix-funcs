@@ -3,12 +3,12 @@ use std::{
     io,
     os::fd::AsRawFd,
     ptr::{NonNull, null_mut},
-    sync::atomic::Ordering,
+    sync::atomic::{Ordering, fence},
 };
 
 use crate::{
     futex::wake_all,
-    layout::{Config, Header, State},
+    layout::{Config, Descriptor, Header, State},
 };
 
 /// A mapping of a complete data file with a known layout.
@@ -79,11 +79,45 @@ impl Mapping {
         &self.memory.header().state.0
     }
 
+    pub fn descriptor(&self, slot: u64) -> &Descriptor {
+        unsafe { self.memory.address.add(self.config.descriptor_offset(slot)).cast().as_ref() }
+    }
+
+    /// Other processes can read or change the payload at any time, so there is no reference to it.
+    pub fn payload(&self, slot: u64) -> *mut u8 {
+        unsafe { self.memory.address.add(self.config.slot_offset(slot)) }.as_ptr()
+    }
+
+    /// Must be called before the writer changes a slot with an index below `end`. `end` must not decrease.
+    pub fn reserve(&self, end: u64) {
+        self.memory.header().reserved.0.store(end, Ordering::Relaxed);
+        // A reader that sees a change of the slot also sees the reserved index.
+        fence(Ordering::Release);
+    }
+
+    /// The first slot that the writer has not started to overwrite. If a slot was copied before this call and
+    /// has at least this index, the copy is correct.
+    pub fn oldest_slot(&self) -> u64 {
+        fence(Ordering::Acquire);
+        let reserved = self.memory.header().reserved.0.load(Ordering::Relaxed);
+        reserved.saturating_sub(self.config.slot_count.into())
+    }
+
+    /// Makes all slots before `end` visible. The mapping must be writable.
+    pub fn commit(&self, end: u64) {
+        self.state().end.store(end, Ordering::Release);
+        self.notify();
+    }
+
     /// The mapping must be writable.
     pub fn close(&self) {
-        let state = self.state();
-        state.closed.store(1, Ordering::Release);
-        state.counter.fetch_add(1, Ordering::Release);
-        wake_all(&state.counter);
+        self.state().closed.store(1, Ordering::Release);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        let counter = &self.state().counter;
+        counter.fetch_add(1, Ordering::Release);
+        wake_all(counter);
     }
 }

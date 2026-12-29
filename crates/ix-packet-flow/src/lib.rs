@@ -3,6 +3,7 @@
 //! A flow is a directory in an MXL domain. It has one writer and any number of readers. MXL ignores it.
 
 mod directory;
+mod entry;
 mod futex;
 mod layout;
 mod mapping;
@@ -12,9 +13,11 @@ mod writer;
 use std::{io, path::Path};
 
 pub use directory::remove_unused;
+pub use entry::{Entry, EntryInfo};
+pub use futex::Notification;
 pub use layout::Config;
-pub use reader::Reader;
-pub use writer::Writer;
+pub use reader::{Read, Reader};
+pub use writer::{EntryWriter, Writer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -30,6 +33,11 @@ pub enum Error {
     /// Another version of this library has created the flow, or it is damaged.
     #[error("the layout of the flow {0} is not known")]
     UnknownLayout(String),
+    /// An entry that would use more than half of the slots.
+    #[error("an entry of {size} bytes is larger than the maximum of {max} bytes")]
+    TooLarge { size: usize, max: usize },
+    #[error("the entry {0} is damaged")]
+    Damaged(u64),
     #[error("{0}: {1}")]
     Io(String, io::Error),
 }

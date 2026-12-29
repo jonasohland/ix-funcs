@@ -78,6 +78,7 @@
               "ix-codegen-tests"
               "ix-core"
               "ix-management"
+              "ix-packet-flow"
               "ix-processor"
             ];
           };

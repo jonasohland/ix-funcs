@@ -3,24 +3,45 @@ use std::{
     io,
     os::unix::fs::MetadataExt,
     path::Path,
+    ptr::copy_nonoverlapping,
     sync::atomic::Ordering,
+    time::{Duration, Instant},
 };
 
 use crate::{
-    Config, Error, Result,
+    Config, Entry, Error, Notification, Result,
     directory::{data_path, definition_path, flow_path, has_data},
+    entry::Fragment,
     io_error,
     mapping::Mapping,
 };
+
+/// The result of `Reader::read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    Entry(Entry),
+    /// There is no new entry yet.
+    Pending,
+    /// The writer has overwritten the next entry. The reader continues at the newest keyframe, or after the last
+    /// entry if there is no keyframe.
+    Lost,
+    /// All entries were read, and there will be no more. The flow has to be opened again.
+    Closed,
+}
 
 /// Reads a flow. The writer does not know its readers and does not wait for them.
 pub struct Reader {
     mapping: Mapping,
     data: File,
     definition: String,
+    /// The index of the next slot.
+    next: u64,
+    /// The data file was deleted, but the flow was not closed.
+    is_deleted: bool,
 }
 
 impl Reader {
+    /// Starts at the newest keyframe in the flow, or after the last entry if there is no keyframe.
     pub fn open(domain: impl AsRef<Path>, id: &str) -> Result<Self> {
         let directory = flow_path(domain.as_ref(), id)?;
         let error = |error: io::Error| match error.kind() {
@@ -34,7 +55,9 @@ impl Reader {
             return Err(Error::NotFound(id.into()));
         }
         let mapping = Mapping::open(&data, false).map_err(error)?.ok_or_else(|| Error::UnknownLayout(id.into()))?;
-        Ok(Self { mapping, data, definition })
+        let mut reader = Self { mapping, data, definition, next: 0, is_deleted: false };
+        reader.seek();
+        Ok(reader)
     }
 
     pub fn config(&self) -> Config {
@@ -49,7 +72,105 @@ impl Reader {
     /// Whether the flow was closed or deleted. It has to be opened again to read from a new writer. A crash of
     /// the writer is only detected when another process removes or replaces the flow.
     pub fn is_closed(&self) -> bool {
+        self.has_closed_flag() || self.data_is_deleted()
+    }
+
+    /// Copies the next entry into the buffer, and replaces its content. The buffer is empty if the result is not
+    /// an entry. Does not block.
+    pub fn read(&mut self, buffer: &mut Vec<u8>) -> Result<Read> {
+        buffer.clear();
+        // Is read before the end, because there can be commits between the two.
+        let is_closed = self.is_deleted || self.has_closed_flag();
+        let end = self.end();
+        if self.next >= end {
+            return Ok(if is_closed { Read::Closed } else { Read::Pending });
+        }
+        let copied = self.copy(end, buffer);
+        if self.next < self.mapping.oldest_slot() {
+            buffer.clear();
+            self.seek();
+            return Ok(Read::Lost);
+        }
+        let Some((entry, count)) = copied else {
+            buffer.clear();
+            return Err(Error::Damaged(self.next));
+        };
+        self.next += count;
+        Ok(Read::Entry(entry))
+    }
+
+    /// Waits until `read` has another result than `Pending`. Returns false after the timeout.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool> {
+        let start = Instant::now();
+        loop {
+            let notification = self.notification();
+            if self.next < self.end() || self.is_deleted || self.has_closed_flag() {
+                return Ok(true);
+            }
+            let Some(left) = timeout.checked_sub(start.elapsed()).filter(|left| !left.is_zero()) else {
+                self.is_deleted = self.data_is_deleted();
+                return Ok(self.is_deleted);
+            };
+            notification.wait(left).map_err(|error| Error::Io("futex".into(), error))?;
+        }
+    }
+
+    /// For waiting for several events. It must be called before `read`, and the thread waits only if the result
+    /// of `read` is `Pending`. After a timeout, `is_closed` detects a deleted flow.
+    pub fn notification(&self) -> Notification {
+        Notification::new(&self.mapping.state().counter)
+    }
+
+    fn end(&self) -> u64 {
+        self.mapping.state().end.load(Ordering::Acquire)
+    }
+
+    fn has_closed_flag(&self) -> bool {
         self.mapping.state().closed.load(Ordering::Acquire) != 0
-            || self.data.metadata().is_ok_and(|metadata| metadata.nlink() == 0)
+    }
+
+    fn data_is_deleted(&self) -> bool {
+        self.data.metadata().is_ok_and(|metadata| metadata.nlink() == 0)
+    }
+
+    fn seek(&mut self) {
+        let end = self.end();
+        let is_keyframe = |slot: &u64| {
+            let fragment = Fragment::load(self.mapping.descriptor(*slot));
+            fragment.is_first && fragment.entry.info.keyframe && fragment.entry.index == *slot
+        };
+        self.next = (self.mapping.oldest_slot()..end).rev().find(is_keyframe).unwrap_or(end);
+    }
+
+    /// Returns the next entry and the number of its slots, or `None` if its descriptors are not consistent. The
+    /// writer can overwrite the entry at the same time, so the result is only correct if the slots are still
+    /// there afterwards.
+    fn copy(&self, end: u64, buffer: &mut Vec<u8>) -> Option<(Entry, u64)> {
+        let config = self.config();
+        let mut first = None;
+        for position in 0..config.max_fragments() as u64 {
+            let slot = self.next + position;
+            if slot >= end {
+                return None;
+            }
+            let fragment = Fragment::load(self.mapping.descriptor(slot));
+            if fragment.entry.index != slot
+                || fragment.is_first != (position == 0)
+                || fragment.size > config.slot_size as usize
+            {
+                return None;
+            }
+            buffer.reserve(fragment.size);
+            unsafe {
+                let target = buffer.as_mut_ptr().add(buffer.len());
+                copy_nonoverlapping(self.mapping.payload(slot), target, fragment.size);
+                buffer.set_len(buffer.len() + fragment.size);
+            }
+            let entry = *first.get_or_insert(fragment.entry);
+            if fragment.is_last {
+                return Some((entry, position + 1));
+            }
+        }
+        None
     }
 }
