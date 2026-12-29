@@ -32,3 +32,20 @@ message Pattern {
   optional uint32 width = 1 [(ix.min) = 1, (ix.max) = 2048];
   optional uint32 height = 2 [(ix.min) = 1, (ix.max) = 2048];
 }
+
+// The parameters of a function with dynamic outputs.
+message PacketParams {
+  option (ix.native) = true;
+
+  repeated PacketOutput outputs = 1 [(ix.max_count) = 4];
+}
+
+message PacketOutput {
+  option (ix.native) = true;
+
+  optional string output = 1 [(ix.default) = "", (ix.max_length) = 31];
+  // Is written to the flow after each change.
+  optional uint32 value = 2 [(ix.default) = "0", (ix.max) = 255];
+  // A change needs a new flow.
+  optional uint32 format = 3 [(ix.default) = "0"];
+}

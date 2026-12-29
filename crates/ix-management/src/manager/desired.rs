@@ -4,6 +4,8 @@ use ix_control::v1::{self, Connection, Instance, OutputFlow, ScheduledParams};
 use ix_core::{AssetSpec, DEFAULT_DEADLINE_OFFSET, MediaFunction, NativeParams, Running, Schedule};
 use ix_proto::{InvalidField, ToNative, unpack};
 
+use crate::desired_state::check_names;
+
 const MAX_DEADLINE_OFFSET: Duration = Duration::from_secs(1);
 
 /// A state that has been checked.
@@ -67,33 +69,6 @@ impl<F: MediaFunction> Desired<F> {
             deadline_offset,
         })
     }
-}
-
-fn check_names(instance: &Instance) -> Result<(), InvalidField> {
-    if instance.name.is_empty() {
-        return Err(InvalidField::missing("name"));
-    }
-    check_unique("outputs", "output", instance.outputs.iter().map(|flow| &flow.output))?;
-    check_unique("outputs", "flow_id", instance.outputs.iter().map(|flow| &flow.flow_id))?;
-    check_unique("connections", "input", instance.connections.iter().map(|connection| &connection.input))?;
-    check_unique("assets", "slot", instance.assets.iter().map(|asset| &asset.slot))
-}
-
-fn check_unique<'a>(
-    list: &str,
-    field: &str,
-    values: impl Iterator<Item = &'a String> + Clone,
-) -> Result<(), InvalidField> {
-    for (index, value) in values.clone().enumerate() {
-        let path = || format!("{list}[{index}].{field}");
-        if value.is_empty() {
-            return Err(InvalidField::missing(&path()));
-        }
-        if values.clone().take(index).any(|earlier| earlier == value) {
-            return Err(InvalidField::new(path(), format!("{value} is used twice")));
-        }
-    }
-    Ok(())
 }
 
 fn check_assets(assets: Vec<v1::Asset>) -> Result<Vec<(String, AssetSpec)>, InvalidField> {

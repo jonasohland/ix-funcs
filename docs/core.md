@@ -26,7 +26,7 @@ A receiver for a network protocol can write directly into an MXL flow. It has no
 
 ## Media function
 
-A function declares its inputs, outputs and loops through `Setup`. All memory is allocated when this has returned. The topology cannot change after that.
+A function declares its inputs, outputs and loops through `Setup`. All memory is allocated when this has returned. The topology cannot change after that. Functions whose inputs and outputs change while they run do not use this library, see "Functions with dynamic inputs and outputs" in `design.md`.
 
 ```rust
 pub fn video_mixer(config: &Config, setup: &mut Setup<Params>) -> Result<()> {

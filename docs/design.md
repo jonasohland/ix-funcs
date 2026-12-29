@@ -44,9 +44,26 @@ Media stays in shared memory or on the GPU. Rust passes pointers to the processo
 
 A crash in any part ends the process. Kubernetes restarts the container.
 
+### Functions with dynamic inputs and outputs
+
+The RTP function will send and receive many streams, which are added and removed while the others continue. The loops in `ix-core` cannot do this, because their inputs and outputs are fixed when an instance is created. Such a function implements `DynamicFunction` in `ix-management` instead of `MediaFunction`, and its `main` calls `run_dynamic`. It has no loops, processors, tables or assets.
+
+As in other functions, the settings are in the parameters, for example the address of each stream. They refer to the inputs and outputs by name. The control plane selects these names, and assigns a flow to each of them in `connections` and `outputs`.
+
+| Function | Action |
+|---|---|
+| `check`, `check_params` | Check the config and the parameters before anything changes. `check_params` also gets the names of all inputs and outputs, so that it can reject a state in which one has no settings |
+| `create` | Creates the part of the instance that all inputs and outputs share, for example a thread that sends packets |
+| `open_input`, `open_output` | Open one input or output with its name, its flow ID and the parameters. Dropping the result closes it |
+| `update_input`, `update_output` | Get the new parameters for one that is open. The function applies them, or requests that it is opened again |
+
+The function reads and writes the flows itself, for example with `ix-packet-flow`, and starts its own threads. An open input or output reports an error with `Monitor::fail`. The management layer then closes it and opens it again, and the others continue.
+
+Only the tests of `ix-management` have a function of this kind so far.
+
 ## Core
 
-The topology is static. Processing steps, output formats and buffers are fixed when an instance is created, and all buffers are allocated then. The steps of a processor are called in a fixed order by ordinary C++ code. There is no generic graph engine. The core is described in `core.md`.
+The topology is static, except for functions with dynamic inputs and outputs, which do not use the core. Processing steps, output formats and buffers are fixed when an instance is created, and all buffers are allocated then. The steps of a processor are called in a fixed order by ordinary C++ code. There is no generic graph engine. The core is described in `core.md`.
 
 These things change at runtime:
 
@@ -183,6 +200,18 @@ The names of the inputs, outputs and asset slots are only known when an instance
 
 Opening a flow is not part of the result, because the flow may not exist yet. The function reports the state of each input when it changes: opening, connected, or not accepted because of the format. It tries to open a flow every 100 ms until it succeeds. This does not delay other changes. An input keeps its current flow until the new one is open.
 
+For a function with dynamic inputs and outputs, `connections` and `outputs` are the complete lists of what must be open. The schedule has exactly one entry with the time 0, which is used at once. Changes at a TAI time are not implemented, because these functions have no ticks. The differences are applied in this way:
+
+| Difference | Action |
+|---|---|
+| Name or config of the instance | Close everything and create a new instance |
+| Input or output is missing | Close it |
+| Input or output is new | Open it |
+| Flow ID of an input or output | Close it and open it again |
+| Parameters | Pass them to all open inputs and outputs. The function decides which ones are opened again |
+
+Everything that is removed or must be opened again is closed before the result is sent, and before anything is opened. A new output can therefore use the flow ID of one that was removed in the same state. The inputs and outputs are opened one after the other. If one cannot be opened, the function tries again every 100 ms. If it fails after it was opened, the delays are longer, up to 5 seconds, until it was open for 5 seconds. The state of each output is reported in the same way as that of an input: opening or active.
+
 A new instance has no output until its data is complete: the first snapshot of its tables is applied, and all assets that the function declares as required are active. Wrong output, such as a mixer with default gains or a picture without its color conversion, is worse than no output. An optional asset, such as a logo, does not delay the start. If a later state has no asset for a required slot, the output stops until it has one again. A later error does not stop the output, because the old data stays active.
 
 A config change interrupts the output. To avoid this, the control plane starts a second process with other output flows, waits until it is ready, and then connects the readers to the new flows.
@@ -242,7 +271,7 @@ A status that is received before the result of the newest state can belong to an
 
 ### Messages from the function
 
-The function sends the registration, the results, and the states of the inputs, tables and assets on the stream of `Attach`. After a new connection, it sends the states of all inputs and assets again. If the control plane does not read the messages and 4096 of them are waiting, the function connects again, so that the control plane does not miss a change. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
+The function sends the registration, the results, and the states of the inputs, dynamic outputs, tables and assets on the stream of `Attach`. After a new connection, it sends the states of all inputs, dynamic outputs and assets again. If the control plane does not read the messages and 4096 of them are waiting, the function connects again, so that the control plane does not miss a change. If a loop fails, the function sends the error and the revision of the last applied state as its last message, waits up to one second until the control plane ends the connection, and ends the process. Other events, such as lost grains, and status are not implemented yet. Metrics are also sent to the outside, on this stream or to a metrics server, because nothing can connect to the function. The health check of Kubernetes runs a command in the container.
 
 ### Lost connection
 

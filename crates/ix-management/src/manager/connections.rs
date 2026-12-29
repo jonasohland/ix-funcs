@@ -8,7 +8,7 @@ use std::{
 use ix_control::v1::{Connection, InputStatus, function_message::Message, input_status::State};
 use ix_core::Running;
 
-use super::status::Status;
+use crate::status::Status;
 
 /// The time between two attempts to open a flow.
 const RETRY: Duration = Duration::from_millis(100);

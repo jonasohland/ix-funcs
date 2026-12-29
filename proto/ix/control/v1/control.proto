@@ -67,6 +67,7 @@ message FunctionMessage {
     Failure failure = 4;
     TableStatus tables = 5;
     AssetStatus asset = 6;
+    OutputStatus output = 7;
   }
 }
 
@@ -102,7 +103,7 @@ message DesiredState {
 
 message Instance {
   string name = 1;
-  // Must have each output of the function.
+  // Must have each output of the function, if its outputs are fixed.
   repeated OutputFlow outputs = 2;
   // A message of the type `Config` of the function.
   google.protobuf.Any config = 3;
@@ -123,6 +124,16 @@ message Instance {
   uint64 deadline_offset = 7;
 }
 
+// A function has either fixed or dynamic inputs and outputs. The names of dynamic ones are chosen by the
+// control plane. They are added, changed and removed with a new state, which does not interrupt the others.
+// The lists can be empty and have at most 512 entries each. An input and an output can have the same
+// name. If the flow ID of one is different from the previous state, the function closes it and opens it
+// again.
+//
+// The settings of dynamic inputs and outputs are in the parameters of the function, which refer to them by
+// name. The function rejects a state in which they do not match. It applies changed parameters to an open
+// input or output, or opens it again if this is not possible. The schedule has exactly one entry with the
+// time 0, because changes at a TAI time are not implemented. There are no assets and no deadline offset.
 message OutputFlow {
   string output = 1;
   string flow_id = 2;
@@ -172,7 +183,8 @@ message Result {
 message InputStatus {
   enum State {
     STATE_UNSPECIFIED = 0;
-    // The flow does not exist yet or cannot be opened. The function tries again until it succeeds.
+    // The flow does not exist yet or cannot be opened, or a dynamic input has failed. The function tries
+    // again until it succeeds.
     STATE_OPENING = 1;
     STATE_CONNECTED = 2;
     // The input does not accept the format of the flow. The function tries again, because the
@@ -181,6 +193,22 @@ message InputStatus {
   }
 
   string input = 1;
+  string flow_id = 2;
+  State state = 3;
+  string error = 4;
+}
+
+// The state of a dynamic output. It is sent in the same cases as InputStatus. Fixed outputs have no status,
+// because they exist when the state is applied.
+message OutputStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The output is not open yet, or it has failed. The function tries again until it succeeds.
+    STATE_OPENING = 1;
+    STATE_ACTIVE = 2;
+  }
+
+  string output = 1;
   string flow_id = 2;
   State state = 3;
   string error = 4;

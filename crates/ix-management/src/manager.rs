@@ -5,14 +5,12 @@ mod connections;
 mod desired;
 mod flow_job;
 mod instance;
-mod status;
 mod tables;
 
 use std::{sync::Arc, time::Instant};
 
-use ix_control::v1::{self, DesiredState, Result as Applied, TableUpdate, function_message::Message, result::Outcome};
+use ix_control::v1::{self, DesiredState, TableUpdate, function_message::Message};
 use ix_core::{AssetError, AssetLoader, Event, LoadedAsset, MediaFunction, OpenFlow, mxl::Instance as Mxl};
-use ix_proto::InvalidField;
 use tokio::sync::mpsc;
 
 use self::{
@@ -23,13 +21,10 @@ pub use self::{
     flow_job::{FlowJob, Opened},
     instance::AssetKey,
 };
-use crate::control_plane::TableUser;
-
-enum Failure {
-    /// Nothing has changed.
-    Rejected(InvalidField),
-    Failed(ix_core::Error),
-}
+use crate::{
+    control_plane::TableUser,
+    desired_state::{Failure, result_message},
+};
 
 /// Owns the instance of the process. The functions block.
 pub struct Manager<F: MediaFunction> {
@@ -77,23 +72,15 @@ impl<F: MediaFunction> Manager<F> {
                 Ok(())
             }
         };
-        let (outcome, error) = match result {
-            Ok(()) => (Outcome::Applied, String::new()),
-            Err(Failure::Rejected(error)) => (Outcome::Rejected, error.to_string()),
-            Err(Failure::Failed(error)) => (Outcome::Failed, error.to_string()),
-        };
-        if outcome != Outcome::Applied {
-            tracing::warn!("revision {revision}: {}: {error}", outcome.as_str_name());
-        }
         let instance = self.instance.as_ref().map(|instance| instance.spec.name.clone()).unwrap_or_default();
-        self.messages.push(Message::Result(Applied { revision, outcome: outcome.into(), error, instance }));
+        self.messages.push(result_message(revision, result, instance));
     }
 
     fn apply_instance(&mut self, revision: u64, instance: v1::Instance) -> Result<(), Failure> {
         let desired = Desired::<F>::check(revision, instance).map_err(Failure::Rejected)?;
         let messages = match &mut self.instance {
             Some(instance) if instance.spec == desired.spec => instance.update(desired).map_err(Failure::Rejected)?,
-            _ => self.replace_instance(desired).map_err(Failure::Failed)?,
+            _ => self.replace_instance(desired).map_err(|error| Failure::Failed(error.to_string()))?,
         };
         self.messages.extend(messages);
         Ok(())

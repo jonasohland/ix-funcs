@@ -9,7 +9,7 @@ use crate::{
     Error, Settings,
     control_plane::{ControlPlane, TableWatch, Transfers, endpoint},
     manager::{Manager, Opened},
-    task::{finished, interval, reached, unblock},
+    task::{blocking, finished, interval, reached},
 };
 
 /// The shortest time between two reports of applied table updates.
@@ -94,16 +94,4 @@ pub async fn serve<F: MediaFunction>(settings: Settings, stop: impl Future<Outpu
         tracing::warn!("the process ends while a flow is being opened");
     }
     result
-}
-
-/// Creating instances takes too long for the thread of the runtime.
-async fn blocking<F: MediaFunction>(
-    mut manager: Manager<F>,
-    work: impl FnOnce(&mut Manager<F>) + Send + 'static,
-) -> Manager<F> {
-    unblock(move || {
-        work(&mut manager);
-        manager
-    })
-    .await
 }

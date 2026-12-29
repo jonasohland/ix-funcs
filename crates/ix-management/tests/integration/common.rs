@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, pin::Pin, time::Duration};
 
 use ix_control::v1::{
     Asset, Connection, DesiredState, InputStatus, Instance, OutputFlow, Result as Applied, ScheduledParams,
@@ -30,10 +30,19 @@ impl Function {
 
 /// Starts a control plane and a function, and waits until the function is connected.
 pub async fn start<F: MediaFunction>(domain: &Domain) -> (ControlPlane, Function, Session) {
+    start_with(domain, |settings, stop| tokio::spawn(serve::<F>(settings, stop))).await
+}
+
+pub type Stop = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub async fn start_with(
+    domain: &Domain,
+    spawn: impl FnOnce(Settings, Stop) -> JoinHandle<Result<(), Error>>,
+) -> (ControlPlane, Function, Session) {
     let control_plane = ControlPlane::start(LOCALHOST).await.unwrap();
     let (stop, stopped) = oneshot::channel();
     let settings = settings(domain, format!("http://{}", control_plane.address()));
-    let task = tokio::spawn(serve::<F>(settings, async { stopped.await.unwrap_or_default() }));
+    let task = spawn(settings, Box::pin(async { stopped.await.unwrap_or_default() }));
     let session = accept(&control_plane).await;
     (control_plane, Function { stop, task }, session)
 }

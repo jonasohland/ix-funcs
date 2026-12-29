@@ -3,7 +3,7 @@ use std::time::Instant;
 use ix_control::v1::{AssetStatus, asset_status::State, function_message::Message};
 use ix_core::{AssetError, AssetSpec, Need};
 
-use crate::{backoff::Backoff, manager::status::Status};
+use crate::{backoff::Backoff, status::Status};
 
 pub struct Slot {
     pub name: String,

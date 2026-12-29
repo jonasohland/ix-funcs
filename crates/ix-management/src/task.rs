@@ -30,6 +30,15 @@ pub async fn unblock<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'stati
     result(tokio::task::spawn_blocking(work).await)
 }
 
+/// Runs work of a manager that blocks on another thread.
+pub async fn blocking<M: Send + 'static>(mut manager: M, work: impl FnOnce(&mut M) + Send + 'static) -> M {
+    unblock(move || {
+        work(&mut manager);
+        manager
+    })
+    .await
+}
+
 pub fn result<T>(result: Result<T, JoinError>) -> T {
     result.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }

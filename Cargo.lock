@@ -671,6 +671,7 @@ dependencies = [
  "ix-core",
  "ix-function-testing",
  "ix-logging",
+ "ix-packet-flow",
  "ix-proto",
  "ix-testing",
  "mock-control-plane",

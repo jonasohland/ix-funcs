@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// Finds a connection that is lost without a message from the network.
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// The number of messages that can wait until the control plane reads them. It is far above the number
-/// of inputs and asset slots, because the report to a new connection must fit.
+/// of inputs, dynamic outputs and asset slots, because the report to a new connection must fit.
 pub const MAX_MESSAGES: usize = 4096;
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;

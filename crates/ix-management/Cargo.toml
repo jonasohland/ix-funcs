@@ -8,6 +8,7 @@ publish.workspace = true
 ix-control.workspace = true
 ix-core.workspace = true
 ix-logging.workspace = true
+ix-packet-flow.workspace = true
 ix-proto.workspace = true
 prost.workspace = true
 prost-types.workspace = true
