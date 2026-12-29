@@ -561,4 +561,4 @@ Messages have no structured fields yet.
 
 ## Decoders and encoders
 
-Sources and sinks can use C or C++ libraries for decoding and encoding. They do not use the processor API if an encoder returns packets several grains later. `jpeg-xs-encoder` is a processor, because it adds its work to a CUDA stream and finishes each frame in the same tick. Each library gets its own Rust wrapper, which only the thread of the source or sink calls.
+Sources and sinks can use C or C++ libraries for decoding and encoding. They do not use the processor API if an encoder returns packets several grains later. `jpeg-xs-encoder` is a processor, because it adds its work to a CUDA stream and finishes each frame in the same tick. `jpeg-xs-cpu-encoder` and `jpeg-xs-cpu-decoder` are processors too, because they wait in `process` until the library has finished the frame. Each library gets its own Rust wrapper, which only the thread of the source or sink calls.

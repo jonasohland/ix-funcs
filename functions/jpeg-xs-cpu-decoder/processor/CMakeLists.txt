@@ -1,0 +1,14 @@
+ix_add_proto(ix_jpeg_xs_cpu_decoder_proto ../proto jpeg_xs_cpu_decoder.proto)
+
+add_library(ix_jpeg_xs_cpu_decoder STATIC jpeg_xs_cpu_decoder.cpp)
+target_link_libraries(ix_jpeg_xs_cpu_decoder PUBLIC ix_jpeg_xs_cpu_decoder_proto ix_svt_jpeg_xs)
+target_compile_definitions(ix_jpeg_xs_cpu_decoder PRIVATE IX_LOG_TARGET="jpeg_xs_cpu_decoder::processor")
+
+add_library(ix_jpeg_xs_cpu_decoder_capi STATIC capi/jpeg_xs_cpu_decoder.cpp)
+target_link_libraries(ix_jpeg_xs_cpu_decoder_capi PRIVATE ix_jpeg_xs_cpu_decoder ix_capi)
+
+add_executable(ix_test_jpeg_xs_cpu_decoder test/main.cpp)
+target_link_libraries(ix_test_jpeg_xs_cpu_decoder PRIVATE ix_jpeg_xs_cpu_decoder ix_jpeg_xs_cpu_encoder)
+add_test(NAME jpeg_xs_cpu_decoder COMMAND ix_test_jpeg_xs_cpu_decoder)
+
+install(TARGETS ix_jpeg_xs_cpu_decoder ix_jpeg_xs_cpu_decoder_capi ARCHIVE DESTINATION lib)

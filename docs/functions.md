@@ -18,6 +18,8 @@ The order is the recommended one.
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | Nothing, it is implemented |
 | `jpeg-xs-encoder` | Encodes video to JPEG XS on the GPU | Output to a packet flow | Nothing, it is implemented |
 | `jpeg-xs-decoder` | Decodes JPEG XS to video on the GPU | Input from a packet flow, damaged input | A test on a GPU |
+| `jpeg-xs-cpu-encoder` | Encodes video to JPEG XS on the CPU | Output to a packet flow without a GPU | Nothing, it is implemented |
+| `jpeg-xs-cpu-decoder` | Decodes JPEG XS to video on the CPU | Damaged input from a packet flow without a GPU | Nothing, it is implemented |
 | `rtp` | Sends and receives RTP, see `rtp.md` | Inputs and outputs that are added and removed at runtime | Nothing, it is implemented |
 
 `video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` is the first function with several outputs and the first C++ processor for video without a GPU.
@@ -303,6 +305,85 @@ Tests:
 - `functions/jpeg-xs-decoder/processor/test` tests the comparison of the headers without a GPU.
 - `ix-core` tests the packet input with a processor on the CPU: lost, damaged and too large frames, and a flow that is closed and opened again. `native/test/processor` tests the C API for it.
 - `functions/jpeg-xs-decoder/test/run.sh` runs the encoder and the decoder in a pod on each GPU node. `test-pattern compare` compares each decoded grain with the one at the input of the encoder. It has not been run yet.
+
+### jpeg-xs-cpu-encoder
+
+Encodes video to JPEG XS on the CPU and writes the codestreams to a packet flow. The encoder is the library SVT-JPEG-XS 0.10.0, which `nix/svt-jpeg-xs.nix` builds. `jpeg-xs-cpu-decoder`, `jpeg-xs-decoder` and `rtp` can read the flow.
+
+- Input and output: `input` is on the host, and `output` is a packet flow, see [packet-flow.md](packet-flow.md).
+- Config: `{VideoFormat format; float bits_per_pixel = 3; uint32 threads = 4}`. All codestreams have the same size, as in `jpeg-xs-encoder`. `threads` is the number of threads that encode slices, from 1 to 64.
+- Parameters: none, so `Params` is an empty message.
+- Tables and assets: none.
+
+The complete definition is in `jpeg_xs_cpu_encoder.proto`. The width is at least 64 and the height at least 4. `check` rejects a format that is above the highest level, and a codestream that is too small for its headers. The library reports the second error only when it encodes a frame, so `minCodestreamSize` has a limit that is above all measured minimums.
+
+The library has its own threads and queues. The processor sends a frame and waits in the same tick until the library returns it, so there is never more than one frame in the library, and a result always belongs to its tick. The latency is the processing time of one frame, and there is no added frame of delay. Threads shorten this time, because they encode the slices of 16 lines of one frame in parallel. The library also creates two control threads, which use little CPU time. After the creation, the processor and the library allocate no memory for each frame.
+
+The library cannot read v210. The processor converts the picture to planar samples with the kernels of `ix_video`. The library reads these and writes the codestream to the memory of `ix-core`, which copies it into the flow.
+
+The picture header has these values, which follow VSF TR-08:
+
+- The profile is High 444.12. The library would select Main 422.10, which does not allow two vertical wavelet decompositions.
+- `selectLevel` selects the lowest level for the size and the rate, and the sublevel for `bits_per_pixel`. VSF TR-08 allows up to 4 bits per pixel. Formats and bit rates above its limits get a higher level.
+- The quantizer is uniform, with 5 horizontal and 2 vertical decompositions.
+- Raw mode for single packets is off, because the profile does not allow it.
+
+With raw mode off, the library writes some bitplane counts with more bytes than the raw form has, which ISO/IEC 21122-1:2019 C.5.3 does not allow. The library has no setting that prevents this. The decoder of the library and the decoder of `ix-jpeg-xs` do not check the rule, but a strict decoder can reject these codestreams.
+
+The time of `process` for one frame with 3 bits per pixel, with a picture of waves, edges and noise, on a Xeon Gold 5318Y with 16 CPUs in a virtual machine. The frames started every 20 ms. The load average before the measurement was 1.4. The copy into the flow is not included.
+
+| Format | Threads | Mean | Maximum of 300 frames | CPU time for each frame |
+|---|---|---|---|---|
+| 1920x1080 | 2 | 9.0 ms | 14.8 ms | 17 ms |
+| 1920x1080 | 4 | 6.2 ms | 7.6 ms | 21 ms |
+| 1920x1080 | 8 | 3.6 ms | 4.0 ms | 20 ms |
+| 1920x1080 | 14 | 2.9 ms | 3.6 ms | 23 ms |
+| 3840x2160 | 4 | 17.2 ms | 20.8 ms | 57 ms |
+| 3840x2160 | 8 | 11.8 ms | 12.4 ms | 64 ms |
+| 3840x2160 | 12 | 9.4 ms | 10.2 ms | 66 ms |
+
+1080p50 and 1080p60 fit into a frame period with the default of 4 threads. 2160p50 and 2160p60 need 8 threads on this CPU.
+
+Tests:
+
+- `cargo test -p jpeg-xs-cpu-encoder` tests the checks of the config, and runs the function. It sends the codestreams through the packetizer and the receiver of `ix-rtp`.
+- `functions/jpeg-xs-cpu-encoder/processor/test` tests the levels, the picture header, and the smallest codestreams with noise. The codestream must be the same with each number of threads.
+
+### jpeg-xs-cpu-decoder
+
+Decodes a packet flow with JPEG XS to v210 on the CPU, with the same library. The flow can be from `jpeg-xs-cpu-encoder`, `jpeg-xs-encoder` or `rtp`.
+
+- Input and output: `input` is a packet flow, see [packet-flow.md](packet-flow.md), and `output` is on the host.
+- Config: `{VideoFormat format; float max_bits_per_pixel = 4; uint32 threads = 4}`. The input flow must have the same format, and a bit rate up to this maximum. `threads` is the number of threads that decode slices, from 1 to 64.
+- Parameters: none, so `Params` is an empty message.
+- Tables and assets: none.
+
+The complete definition is in `jpeg_xs_cpu_decoder.proto`.
+
+As in the encoder, a frame is sent to the library and returned in the same tick, so the latency is the processing time of one frame. `ix-core` copies the codestream from the flow, the library writes planar samples, and the processor converts them to v210 in the output grain.
+
+The library needs a codestream to create a decoder. The processor creates it in the first tick, and again if the header changes. This took about 1 ms for 1080p, and it allocates memory and starts threads. A new decoder replaces the old one only if it has decoded a frame.
+
+These frames cannot be decoded: damaged ones, those with another size than the format, with an alpha channel, or with another format than 4:2:2 with 10 bits. The output has an invalid grain for each of them, and the function continues. The log has the reason of the first one, and the number of frames when the function decodes again. Damage in the coefficients cannot always be detected, and the grain is then valid with a wrong picture.
+
+The time of `process`, measured as for the encoder and with its codestreams:
+
+| Format | Threads | Mean | Maximum of 300 frames | CPU time for each frame |
+|---|---|---|---|---|
+| 1920x1080 | 2 | 8.8 ms | 10.8 ms | 18 ms |
+| 1920x1080 | 4 | 4.6 ms | 5.5 ms | 16 ms |
+| 1920x1080 | 8 | 3.1 ms | 3.7 ms | 17 ms |
+| 1920x1080 | 14 | 2.2 ms | 2.6 ms | 18 ms |
+| 3840x2160 | 4 | 14.3 ms | 15.7 ms | 48 ms |
+| 3840x2160 | 8 | 10.2 ms | 11.3 ms | 56 ms |
+| 3840x2160 | 12 | 8.3 ms | 10.2 ms | 57 ms |
+
+1080p50, 1080p60 and 2160p50 fit into a frame period with 4 threads. 2160p60 needs 8 threads on this CPU, because the maximum with 4 threads is almost a frame period.
+
+Tests:
+
+- `cargo test -p jpeg-xs-cpu-decoder` tests the checks of the config, and runs the encoder and the decoder as functions. The decoded pictures are compared with the originals. It also writes damaged codestreams, one with another size, and ones with a changed header to the flow.
+- `functions/jpeg-xs-cpu-decoder/processor/test` decodes codestreams with an alpha channel, with 8 bits, and with settings that our encoder does not use. It decodes 3000 codestreams with random damage. The memory after the codestream and the output cannot be accessed. The arguments of the program are the number of damaged codestreams for each size and the first seed.
 
 ## Coverage
 

@@ -36,6 +36,18 @@ add_library(ix_video STATIC
 target_include_directories(ix_video PUBLIC include av/include)
 target_link_libraries(ix_video PUBLIC ix_proto)
 
+# What the functions with SVT-JPEG-XS have in common. The library has no CMake package.
+find_package(Threads REQUIRED)
+find_path(SVT_JPEG_XS_INCLUDE_DIR SvtJpegxs.h PATH_SUFFIXES svt-jpegxs REQUIRED)
+find_library(SVT_JPEG_XS_LIBRARY SvtJpegxs REQUIRED)
+add_library(ix_svt_jpeg_xs STATIC svt_jpeg_xs/svt_jpeg_xs.cpp)
+target_include_directories(ix_svt_jpeg_xs PUBLIC svt_jpeg_xs/include)
+target_include_directories(ix_svt_jpeg_xs SYSTEM PUBLIC ${SVT_JPEG_XS_INCLUDE_DIR})
+target_link_libraries(ix_svt_jpeg_xs PUBLIC ix_video ix_log ${SVT_JPEG_XS_LIBRARY} Threads::Threads)
+# An assembler file of the library does not state that it needs no executable stack.
+target_link_options(ix_svt_jpeg_xs INTERFACE LINKER:-z,noexecstack)
+target_compile_definitions(ix_svt_jpeg_xs PRIVATE IX_LOG_TARGET="ix_native::svt_jpeg_xs")
+
 # The boundary to Rust. Only libraries whose name ends with _capi link to these, so other
 # C++ code cannot include its headers.
 add_library(ix_capi STATIC capi/log.cpp)
@@ -80,4 +92,4 @@ add_executable(ix_test_video test/video/glyph_atlas.cpp test/video/main.cpp test
 target_link_libraries(ix_test_video PRIVATE ix_video)
 add_test(NAME video COMMAND ix_test_video)
 
-install(TARGETS ix_log ix_gpu ix_av ix_audio ix_video ix_capi ix_capi_gpu ix_test ARCHIVE DESTINATION lib)
+install(TARGETS ix_log ix_gpu ix_av ix_audio ix_video ix_svt_jpeg_xs ix_capi ix_capi_gpu ix_test ARCHIVE DESTINATION lib)

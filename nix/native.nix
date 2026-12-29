@@ -7,6 +7,7 @@
   ninja,
   ix-codegen,
   ix-jxs,
+  svt-jpeg-xs,
 }:
 
 cudaPackages.backendStdenv.mkDerivation {
@@ -48,6 +49,7 @@ cudaPackages.backendStdenv.mkDerivation {
   buildInputs = [
     cudaPackages.cuda_cudart
     ix-jxs
+    svt-jpeg-xs
   ];
 
   cmakeFlags = [

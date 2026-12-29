@@ -56,11 +56,12 @@
         let
           inherit (pkgs.stdenv.hostPlatform) system;
           mxl-sdk = pkgs.callPackage ./nix/mxl-sdk.nix { };
-          rustPackage = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk ix-jxs; };
+          rustPackage = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk ix-jxs svt-jpeg-xs; };
           inherit (ix-jpeg-xs.packages.${system}) ix-jxs;
+          svt-jpeg-xs = pkgs.callPackage ./nix/svt-jpeg-xs.nix { };
         in
         {
-          inherit mxl-sdk;
+          inherit mxl-sdk svt-jpeg-xs;
           # Built from its own directory only, so that other changes in Rust do not rebuild the C++ code.
           ix-codegen = rustPackage {
             name = "ix-codegen";
@@ -68,13 +69,23 @@
           };
           ix-native = pkgs.callPackage ./nix/native.nix {
             inherit (self.packages.${system}) ix-codegen;
-            inherit ix-jxs;
+            inherit ix-jxs svt-jpeg-xs;
           };
           audio-matrix = rustPackage {
             name = "audio-matrix";
             inherit (self.packages.${system}) ix-native;
           };
           audio-matrix-image = image pkgs self.packages.${system}.audio-matrix;
+          jpeg-xs-cpu-decoder = rustPackage {
+            name = "jpeg-xs-cpu-decoder";
+            inherit (self.packages.${system}) ix-native;
+          };
+          jpeg-xs-cpu-decoder-image = image pkgs self.packages.${system}.jpeg-xs-cpu-decoder;
+          jpeg-xs-cpu-encoder = rustPackage {
+            name = "jpeg-xs-cpu-encoder";
+            inherit (self.packages.${system}) ix-native;
+          };
+          jpeg-xs-cpu-encoder-image = image pkgs self.packages.${system}.jpeg-xs-cpu-encoder;
           jpeg-xs-decoder = rustPackage {
             name = "jpeg-xs-decoder";
             inherit (self.packages.${system}) ix-native;
@@ -147,6 +158,7 @@
           MXL_PREBUILT_DIR = self.packages.${pkgs.stdenv.hostPlatform.system}.mxl-sdk;
           IX_MXL_LIBRARY = "${self.packages.${pkgs.stdenv.hostPlatform.system}.mxl-sdk}/lib/libmxl.so";
           IX_JXS_LIB_DIR = "${ix-jpeg-xs.packages.${pkgs.stdenv.hostPlatform.system}.ix-jxs}/lib";
+          IX_SVT_JPEG_XS_LIB_DIR = "${self.packages.${pkgs.stdenv.hostPlatform.system}.svt-jpeg-xs}/lib";
           IX_CUDA_LIB_DIR = "${pkgs.lib.getLib pkgs.cudaPackages.cuda_cudart}/lib";
         };
       });

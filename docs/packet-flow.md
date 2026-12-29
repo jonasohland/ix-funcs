@@ -1,6 +1,6 @@
 # Packet flows
 
-A packet flow has coded video or audio in shared memory. The function that sends and receives RTP uses packet flows to exchange media with the encoder and decoder functions, which run in other processes on the same host. `functions/jpeg-xs-encoder` writes them, `functions/jpeg-xs-decoder` reads them, and `functions/rtp` does both. The code is in `crates/ix-packet-flow`, which does not depend on MXL or `ix-core`.
+A packet flow has coded video or audio in shared memory. The function that sends and receives RTP uses packet flows to exchange media with the encoder and decoder functions, which run in other processes on the same host. `functions/jpeg-xs-encoder` and `functions/jpeg-xs-cpu-encoder` write them, `functions/jpeg-xs-decoder` and `functions/jpeg-xs-cpu-decoder` read them, and `functions/rtp` does both. The code is in `crates/ix-packet-flow`, which does not depend on MXL or `ix-core`.
 
 An entry of a flow is a coded frame or a NAL unit, not an RTP packet. The RTP function splits entries into packets and joins them again, so encoders and decoders do not depend on RTP. A flow has one stream, one writer and any number of readers. Video and audio have separate flows.
 

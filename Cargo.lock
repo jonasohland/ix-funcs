@@ -736,6 +736,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-xs-cpu-decoder"
+version = "0.1.0"
+dependencies = [
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-packet-flow",
+ "ix-processor",
+ "ix-proto",
+ "ix-testing",
+ "jpeg-xs-cpu-encoder",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "jpeg-xs-cpu-encoder"
+version = "0.1.0"
+dependencies = [
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-packet-flow",
+ "ix-processor",
+ "ix-proto",
+ "ix-rtp",
+ "ix-testing",
+ "prost",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "jpeg-xs-decoder"
 version = "0.1.0"
 dependencies = [

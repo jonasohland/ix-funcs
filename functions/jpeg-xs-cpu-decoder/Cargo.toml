@@ -1,0 +1,23 @@
+[package]
+name = "jpeg-xs-cpu-decoder"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ix-core = { workspace = true, features = ["native"] }
+ix-management.workspace = true
+ix-processor.workspace = true
+ix-proto.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+ix-codegen = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+ix-control.workspace = true
+ix-function-testing.workspace = true
+ix-packet-flow.workspace = true
+ix-testing.workspace = true
+jpeg-xs-cpu-encoder = { path = "../jpeg-xs-cpu-encoder" }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

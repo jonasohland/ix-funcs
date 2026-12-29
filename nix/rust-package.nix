@@ -9,6 +9,7 @@
   autoAddDriverRunpath,
   mxl-sdk,
   ix-jxs,
+  svt-jpeg-xs,
 }:
 
 {
@@ -85,6 +86,7 @@ rustPlatform.buildRustPackage {
   // lib.optionalAttrs (ix-native != null) {
     IX_NATIVE_DIR = ix-native;
     IX_JXS_LIB_DIR = "${ix-jxs}/lib";
+    IX_SVT_JPEG_XS_LIB_DIR = "${svt-jpeg-xs}/lib";
     IX_CUDA_LIB_DIR = "${lib.getLib cudaPackages.cuda_cudart}/lib";
   };
 

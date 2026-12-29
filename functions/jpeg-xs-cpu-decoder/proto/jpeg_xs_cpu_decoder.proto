@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package ix.jpeg_xs_cpu_decoder.v1;
+
+import "ix/options.proto";
+import "ix/v1/media.proto";
+
+message Config {
+  option (ix.native) = true;
+
+  // The format of the output and of the input flow. The pixel format is v210. The width is even.
+  ix.v1.VideoFormat format = 1;
+  // The maximum size of a codestream, divided by the number of pixels. An input flow with a higher bit rate is not
+  // accepted. The default is the maximum of VSF TR-08.
+  optional float max_bits_per_pixel = 2 [(ix.default) = "4", (ix.min) = 1, (ix.max) = 36];
+  // The number of threads that decode slices. The encoder selects the number of lines of a slice, which is usually 16.
+  optional uint32 threads = 3 [(ix.default) = "4", (ix.min) = 1, (ix.max) = 64];
+}
+
+message Params {}

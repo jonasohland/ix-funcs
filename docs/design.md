@@ -90,7 +90,7 @@ Reopening and reconnecting use the same code. The management layer opens the flo
 
 ### Coded media
 
-MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. `jpeg-xs-encoder` writes them, `jpeg-xs-decoder` reads them, and `rtp` does both.
+MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. `jpeg-xs-encoder` and `jpeg-xs-cpu-encoder` write them, `jpeg-xs-decoder` and `jpeg-xs-cpu-decoder` read them, and `rtp` does both.
 
 ### Timing
 
@@ -329,6 +329,7 @@ native/
   log/                log macros for C++
   gpu/                CUDA helper
   av/                 audio and video code shared by the processors in C++. The audio code and the video code for the CPU do not need CUDA
+  svt_jpeg_xs/        code shared by the two functions with SVT-JPEG-XS
 functions/
   video-mixer/
     proto/            config and parameters, and a separate file for internal values
@@ -394,6 +395,7 @@ The containers are unprivileged and share each GPU through MPS.
 
 - The image has no NVIDIA driver. The node mounts it at `/run/opengl-driver`.
 - `nix/mxl-sdk.nix` has only the MXL libraries and headers. The full MXL package has a closure of 912 MiB because it includes GStreamer.
+- `nix/svt-jpeg-xs.nix` builds SVT-JPEG-XS from its tag as a static library. CMake finds it through the build inputs. The `build.rs` of `jpeg-xs-cpu-encoder` and `jpeg-xs-cpu-decoder` reads its directory from `IX_SVT_JPEG_XS_LIB_DIR`, which the shell and the Nix build set.
 - Images are built for x86_64 on a cluster node, because the development machine is aarch64.
 - There is no registry yet. Images are imported into containerd over SSH.
 
