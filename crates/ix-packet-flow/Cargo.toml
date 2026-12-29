@@ -1,0 +1,9 @@
+[package]
+name = "ix-packet-flow"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true

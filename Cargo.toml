@@ -18,6 +18,7 @@ ix-core = { path = "crates/ix-core" }
 ix-function-testing = { path = "crates/ix-function-testing" }
 ix-logging = { path = "crates/ix-logging" }
 ix-management = { path = "crates/ix-management" }
+ix-packet-flow = { path = "crates/ix-packet-flow" }
 ix-proto = { path = "crates/ix-proto" }
 ix-processor = { path = "crates/ix-processor" }
 ix-testing = { path = "crates/ix-testing" }
