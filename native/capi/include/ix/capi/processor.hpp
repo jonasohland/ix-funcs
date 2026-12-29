@@ -56,13 +56,17 @@ template <Processor T> class ProcessorType {
 
   static constexpr auto HAS_STATUS = !std::same_as<typename T::Status, None>;
 
-  // Data slots are not implemented yet.
+  static constexpr auto HAS_FINISH
+      = requires(T processor) { processor.finish(); };
+
   static constexpr bool isSupported(Slot const &slot) {
-    return slot.media == IX_MEDIA_VIDEO
-           || (slot.media == IX_MEDIA_AUDIO
-               && slot.location == IX_LOCATION_HOST);
+    return slot.media == IX_MEDIA_VIDEO || slot.location == IX_LOCATION_HOST;
   }
-  static_assert(std::ranges::all_of(T::inputs, isSupported)
+  // Data inputs are not implemented yet.
+  static constexpr bool isSupportedInput(Slot const &slot) {
+    return isSupported(slot) && slot.media != IX_MEDIA_DATA;
+  }
+  static_assert(std::ranges::all_of(T::inputs, isSupportedInput)
                 && std::ranges::all_of(T::outputs, isSupported));
 
   static Instance &unwrapInstance(ix_processor *processor) {
@@ -135,6 +139,16 @@ template <Processor T> class ProcessorType {
     });
   }
 
+  static ix_status finish(ix_processor *processor, ix_error *error) {
+    return guarded(error, IX_ERR_INTERNAL, [&] {
+      if constexpr (HAS_FINISH) {
+        auto &instance = unwrapInstance(processor);
+        selectGpu(instance.gpu);
+        instance.processor.finish();
+      }
+    });
+  }
+
   static void readStatus(ix_processor *processor, void *status) {
     if constexpr (HAS_STATUS) {
       unwrapInstance(processor).processor.readStatus(
@@ -164,6 +178,7 @@ public:
         .status_size = DATA_SIZE<typename T::Status>,
         .create = create,
         .process = process,
+        .finish = HAS_FINISH ? finish : nullptr,
         .read_status = HAS_STATUS ? readStatus : nullptr,
         .destroy = destroy,
     };

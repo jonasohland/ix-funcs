@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -55,6 +56,14 @@ template <typename Sample> struct AudioBlock {
 inline constexpr std::size_t AUDIO_ALIGNMENT = 64;
 inline constexpr std::uint32_t AUDIO_GRANULARITY = 48;
 
+// Host memory for the coded media of one tick.
+struct DataBlock {
+  void *data;
+  std::size_t capacity;
+  // The processor sets it in process, also if the GPU writes the data later.
+  std::size_t *size;
+};
+
 struct Input {
   Slot slot;
   ix_input_state state = IX_INPUT_LIVE;
@@ -85,6 +94,7 @@ struct Output {
   void *planes[2] = {};
   VideoColor color = {};
   AudioBlock<float> samples = {};
+  DataBlock block = {};
 
   template <typename Location> MutableFrame<Location> video() const {
     assert(slot.media == IX_MEDIA_VIDEO && slot.location == Location::location);
@@ -94,6 +104,11 @@ struct Output {
   AudioBlock<float> const &audio() const {
     assert(slot.media == IX_MEDIA_AUDIO);
     return samples;
+  }
+
+  DataBlock const &data() const {
+    assert(slot.media == IX_MEDIA_DATA);
+    return block;
   }
 };
 

@@ -1,5 +1,5 @@
-// Calls processors with tables, assets, audio and video through their C
-// functions, without a GPU.
+// Calls processors with tables, assets, audio, data and video through their
+// C functions, without a GPU.
 
 #include <cstdio>
 #include <exception>
@@ -21,6 +21,7 @@ int main() {
     testTables();
     testAssets();
     testAudio();
+    testData();
     testVideo();
     return 0;
   } catch (std::exception const &exception) {

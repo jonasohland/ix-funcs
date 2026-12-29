@@ -4,6 +4,10 @@
   inputs = {
     mxl.url = "github:jonasohland/mxl/nix/preview/v1.1.1";
     nixpkgs.follows = "mxl/nixpkgs";
+    ix-jpeg-xs = {
+      url = "git+ssh://git@github.com/jonasohland/ix-jpeg-xs.git";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -11,6 +15,7 @@
       self,
       nixpkgs,
       mxl,
+      ix-jpeg-xs,
     }:
     let
       pkgsFor =
@@ -51,7 +56,8 @@
         let
           inherit (pkgs.stdenv.hostPlatform) system;
           mxl-sdk = pkgs.callPackage ./nix/mxl-sdk.nix { };
-          rustPackage = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk; };
+          rustPackage = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk ix-jxs; };
+          inherit (ix-jpeg-xs.packages.${system}) ix-jxs;
         in
         {
           inherit mxl-sdk;
@@ -60,12 +66,20 @@
             name = "ix-codegen";
             sources = [ ./crates/ix-codegen ];
           };
-          ix-native = pkgs.callPackage ./nix/native.nix { inherit (self.packages.${system}) ix-codegen; };
+          ix-native = pkgs.callPackage ./nix/native.nix {
+            inherit (self.packages.${system}) ix-codegen;
+            inherit ix-jxs;
+          };
           audio-matrix = rustPackage {
             name = "audio-matrix";
             inherit (self.packages.${system}) ix-native;
           };
           audio-matrix-image = image pkgs self.packages.${system}.audio-matrix;
+          jpeg-xs-encoder = rustPackage {
+            name = "jpeg-xs-encoder";
+            inherit (self.packages.${system}) ix-native;
+          };
+          jpeg-xs-encoder-image = image pkgs self.packages.${system}.jpeg-xs-encoder;
           multiviewer = rustPackage {
             name = "multiviewer";
             inherit (self.packages.${system}) ix-native;
@@ -122,6 +136,7 @@
           ];
           MXL_PREBUILT_DIR = self.packages.${pkgs.stdenv.hostPlatform.system}.mxl-sdk;
           IX_MXL_LIBRARY = "${self.packages.${pkgs.stdenv.hostPlatform.system}.mxl-sdk}/lib/libmxl.so";
+          IX_JXS_LIB_DIR = "${ix-jpeg-xs.packages.${pkgs.stdenv.hostPlatform.system}.ix-jxs}/lib";
           IX_CUDA_LIB_DIR = "${pkgs.lib.getLib pkgs.cudaPackages.cuda_cudart}/lib";
         };
       });

@@ -6,6 +6,7 @@
   cmake,
   ninja,
   ix-codegen,
+  ix-jxs,
 }:
 
 cudaPackages.backendStdenv.mkDerivation {
@@ -44,7 +45,10 @@ cudaPackages.backendStdenv.mkDerivation {
     clang-tools
   ];
 
-  buildInputs = [ cudaPackages.cuda_cudart ];
+  buildInputs = [
+    cudaPackages.cuda_cudart
+    ix-jxs
+  ];
 
   cmakeFlags = [
     (lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" cudaPackages.flags.cmakeCudaArchitecturesString)

@@ -31,7 +31,8 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn call(function: impl FnOnce(*mut ffi::ix_error) -> ffi::ix_status) -> Result<()> {
+/// Calls a C function, and converts its status and message to an error.
+pub fn call(function: impl FnOnce(*mut ffi::ix_error) -> ffi::ix_status) -> Result<()> {
     log::forward_to_tracing();
     let mut error = ffi::ix_error::default();
     let status = function(&mut error);

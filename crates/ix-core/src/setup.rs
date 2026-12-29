@@ -17,6 +17,7 @@ use crate::{
     input::{Connector, Input, Select, video_input},
     mxl::Instance,
     output::VideoOutput,
+    packets::{CodedVideo, PacketOutput},
     running::{Event, Links, Running},
     schedule::Schedule,
     tables::{Master, TableDefinition, TableSender},
@@ -56,6 +57,7 @@ enum DeclaredOutput {
         flow_id: String,
         channel_count: u32,
     },
+    Packets(PacketOutput),
 }
 
 pub struct Setup<Params> {
@@ -171,6 +173,16 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
         let flow_id = self.new_output(name)?;
         check_channel_count(name, channel_count)?;
         Ok(self.add_output(name, DeclaredOutput::Audio { flow_id, channel_count }))
+    }
+
+    /// Creates a packet flow for coded video. The processor writes one complete frame in each tick, and its slot
+    /// has data on the host. For a processor on the GPU, the memory for the frame is registered with CUDA.
+    pub fn packet_output(&mut self, name: &str, processor: Location, video: &CodedVideo) -> Result<OutputId> {
+        let flow_id = self.new_output(name)?;
+        let gpu = self.gpu_for(processor)?;
+        let Context { mxl, name: instance, .. } = &self.context;
+        let output = PacketOutput::new(mxl.domain(), instance, name, &flow_id, video, gpu)?;
+        Ok(self.add_output(name, DeclaredOutput::Packets(output)))
     }
 
     /// Returns the flow ID.

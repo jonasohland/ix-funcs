@@ -1,0 +1,83 @@
+# Template for run.sh, which replaces the names between @ characters.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: jpeg-xs-encoder-@NODE@
+  labels:
+    app.kubernetes.io/name: jpeg-xs-encoder-test
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/hostname: @NODE@
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: domain
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+  # Kubernetes sends SIGTERM to these containers when the others have ended.
+  initContainers:
+    - name: control-plane
+      image: @CONTROL_PLANE_IMAGE@
+      # The image is imported into containerd on the node. There is no registry.
+      imagePullPolicy: Never
+      restartPolicy: Always
+      args:
+        - 127.0.0.1:50051
+        - |-
+          encoder={
+            "revision": 1,
+            "instance": {
+              "name": "encoder",
+              "outputs": [{"output": "output", "flowId": "9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c2f51"}],
+              "config": {
+                "@type": "type.googleapis.com/ix.jpeg_xs_encoder.v1.Config",
+                "format": {
+                  "pixel": "PIXEL_V210", "width": 1920, "height": 1080, "rate": {"numerator": 50, "denominator": 1}
+                }
+              },
+              "connections": [{"input": "input", "flowId": "9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c2f50"}],
+              "schedule": [{"params": {"@type": "type.googleapis.com/ix.jpeg_xs_encoder.v1.Params"}}]
+            }
+          }
+      securityContext: &security
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+    - name: encoder
+      image: @IMAGE@
+      imagePullPolicy: Never
+      restartPolicy: Always
+      env:
+        - { name: IX_CONTROL_PLANE, value: "http://127.0.0.1:50051" }
+        - { name: IX_IDENTITY, value: encoder }
+        - { name: IX_MXL_DOMAIN, value: /domain }
+        - { name: IX_GPU, value: "0" }
+      securityContext: *security
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts: &domain
+        - { name: domain, mountPath: /domain }
+  containers:
+    - name: writer
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [write, /domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c2f50, "1100", --colors]
+      securityContext: *security
+      volumeMounts: *domain
+    - name: check
+      image: @PATTERN_IMAGE@
+      imagePullPolicy: Never
+      args: [check-packets, /domain, 9f1c7c0e-5d0b-4a55-8a1c-2b7a4e1c2f51, "500"]
+      securityContext: *security
+      volumeMounts: *domain

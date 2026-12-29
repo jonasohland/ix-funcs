@@ -11,6 +11,7 @@ native = ["dep:ix-processor"]
 gpu = ["native", "ix-processor/gpu"]
 
 [dependencies]
+ix-packet-flow.workspace = true
 ix-processor = { workspace = true, optional = true }
 ix-proto.workspace = true
 libc.workspace = true

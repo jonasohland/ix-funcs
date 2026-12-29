@@ -19,7 +19,7 @@ use crate::{
 
 /// The tick whose work is not finished yet.
 struct Current {
-    index: u64,
+    tick: Tick,
     started: Instant,
     input_time: Option<u64>,
 }
@@ -81,7 +81,7 @@ impl<Params, Process> Work<Params, Process> {
 
     /// The index of the tick that `commit` must be called for.
     pub fn current(&self) -> Option<u64> {
-        self.current.as_ref().map(|current| current.index)
+        self.current.as_ref().map(|current| current.tick.index)
     }
 
     pub fn is_finished(&mut self) -> Result<bool> {
@@ -145,17 +145,21 @@ impl<Params, Process> Work<Params, Process> {
             }
             stream.signal()?;
         }
-        self.current = Some(Current { index: tick.index, started: read.started, input_time: read.input_time });
+        self.current = Some(Current { tick, started: read.started, input_time: read.input_time });
         Ok(())
     }
 
     /// Commits the outputs. They are invalid if an input was overwritten during the tick. Returns the time since
     /// the start of the tick.
-    pub fn commit(&mut self, intact: bool) -> Result<Duration> {
+    pub fn commit<Values>(&mut self, intact: bool) -> Result<Duration>
+    where
+        Process: Processor<Params, Values>,
+    {
+        self.process.finish()?;
         let current = self.current.take().expect("a tick has started");
         let validity = if intact { Validity::Valid } else { Validity::Invalid };
         for (output, media) in self.outputs.iter_mut().zip(&self.output_media) {
-            output.commit(current.index, media, validity)?;
+            output.commit(current.tick, media, validity)?;
         }
         let processing = current.started.elapsed();
         let latency = current.input_time.map(|time| self.mxl.time().saturating_sub(time) as f32 / 1e3);

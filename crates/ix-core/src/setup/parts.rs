@@ -141,6 +141,10 @@ impl<Params: Clone + Send + 'static> Setup<Params> {
                     media.push(Media::Audio(AudioBuffer::new(channel_count, size)));
                     outputs.push(Output::Audio(output));
                 }
+                (Some(DeclaredOutput::Packets(mut output)), None) => {
+                    media.push(Media::Data(output.open()));
+                    outputs.push(Output::Packets(output));
+                }
                 (Some(_), _) => return wrong_media("output", name, block_size),
                 (None, _) => return error(format!("the output {name} is used twice")),
             }

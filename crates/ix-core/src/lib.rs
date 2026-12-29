@@ -17,6 +17,7 @@ pub mod mxl;
 #[cfg(feature = "native")]
 pub mod native;
 mod output;
+pub mod packets;
 pub mod processor;
 mod queue;
 mod runner;
@@ -60,6 +61,8 @@ pub enum Error {
     /// A wrong declaration or a wrong use of an instance.
     #[error("{0}")]
     Setup(String),
+    #[error("packet flow: {0}")]
+    PacketFlow(#[from] ix_packet_flow::Error),
     #[cfg(feature = "native")]
     #[error(transparent)]
     Processor(#[from] ix_processor::Error),

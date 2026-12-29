@@ -73,7 +73,7 @@ Reopening and reconnecting use the same code. The management layer opens the flo
 
 ### Coded media
 
-MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. The functions that use them do not exist yet.
+MXL flows have uncompressed media. Coded video and audio between the RTP function and the encoder and decoder functions use packet flows, which are a separate format in shared memory in the same domain. The writer overwrites old entries and does not wait for readers, as in MXL. If a writer restarts, it replaces the flow, and the readers open it again. Packet flows are described in `packet-flow.md`. `jpeg-xs-encoder` writes them. The RTP function and the decoders do not exist yet.
 
 ### Timing
 

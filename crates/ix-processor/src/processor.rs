@@ -54,6 +54,14 @@ impl Processor {
         let process = self.kind.process.expect("process is set");
         call(|error| unsafe { process(self.handle.as_ptr(), info, error) })
     }
+
+    /// Must be called after the work of the last call of `process` has finished.
+    pub fn finish(&mut self) -> Result<()> {
+        match self.kind.finish {
+            Some(finish) => call(|error| unsafe { finish(self.handle.as_ptr(), error) }),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Drop for Processor {

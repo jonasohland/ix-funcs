@@ -6,6 +6,7 @@
 //!     test-pattern check-change <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern check-mix <domain> <flow-id> <frames> <from> <to>
 //!     test-pattern check-areas <domain> <flow-id> <frames> <picture>... [--tolerance=<n>]
+//!     test-pattern check-packets <domain> <flow-id> <frames> [--output=<file>]
 //!     test-pattern compare <domain> <flow-id> <frames> <other-flow-id>
 //!     test-pattern picture <file> <color> [--format=<format>]
 //!     test-pattern bundle <file> <content>...
@@ -36,6 +37,10 @@
 //! <index>, time <TAI time in nanoseconds>` for each of them. A sample can be different from the color by
 //! the tolerance, which is 0 by default.
 //!
+//! `check-packets` checks a packet flow with JPEG XS: the format in its definition, the markers at the start and
+//! the end of each codestream, and that no frame is missing between the first and the last one. With `--output`, it
+//! writes the last codestream to a file.
+//!
 //! `compare` checks that two flows with the same size have the same content.
 //!
 //! `picture` writes one v210 picture, and `bundle` writes an `ix.control.v1.Bundle` with the files, for
@@ -44,6 +49,7 @@
 mod areas;
 mod change;
 mod format;
+mod packets;
 mod pattern;
 
 use std::{
@@ -125,13 +131,20 @@ fn main() -> Result<()> {
             }
             check_areas(instance()?, flow_id, frames, &pictures, tolerance)
         }
+        ("check-packets", options) => {
+            let (output, options) = split_option(options, "--output=");
+            if !options.is_empty() {
+                return usage();
+            }
+            packets::check(domain, flow_id, frames, output)
+        }
         ("compare", [other]) => compare(instance()?, [flow_id, other], frames),
         _ => usage(),
     }
 }
 
 fn usage() -> Result<()> {
-    Err("usage: test-pattern write|check|check-change|check-mix|check-areas|compare <domain> <flow-id> <frames> \
+    Err("usage: test-pattern write|check|check-change|check-mix|check-areas|check-packets|compare <domain> <flow-id> <frames> \
          [options], or test-pattern picture|bundle <file> <arguments>"
         .into())
 }

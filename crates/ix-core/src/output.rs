@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use crate::{
-    Error, Grain, Result, Validity,
+    Error, Grain, Result, Tick, Validity,
     audio::{self, AudioSink},
     gpu::{Memory, RegisteredGrains, Stream},
     mxl::Instance,
+    packets::PacketOutput,
     processor::{Media, MediaKind, Slot},
     sink::FlowSink,
     video::{Frame, Location, VideoColor, VideoFormat, VideoLayout, check_format, to_definition},
@@ -14,6 +15,7 @@ use crate::{
 pub(crate) enum Output {
     Video(VideoOutput),
     Audio(AudioOutput),
+    Packets(PacketOutput),
 }
 
 impl Output {
@@ -25,21 +27,27 @@ impl Output {
             Self::Audio(output) => {
                 Slot { name: output.name.clone(), media: MediaKind::Audio, location: Location::Host }
             }
+            Self::Packets(output) => {
+                Slot { name: output.name().into(), media: MediaKind::Data, location: Location::Host }
+            }
         }
     }
 
-    /// The index of the last committed grain or block.
+    /// The index of the last committed grain, block or frame.
     pub fn head(&self) -> Option<u64> {
         match self {
             Self::Video(output) => output.sink.head(),
             Self::Audio(output) => output.sink.head(),
+            Self::Packets(output) => output.head(),
         }
     }
 
     /// Prepares the memory for the processor. The index must be after the head.
     pub fn open(&mut self, index: u64, media: &mut Media) -> Result<()> {
-        if let Self::Video(output) = self {
-            *media = Media::Video(output.open(index)?);
+        match self {
+            Self::Video(output) => *media = Media::Video(output.open(index)?),
+            Self::Audio(_) => {}
+            Self::Packets(output) => *media = Media::Data(output.open()),
         }
         Ok(())
     }
@@ -48,25 +56,37 @@ impl Output {
     pub fn download(&mut self, stream: Option<&mut Stream>) -> Result<()> {
         match self {
             Self::Video(output) => output.download(stream),
-            Self::Audio(_) => Ok(()),
+            Self::Audio(_) | Self::Packets(_) => Ok(()),
         }
     }
 
-    pub fn commit(&mut self, index: u64, media: &Media, validity: Validity) -> Result<()> {
+    pub fn commit(&mut self, tick: Tick, media: &Media, validity: Validity) -> Result<()> {
         match self {
             Self::Video(output) => output.commit(validity),
             Self::Audio(output) => match validity {
-                Validity::Valid => output.sink.write(index, media.audio()).map(drop),
-                Validity::Invalid => output.sink.write_silence(index).map(drop),
+                Validity::Valid => output.sink.write(tick.index, media.audio()).map(drop),
+                Validity::Invalid => output.sink.write_silence(tick.index).map(drop),
+            },
+            Self::Packets(output) => match validity {
+                Validity::Valid => output.commit(tick, media.data().size),
+                Validity::Invalid => {
+                    output.skip(tick.index);
+                    Ok(())
+                }
             },
         }
     }
 
-    /// Writes an invalid grain or a block of silence, so that readers do not wait for it.
+    /// Writes an invalid grain or a block of silence, so that readers do not wait for it. A packet flow has no
+    /// entry for this index.
     pub fn skip(&mut self, index: u64) -> Result<()> {
         match self {
             Self::Video(output) => output.skip(index),
             Self::Audio(output) => output.sink.write_silence(index).map(drop),
+            Self::Packets(output) => {
+                output.skip(index);
+                Ok(())
+            }
         }
     }
 }

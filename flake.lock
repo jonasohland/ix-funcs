@@ -1,5 +1,25 @@
 {
   "nodes": {
+    "ix-jpeg-xs": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798533851,
+        "narHash": "sha256-hmyj44OLYCZ1rAsSVVSfB+i38BiPmL4FblM78HahHxQ=",
+        "ref": "refs/heads/main",
+        "rev": "90153522c232fc7e81a42c44cd1f7e0766f224ed",
+        "revCount": 72,
+        "type": "git",
+        "url": "ssh://git@github.com/jonasohland/ix-jpeg-xs.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/jonasohland/ix-jpeg-xs.git"
+      }
+    },
     "mxl": {
       "inputs": {
         "nixpkgs": "nixpkgs",
@@ -38,6 +58,7 @@
     },
     "root": {
       "inputs": {
+        "ix-jpeg-xs": "ix-jpeg-xs",
         "mxl": "mxl",
         "nixpkgs": [
           "mxl",

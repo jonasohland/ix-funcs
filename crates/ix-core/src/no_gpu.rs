@@ -40,6 +40,10 @@ impl Memory {
         unsupported()
     }
 
+    pub fn registered(_: i32, _: usize) -> Result<Self> {
+        unsupported()
+    }
+
     pub fn address(&self) -> *mut c_void {
         match self.0 {}
     }

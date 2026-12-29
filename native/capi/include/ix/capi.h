@@ -141,6 +141,9 @@ typedef struct ix_processor_type {
                       ix_error *error);
   ix_status (*process)(ix_processor *processor, ix_process_info const *info,
                        ix_error *error);
+  /* Called after the work of the last process has finished and before the
+   * outputs are committed. Does not block. Can be null. */
+  ix_status (*finish)(ix_processor *processor, ix_error *error);
   void (*read_status)(ix_processor *processor, void *status);
   void (*destroy)(ix_processor *processor);
 } ix_processor_type;

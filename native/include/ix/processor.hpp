@@ -63,6 +63,8 @@ concept HasProcess
 //   static constexpr ix::AssetSlot assets[];  // only if it uses assets
 //   static constexpr bool waitsForInputs;  // optional, see WAITS_FOR_INPUTS
 //   void readStatus(Status&);  // only if Status is not None
+//   void finish();  // optional, called after the work of process has finished
+//                   // and before the outputs are committed. Does not block
 //
 // With tables, process has the argument Tables after the values, and with
 // assets then Assets. A processor that only uses the host has no argument

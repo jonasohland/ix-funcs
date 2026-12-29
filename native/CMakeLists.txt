@@ -53,6 +53,7 @@ target_compile_definitions(ix_test PRIVATE IX_LOG_TARGET="ix_native::test")
 add_executable(ix_test_processor_capi
     test/processor/assets.cpp
     test/processor/audio.cpp
+    test/processor/data.cpp
     test/processor/main.cpp
     test/processor/tables.cpp
     test/processor/video.cpp

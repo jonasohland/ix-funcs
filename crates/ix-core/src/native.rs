@@ -9,7 +9,9 @@ use crate::{
     assets::RawAsset,
     audio::AudioBuffer,
     gpu::Stream,
-    processor::{AssetSlot, Info, InputState, InputStatus, Media, MediaKind, Processor, Slot, Slots, TableSlot},
+    processor::{
+        AssetSlot, DataBuffer, Info, InputState, InputStatus, Media, MediaKind, Processor, Slot, Slots, TableSlot,
+    },
     tables::RawTable,
     video::{Frame, Location},
 };
@@ -48,8 +50,8 @@ impl<Params, Values> Native<Params, Values> {
     pub unsafe fn new<Config>(kind: &'static ffi::ix_processor_type, config: &Config, gpu: i32) -> Result<Self> {
         let handle = unsafe { Handle::new::<Config, Params, Values>(kind, config, gpu) }?;
         let (inputs, outputs) = (handle.inputs().len(), handle.outputs().len());
-        if handle.inputs().iter().chain(handle.outputs()).any(|slot| slot.media == ffi::IX_MEDIA_DATA) {
-            return Err(Error::Unsupported("slots for data are not implemented".into()));
+        if handle.inputs().iter().any(|slot| slot.media == ffi::IX_MEDIA_DATA) {
+            return Err(Error::Unsupported("inputs for data are not implemented".into()));
         }
         let (tables, assets) = (handle.tables().len(), handle.assets().len());
         Ok(Self {
@@ -79,8 +81,11 @@ fn location(location: ffi::ix_location) -> Location {
 }
 
 fn slot(slot: &ffi::ix_slot) -> Slot {
-    // `Native::new` rejects data.
-    let media = if slot.media == ffi::IX_MEDIA_AUDIO { MediaKind::Audio } else { MediaKind::Video };
+    let media = match slot.media {
+        ffi::IX_MEDIA_AUDIO => MediaKind::Audio,
+        ffi::IX_MEDIA_DATA => MediaKind::Data,
+        _ => MediaKind::Video,
+    };
     Slot { name: name(slot.name), media, location: location(slot.location) }
 }
 
@@ -166,6 +171,12 @@ fn video_output(frame: &Frame) -> ffi::ix_output {
     output
 }
 
+fn data_output(buffer: &DataBuffer) -> ffi::ix_output {
+    let mut output = ffi::ix_output { media: ffi::IX_MEDIA_DATA, ..Default::default() };
+    output.__bindgen_anon_1.data = ffi::ix_data_output { data: buffer.data, capacity: buffer.capacity, size: 0 };
+    output
+}
+
 fn table(table: RawTable) -> ffi::ix_table {
     ffi::ix_table {
         rows: table.rows,
@@ -207,6 +218,7 @@ impl<Params, Values> Native<Params, Values> {
                 Media::Audio(block) => {
                     self.channels.extend(block.channels().map(|channel| channel.as_ptr().cast_mut()));
                 }
+                Media::Data(_) => unreachable!("`Native::new` rejects inputs for data"),
             }
         }
         for output in outputs.iter_mut() {
@@ -226,6 +238,7 @@ impl<Params, Values> Native<Params, Values> {
             inputs.iter().zip(statuses).map(|(input, status)| match input {
                 Media::Video(_) => video_input(frames.next().expect("there is a frame for each video input"), status),
                 Media::Audio(block) => audio_input(block, status, take(block)),
+                Media::Data(_) => unreachable!("`Native::new` rejects inputs for data"),
             }),
         );
         refill(
@@ -233,6 +246,7 @@ impl<Params, Values> Native<Params, Values> {
             outputs.iter().map(|output| match output {
                 Media::Video(frame) => video_output(frame),
                 Media::Audio(block) => audio_output(block, take(block)),
+                Media::Data(buffer) => data_output(buffer),
             }),
         );
     }
@@ -266,7 +280,16 @@ impl<Params, Values> Processor<Params, Values> for Native<Params, Values> {
             stream: stream(info.stream),
         };
         unsafe { self.handle.process(&native) }?;
+        for (output, media) in self.outputs.iter().zip(info.outputs) {
+            if let Media::Data(buffer) = media {
+                buffer.size = unsafe { output.__bindgen_anon_1.data.size };
+            }
+        }
         Ok(())
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        Ok(self.handle.finish()?)
     }
 }
 

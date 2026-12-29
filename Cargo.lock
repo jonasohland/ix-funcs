@@ -626,6 +626,7 @@ dependencies = [
 name = "ix-core"
 version = "0.1.0"
 dependencies = [
+ "ix-packet-flow",
  "ix-processor",
  "ix-proto",
  "ix-testing",
@@ -722,6 +723,22 @@ dependencies = [
  "ix-proto",
  "prost",
  "serde_json",
+]
+
+[[package]]
+name = "jpeg-xs-encoder"
+version = "0.1.0"
+dependencies = [
+ "ix-codegen",
+ "ix-control",
+ "ix-core",
+ "ix-function-testing",
+ "ix-management",
+ "ix-processor",
+ "ix-proto",
+ "ix-testing",
+ "prost",
+ "tokio",
 ]
 
 [[package]]
@@ -1470,8 +1487,10 @@ version = "0.1.0"
 dependencies = [
  "ix-control",
  "ix-core",
+ "ix-packet-flow",
  "ix-proto",
  "prost",
+ "serde_json",
 ]
 
 [[package]]

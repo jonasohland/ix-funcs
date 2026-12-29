@@ -23,6 +23,11 @@ impl Memory {
         Ok(Self(ix_processor::Memory::new(gpu, ffi::IX_LOCATION_GPU, size)?))
     }
 
+    /// Host memory that is registered with CUDA.
+    pub fn registered(gpu: i32, size: usize) -> Result<Self> {
+        Ok(Self(ix_processor::Memory::new(gpu, ffi::IX_LOCATION_HOST, size)?))
+    }
+
     pub fn address(&self) -> *mut c_void {
         self.0.address()
     }

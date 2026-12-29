@@ -93,7 +93,7 @@ where
                     return Ok(Progress::Wait(WaitFor::default()));
                 }
                 let intact = self.input.is_intact(index)?;
-                self.work.commit(intact)?;
+                self.work.commit::<Values>(intact)?;
             }
             if stopping {
                 return Ok(Progress::Stopped);

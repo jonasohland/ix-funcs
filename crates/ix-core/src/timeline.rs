@@ -179,7 +179,7 @@ where
         for input in &mut self.inputs {
             intact &= input.is_intact()?;
         }
-        let processing = self.work.commit(intact)?;
+        let processing = self.work.commit::<Values>(intact)?;
         self.deadline.add_processing(processing);
         Ok(())
     }

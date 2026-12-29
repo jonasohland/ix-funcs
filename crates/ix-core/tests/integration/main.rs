@@ -4,5 +4,6 @@ mod assets;
 mod audio;
 mod common;
 mod follow;
+mod packets;
 mod setup;
 mod timeline;

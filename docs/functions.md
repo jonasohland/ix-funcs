@@ -16,6 +16,7 @@ The order is the recommended one.
 | `video-scale` | Makes two smaller versions of a source on the CPU or the GPU | Input with several sizes, several outputs | Nothing, it is implemented |
 | `video-mixer` | Cut, mix and wipe between four sources on the GPU | Several inputs in one loop, values calculated in `prepare` | Nothing, it is implemented |
 | `multiviewer` | Shows up to 16 sources with labels and tally on the GPU | Large parameter sets, many inputs with different formats | Nothing, it is implemented |
+| `jpeg-xs-encoder` | Encodes video to JPEG XS on the GPU | Output to a packet flow | Nothing, it is implemented |
 
 `video-lut` is first because it is the smallest step from `video-invert` and the first use of assets in a C++ processor. `video-text` uses the most management features that exist today, and its tests need no GPU. `audio-matrix` is the first function with audio and the first C++ processor without a GPU. `video-scale` is the first function with several outputs and the first C++ processor for video without a GPU.
 
@@ -248,6 +249,34 @@ Tests:
 - `native/test/av` runs the calculations of the drawing steps on the CPU, and `native/test/gpu` runs them on a GPU.
 - `functions/multiviewer/test/run.sh` runs an instance in a pod on each GPU node. Flat sources in 1080p50, 720p50 and 1080p25 are on a background picture, and the colors of the tiles, borders and boxes must be exact. A row of the table changes the tally and the alarm. The test compares the grain at which the layout changes with the time in the schedule, and the grain at which a stopped source is lost with the time of its last grain. It checks one character, which is a full block, but no other text.
 - `functions/multiviewer/test/alignment/run.sh` runs an instance with one source that is on time, one that is 60 ms late, one that is 150 ms late and one that has stopped with an open flow. The first two change their color at the same time, and both tiles must change in the same grain. The other two must be reported as late and must not delay the output.
+
+### jpeg-xs-encoder
+
+Encodes video to JPEG XS and writes the codestreams to a packet flow. The encoder is the library in the flake `ix-jpeg-xs`.
+
+- Input and output: `input` is on the GPU, and `output` is a packet flow, see [packet-flow.md](packet-flow.md).
+- Config: `{VideoFormat format; float bits_per_pixel = 3}`. All codestreams have the same size, which is the number of pixels multiplied by `bits_per_pixel`. VSF TR-08 allows up to 4 bits per pixel.
+- Parameters: none, so `Params` is an empty message.
+- Tables and assets: none.
+
+The complete definition is in `jpeg_xs_encoder.proto`. `check` asks the library for the largest codestream of the format, so a format that JPEG XS does not support is rejected before the current instance is stopped. A codestream that is too small for its headers is only found when the instance is created. This needs a picture with very few pixels, because `bits_per_pixel` is at least 1.
+
+The GPU writes the codestream to registered host memory, and `finish` checks the result of the encoder before the frame is committed.
+
+The pixel format v210a is rejected, because `ix-core` does not support it. VSF TR-08 requires a separate codestream for the alpha channel, but the library encodes it as a fourth component.
+
+Processing time from the start of the tick to the commit of the output, in 300 frames:
+
+| Format | `ixdev-gpu0`, RTX 4000 Ada, median and maximum | `ixdev-gpu1`, RTX A5000, median and maximum |
+|---|---|---|
+| 1080p50, 3 bits per pixel | 0.6 ms, 1.2 ms | 1.1 ms, 1.9 ms |
+| 2160p50, 2 bits per pixel | 1.7 ms, 2.8 ms | 3.0 ms, 4.2 ms |
+
+Tests:
+
+- `cargo test -p jpeg-xs-encoder` tests the checks of the config. It does not process video, because the function needs a GPU.
+- `ix-core` tests the packet output with a processor on the CPU.
+- `functions/jpeg-xs-encoder/test/run.sh` runs an instance in a pod on each GPU node. `test-pattern check-packets` checks the times and the markers of the codestreams, but does not decode them. The tests of `ix-jpeg-xs` compare the codestreams with those of a CPU encoder.
 
 ## Coverage
 

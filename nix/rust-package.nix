@@ -8,6 +8,7 @@
   cudaPackages,
   autoAddDriverRunpath,
   mxl-sdk,
+  ix-jxs,
 }:
 
 {
@@ -83,6 +84,7 @@ rustPlatform.buildRustPackage {
   }
   // lib.optionalAttrs (ix-native != null) {
     IX_NATIVE_DIR = ix-native;
+    IX_JXS_LIB_DIR = "${ix-jxs}/lib";
     IX_CUDA_LIB_DIR = "${lib.getLib cudaPackages.cuda_cudart}/lib";
   };
 

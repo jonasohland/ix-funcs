@@ -2,9 +2,9 @@
 
 Rough draft, 2026-12-24. The general architecture is in `design.md`, the interface to the C++ code is in `c-api.md`. The design is agreed. The code in this document is a sketch.
 
-`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` and `adaptive` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. `functions/audio-matrix`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
+`crates/ix-core` has the first part of it: `Setup`, `follow` loops with one input and one or more outputs, which all have video or all have audio, `timeline` and `adaptive` loops with several inputs with video, the schedule, tables, assets on the host, and connections. The inputs and outputs are MXL flows with v210 video, on the host or the GPU, or with audio, on the host. A `follow` or `timeline` loop with video can also have packet flows as outputs. `functions/audio-matrix`, `functions/jpeg-xs-encoder`, `functions/multiviewer`, `functions/video-invert`, `functions/video-lut`, `functions/video-mixer`, `functions/video-scale` and `functions/video-text` use it.
 
-These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot, an input that an `adaptive` loop does not wait for or waits for again, and a failed loop.
+These parts do not exist yet: asset slots on the GPU, `timeline_blocks`, `follow` loops with several inputs, loops without a processor or without an output, `Select::Latest` in `follow` loops, `before` and `after`, inputs for data and clips, audio in a loop with video, v210a, queue sinks, the status of a processor, local sources, and the trait for sinks. The trait `Source` only has the functions that a `follow` loop needs. The only events are a connected, closed or disconnected input, a changed asset slot, an input that an `adaptive` loop does not wait for or waits for again, and a failed loop.
 
 ## Model
 
@@ -442,6 +442,14 @@ If a flow already exists when the instance starts, its previous writer has crash
 - It does not write an index that is not after the head. MXL accepts such a grain from a new writer and moves the head backwards.
 
 Both were tested with MXL 1.1.0.
+
+### Packet flow output
+
+`Setup::packet_output` creates a packet flow for coded video, see [packet-flow.md](packet-flow.md). It is for encoders that finish each frame in the tick of its grain, such as JPEG XS. An encoder that returns packets several grains later needs a queue sink.
+
+The processor has a slot with data on the host. It writes one complete frame to the memory of the output and sets its size in `process`. For a processor on the GPU, this memory is registered with CUDA, so that the GPU can write to it. The output copies the frame into the flow after the GPU work has finished. The flow has 16 slots with the maximum size of a frame.
+
+A packet flow has no invalid entries. If the grain is lost or was overwritten during the tick, nothing is written, and the next entry has the flag `discontinuity`.
 
 ### Audio flow sink
 

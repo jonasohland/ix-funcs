@@ -57,6 +57,8 @@ public:
 
   ix_status process() { return type.process(_processor, &info, &error); }
 
+  ix_status finish() { return type.finish(_processor, &error); }
+
 private:
   ix_input _input = {};
   ix_output _output = {};
@@ -68,4 +70,5 @@ private:
 void testTables();
 void testAssets();
 void testAudio();
+void testData();
 void testVideo();

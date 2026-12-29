@@ -1,6 +1,6 @@
 # Packet flows
 
-A packet flow has coded video or audio in shared memory. The function that sends and receives RTP uses packet flows to exchange media with the encoder and decoder functions, which run in other processes on the same host. No function uses them yet. The code is in `crates/ix-packet-flow`, which does not depend on MXL or `ix-core`.
+A packet flow has coded video or audio in shared memory. The function that sends and receives RTP uses packet flows to exchange media with the encoder and decoder functions, which run in other processes on the same host. `functions/jpeg-xs-encoder` writes them. No function reads them yet. The code is in `crates/ix-packet-flow`, which does not depend on MXL or `ix-core`.
 
 An entry of a flow is a coded frame or a NAL unit, not an RTP packet. The RTP function splits entries into packets and joins them again, so encoders and decoders do not depend on RTP. A flow has one stream, one writer and any number of readers. Video and audio have separate flows.
 
@@ -10,7 +10,7 @@ The writer never waits for a reader. It overwrites the oldest entries, as in MXL
 
 A flow is the directory `<uuid>.ix-packet-flow` in the MXL domain. MXL ignores it, because its functions only use directories that end with `.mxl-flow`. The directory has two files:
 
-- `flow_def.json` is the definition of the stream. The library passes it to the readers and does not interpret it. Its fields are not defined yet.
+- `flow_def.json` is the definition of the stream. The library passes it to the readers and does not interpret it. For video, it has the fields of an MXL flow definition with v210, with these differences: `media_type` is the coded format, for example `video/jxsv`, and `bit_rate` is the maximum bit rate in kbit/s, as in NMOS. `Setup::packet_output` in `ix-core` creates it. The fields for audio are not defined yet.
 - `data` is the shared memory. All processes map the complete file.
 
 `data` starts with a header, followed by the descriptors of all slots and the payloads of all slots. The writer chooses the number of slots and the size of a payload when it creates the flow. Both are fixed after that, and all memory is allocated. If the tmpfs does not have enough space, the creation fails.
@@ -51,6 +51,10 @@ A writer needs write permission for the domain, and for the files of a flow that
 - `keyframe`: a decoder can start at this entry. With NAL units, only the first one of the frame has the flag, for example a parameter set. For audio, each frame that can be decoded independently must have it.
 - `discontinuity`: data is missing before this entry, for example because an RTP packet was lost.
 - `end_of_frame`: the last entry of a frame. If the entries are complete frames, each one has it.
+
+### JPEG XS
+
+An entry is one complete codestream, from the marker SOC to the marker EOC. It has no video support box and no color specification box, which RFC 9134 requires in the RTP payload. The RTP function creates them from the definition and the picture header of the codestream. Both times are the TAI time of the grain, and `keyframe` and `end_of_frame` are always set. If a grain is lost, the flow has no entry for it, and the next one has `discontinuity`.
 
 ## Reading
 

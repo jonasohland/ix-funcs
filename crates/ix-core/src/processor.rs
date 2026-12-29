@@ -15,6 +15,12 @@ pub trait Processor<Params, Values>: Send {
     /// Does not block. Work on the GPU is added to the stream. `Native` lets the stream wait for the copies of
     /// the inputs, or the C++ processor does it itself.
     fn process(&mut self, info: Info<Params, Values>) -> Result<()>;
+
+    /// Is called after the work of the last call of `process` has finished, and before its outputs are committed.
+    /// Does not block.
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct Info<'a, Params, Values> {
@@ -72,6 +78,7 @@ pub enum InputState {
 pub enum Media {
     Video(Frame),
     Audio(AudioBuffer),
+    Data(DataBuffer),
 }
 
 impl Media {
@@ -79,6 +86,7 @@ impl Media {
         match self {
             Self::Video(_) => MediaKind::Video,
             Self::Audio(_) => MediaKind::Audio,
+            Self::Data(_) => MediaKind::Data,
         }
     }
 
@@ -86,7 +94,7 @@ impl Media {
     pub fn video(&self) -> &Frame {
         match self {
             Self::Video(frame) => frame,
-            Self::Audio(_) => panic!("the slot has audio"),
+            _ => panic!("the slot has no video"),
         }
     }
 
@@ -94,7 +102,7 @@ impl Media {
     pub fn audio(&self) -> &AudioBuffer {
         match self {
             Self::Audio(block) => block,
-            Self::Video(_) => panic!("the slot has video"),
+            _ => panic!("the slot has no audio"),
         }
     }
 
@@ -102,15 +110,45 @@ impl Media {
     pub fn audio_mut(&mut self) -> &mut AudioBuffer {
         match self {
             Self::Audio(block) => block,
-            Self::Video(_) => panic!("the slot has video"),
+            _ => panic!("the slot has no audio"),
+        }
+    }
+
+    /// Panics if the slot was not declared with `Setup::packet_output`.
+    pub fn data(&self) -> &DataBuffer {
+        match self {
+            Self::Data(buffer) => buffer,
+            _ => panic!("the slot has no data"),
+        }
+    }
+
+    /// Panics in the same cases as `data`.
+    pub fn data_mut(&mut self) -> &mut DataBuffer {
+        match self {
+            Self::Data(buffer) => buffer,
+            _ => panic!("the slot has no data"),
         }
     }
 }
+
+/// Host memory for the coded media of one tick.
+#[derive(Debug)]
+pub struct DataBuffer {
+    pub data: *mut u8,
+    pub capacity: usize,
+    /// The number of bytes that the processor writes. It sets this in `process`, also if the GPU writes the data
+    /// later.
+    pub size: usize,
+}
+
+// The pointer belongs to the output, which is used by the same loop.
+unsafe impl Send for DataBuffer {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
     Video,
     Audio,
+    Data,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,7 +164,7 @@ pub struct Slots {
 pub struct Slot {
     pub name: String,
     pub media: MediaKind,
-    /// Audio is always on the host.
+    /// Audio and data are always on the host.
     pub location: Location,
 }
 

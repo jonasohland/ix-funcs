@@ -62,6 +62,10 @@ impl Instance {
         unsafe { self.api.index_to_timestamp(rate, index) }
     }
 
+    pub(crate) fn domain(&self) -> &Path {
+        &self.domain
+    }
+
     pub(crate) fn flow_directory(&self, flow_id: &str) -> PathBuf {
         self.domain.join(format!("{flow_id}.mxl-flow"))
     }
