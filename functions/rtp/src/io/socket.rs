@@ -13,8 +13,9 @@ use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 use socket2::{Domain, InterfaceIndexOrAddress, Protocol, Socket, Type};
 
 use super::{
-    BATCH_SIZE, Buffer, Packet, PacketIo, PathId,
+    Buffer, Packet, PacketIo, PathId,
     batch::{receive, send},
+    memory::MessageMemory,
 };
 use crate::settings::{Direction, Endpoint};
 
@@ -31,12 +32,17 @@ pub struct SocketIo {
     poll: Poll,
     events: Events,
     timer: Timer,
-    senders: HashMap<PathId, Socket>,
+    senders: HashMap<PathId, SendSocket>,
     receivers: HashMap<PathId, ReceiveSocket>,
     /// The receivers that can have packets. Each one is in the queue once.
     ready: VecDeque<PathId>,
-    /// The buffers for the next call of `recvmmsg`.
-    buffers: Vec<Buffer>,
+    memory: MessageMemory,
+}
+
+struct SendSocket {
+    socket: Socket,
+    /// Whether the kernel splits large messages into packets. Not all interfaces and packet sizes allow it.
+    can_segment: bool,
 }
 
 struct ReceiveSocket {
@@ -59,7 +65,7 @@ impl SocketIo {
             senders: HashMap::new(),
             receivers: HashMap::new(),
             ready: VecDeque::new(),
-            buffers: Vec::with_capacity(BATCH_SIZE),
+            memory: MessageMemory::new(),
         };
         Ok((io, waker))
     }
@@ -74,13 +80,16 @@ impl SocketIo {
             }
         }
         socket.connect(&endpoint.address.into())?;
-        self.senders.insert(id, socket);
+        self.senders.insert(id, SendSocket { socket, can_segment: true });
         Ok(())
     }
 
     fn open_receiver(&mut self, id: PathId, endpoint: &Endpoint, source: Option<Ipv4Addr>) -> io::Result<()> {
         let socket = new_socket(endpoint)?;
         socket.set_recv_buffer_size(RECEIVE_BUFFER_SIZE)?;
+        if let Err(error) = set_option(&socket, libc::SOL_UDP, libc::UDP_GRO, &1_i32) {
+            tracing::info!("the kernel does not combine received packets: {error}");
+        }
         let group = *endpoint.address.ip();
         if group.is_multicast() {
             // Several streams can use the same port or the same group.
@@ -139,33 +148,52 @@ impl PacketIo for SocketIo {
         Ok(())
     }
 
-    fn receive(&mut self, free: &mut Vec<Buffer>, received: &mut Vec<(PathId, Buffer)>) -> bool {
+    fn receive(&mut self, received: &mut Vec<(PathId, Buffer)>) -> bool {
         let Some(id) = self.ready.pop_front() else { return false };
         let receiver = self.receivers.get_mut(&id).expect("a closed path is not ready");
-        self.buffers.resize_with(BATCH_SIZE, || free.pop().unwrap_or_else(Buffer::new));
-        let result = receive(receiver.socket.as_fd(), &mut self.buffers, receiver.source);
+        let result = receive(receiver.socket.as_fd(), &mut self.memory, receiver.source, |buffer| {
+            received.push((id, buffer));
+        });
         // There can be more packets after an error, for example after an ICMP message.
         receiver.is_ready = !matches!(&result, Err(error) if error.kind() == ErrorKind::WouldBlock);
         if receiver.is_ready {
             self.ready.push_back(id);
         }
-        received.extend(self.buffers.drain(..result.unwrap_or(0)).map(|buffer| (id, buffer)));
         !self.ready.is_empty()
     }
 
     fn send(&mut self, id: PathId, packets: &[Packet]) -> io::Result<usize> {
-        let Some(socket) = self.senders.get(&id) else { return Err(ErrorKind::NotConnected.into()) };
-        match send(socket.as_fd(), packets) {
-            // The answer to an earlier packet.
-            Err(error) if error.kind() == ErrorKind::ConnectionRefused => send(socket.as_fd(), packets),
-            result => result,
-        }
-        .or_else(|error| match error.raw_os_error() {
+        let Some(sender) = self.senders.get_mut(&id) else { return Err(ErrorKind::NotConnected.into()) };
+        sender.send(packets).or_else(|error| match error.raw_os_error() {
             Some(libc::EAGAIN | libc::ENOBUFS) => Ok(0),
             // The receiver does not exist, which is not an error for a sender.
             Some(libc::ECONNREFUSED) => Ok(packets.len()),
             _ => Err(error),
         })
+    }
+}
+
+impl SendSocket {
+    fn send(&mut self, packets: &[Packet]) -> io::Result<usize> {
+        let result = match send(self.socket.as_fd(), packets, self.can_segment) {
+            // The answer to an earlier packet.
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                send(self.socket.as_fd(), packets, self.can_segment)
+            }
+            result => result,
+        };
+        match result {
+            // The error is EMSGSIZE if a packet is larger than the MTU. A single one is then fragmented.
+            Err(error)
+                if self.can_segment
+                    && matches!(error.raw_os_error(), Some(libc::EMSGSIZE | libc::EINVAL | libc::EIO)) =>
+            {
+                tracing::info!("the kernel does not segment the packets of a path: {error}");
+                self.can_segment = false;
+                send(self.socket.as_fd(), packets, false)
+            }
+            result => result,
+        }
     }
 }
 
@@ -244,5 +272,28 @@ impl Timer {
         };
         let status = unsafe { libc::timerfd_settime(self.0.as_raw_fd(), 0, &value, null_mut()) };
         if status < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::UdpSocket;
+
+    use super::*;
+
+    #[test]
+    fn sends_single_packets_if_the_kernel_cannot_segment() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+        socket.connect(&receiver.local_addr().unwrap().into()).unwrap();
+        // The kernel rejects segmentation without checksums.
+        set_option(&socket, libc::SOL_SOCKET, libc::SO_NO_CHECK, &1_i32).unwrap();
+        let mut sender = SendSocket { socket, can_segment: true };
+        let packets = [Packet { head: &[1; 12], data: [2; 100].as_slice().into() }; 3];
+        assert_eq!(sender.send(&packets).unwrap(), 3);
+        assert!(!sender.can_segment);
+        for _ in packets {
+            assert_eq!(receiver.recv(&mut [0; 200]).unwrap(), 112);
+        }
     }
 }

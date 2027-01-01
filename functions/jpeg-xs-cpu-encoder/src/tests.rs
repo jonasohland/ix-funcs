@@ -118,10 +118,10 @@ fn send_with_rtp(entry: &Entry, codestream: &[u8]) -> Vec<u8> {
     let mut receiver = Receiver::<Vec<u8>>::new(config, clock, rate, 64, Box::new(depacketizer));
     let now = Now { monotonic: Instant::now(), tai: entry.info.presentation_time };
     let mut head = Head::EMPTY;
-    for index in 0..sender.start(codestream, &entry.info).unwrap() {
+    for index in 0..sender.start(codestream.into(), &entry.info).unwrap() {
         let range = sender.packet(index, &mut head);
         let packet = [head.bytes(), &codestream[range]].concat();
-        receiver.receive(0, packet, now, &mut writer, &mut Vec::new());
+        receiver.receive(0, packet, now, &mut writer);
     }
     let (received, data) = read_entry(&mut reader);
     assert_eq!(received.info.presentation_time, entry.info.presentation_time);

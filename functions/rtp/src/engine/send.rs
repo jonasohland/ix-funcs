@@ -1,5 +1,6 @@
 use std::{
     io,
+    ops::Range,
     time::{Duration, Instant},
 };
 
@@ -25,8 +26,6 @@ pub struct SendStream {
     sender: Sender,
     pacing: Pacing,
     path_count: usize,
-    /// The frame that is sent at the moment.
-    data: Vec<u8>,
     transmission: Option<Transmission>,
     monitor: Monitor,
     has_failed: bool,
@@ -84,7 +83,6 @@ impl SendStream {
             sender,
             pacing: Pacing::new(settings.offset, frame_rate),
             path_count: settings.paths.len(),
-            data: Vec::new(),
             transmission: None,
             monitor,
             has_failed: false,
@@ -124,7 +122,7 @@ impl SendStream {
         loop {
             let entry = self.read(now.monotonic)?;
             self.stats.frames += 1;
-            match self.sender.start(&self.data, &entry.info) {
+            match self.sender.start(self.reader.entry_data(), &entry.info) {
                 Ok(count) => {
                     let (schedule, deviation) = self.pacing.schedule(entry.info.presentation_time, now);
                     self.stats.add_deviation(deviation);
@@ -140,7 +138,7 @@ impl SendStream {
 
     fn read(&mut self, now: Instant) -> Option<Entry> {
         loop {
-            match self.reader.read(&mut self.data) {
+            match self.reader.read_in_place() {
                 Ok(Read::Entry(entry)) => return Some(entry),
                 Ok(Read::Lost) => self.stats.skipped += 1,
                 Ok(Read::Closed) => self.fail("the flow is closed"),
@@ -210,18 +208,19 @@ impl SendStream {
 
     fn send_batch(
         &self,
-        indexes: std::ops::Range<usize>,
+        indexes: Range<usize>,
         send: impl FnOnce(&[Packet]) -> io::Result<usize>,
     ) -> io::Result<usize> {
         let count = indexes.len();
+        let entry = self.reader.entry_data();
         let mut heads = [Head::EMPTY; BATCH_SIZE];
         let mut parts = [const { 0..0 }; BATCH_SIZE];
         for ((index, head), part) in indexes.zip(&mut heads).zip(&mut parts) {
             *part = self.sender.packet(index, head);
         }
-        let mut packets = [Packet { head: &[], data: &[] }; BATCH_SIZE];
+        let mut packets = [Packet { head: &[], data: entry }; BATCH_SIZE];
         for ((packet, head), part) in packets.iter_mut().zip(&heads).zip(parts).take(count) {
-            *packet = Packet { head: head.bytes(), data: &self.data[part] };
+            *packet = Packet { head: head.bytes(), data: entry.slice(part) };
         }
         send(&packets[..count])
     }

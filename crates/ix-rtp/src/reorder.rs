@@ -57,9 +57,9 @@ impl<T> Reorder<T> {
     }
 
     /// Removes all packets and starts at another number.
-    pub fn restart(&mut self, next: u16, mut free: impl FnMut(T)) {
+    pub fn restart(&mut self, next: u16) {
         if self.count > 0 {
-            self.packets.iter_mut().filter_map(Option::take).for_each(|held| free(held.packet));
+            self.packets.fill_with(|| None);
         }
         self.count = 0;
         self.arrivals.clear();
@@ -145,7 +145,7 @@ mod tests {
 
     fn create(next: u16) -> (Reorder<u16>, Instant) {
         let mut reorder = Reorder::new(8, LIMIT);
-        reorder.restart(next, |_| panic!("there is no packet"));
+        reorder.restart(next);
         (reorder, Instant::now())
     }
 
@@ -188,9 +188,8 @@ mod tests {
         assert_eq!(reorder.insert(91, now, 0), Err((Rejected::Outside, 0)));
         assert_eq!(reorder.insert(92, now, 0), Err((Rejected::Late, 0)));
         reorder.insert(107, now, 107).unwrap();
-        let mut removed = Vec::new();
-        reorder.restart(5000, |packet| removed.push(packet));
-        assert_eq!(removed, [107]);
+        reorder.restart(5000);
+        assert_eq!(reorder.deadline(), None);
         reorder.insert(5000, now, 1).unwrap();
         assert_eq!(take(&mut reorder, now), [Packet(1)]);
     }

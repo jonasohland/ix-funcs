@@ -122,6 +122,35 @@ fn reads_to_a_buffer_with_a_fixed_size() {
 }
 
 #[test]
+fn reads_in_place_if_the_entry_is_contiguous() {
+    let domain = Domain::new();
+    let mut writer = domain.create(5);
+    let mut reader = domain.open();
+    assert_eq!(reader.read_in_place().unwrap(), Read::Pending);
+    assert!(reader.entry_data().is_empty());
+    let mut addresses = Vec::new();
+    for seed in 0..5 {
+        let content = data(seed, 128);
+        writer.write(&content, OTHER).unwrap();
+        let read = reader.read_in_place().unwrap();
+        assert!(matches!(read, Read::Entry(entry) if entry.index == seed * 2), "{read:?}");
+        let entry = reader.entry_data();
+        assert_eq!((entry.len(), entry.copy_start(&mut [0; 200])), (128, &content[..]));
+        addresses.push(entry.as_ptr());
+    }
+    let slot_address = |slot: usize| addresses[0].wrapping_add(slot % 5 * 64);
+    let copies: Vec<_> = (0..5).map(|index| addresses[index] != slot_address(index * 2)).collect();
+    // The third entry has the last slot and the first one.
+    assert_eq!(copies, [false, false, true, false, false]);
+
+    writer.write(&[], OTHER).unwrap();
+    assert!(matches!(reader.read_in_place().unwrap(), Read::Entry(_)) && reader.entry_data().is_empty());
+    (0..3).for_each(|seed| writer.write(&data(seed, 128), OTHER).unwrap());
+    assert_eq!(reader.read_in_place().unwrap(), Read::Lost);
+    assert!(reader.entry_data().is_empty());
+}
+
+#[test]
 fn peeks_at_an_entry_and_skips_it() {
     let domain = Domain::new();
     let mut writer = domain.create(4);

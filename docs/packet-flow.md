@@ -67,6 +67,8 @@ An entry is one complete codestream, from the marker SOC to the marker EOC. It h
 
 `Reader::read_to` copies the entry into memory of a fixed size instead, for example memory that is registered with CUDA. It skips an entry that is larger. `peek` returns the next entry without its data, and `skip` continues after it.
 
+After `Reader::read_in_place`, `entry_data` returns the entry in the shared memory as `SharedBytes`, without a copy. Only an entry that continues at the start of the ring is copied. The writer can overwrite the entry after the call, and the reader does not detect it.
+
 The error `Damaged` means that the descriptors are not consistent although they were not overwritten. The reader does not continue after it, so the flow has to be opened again.
 
 If a writer crashes, its readers get `Pending` until another process replaces or removes the flow.

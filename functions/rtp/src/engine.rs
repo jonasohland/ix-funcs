@@ -27,8 +27,6 @@ const TICK: Duration = Duration::from_micros(250);
 /// The number of batches that are received before the senders are checked again.
 const MAX_BATCHES: usize = 16;
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
-/// More buffers are only allocated while packets wait for missing ones.
-const MAX_FREE_BUFFERS: usize = 4096;
 
 pub enum Stream {
     Send(SendStream),
@@ -44,7 +42,6 @@ struct Engine<I> {
     io: I,
     streams: HashMap<StreamId, ActiveStream>,
     next_id: StreamId,
-    free: Vec<Buffer>,
     received: Vec<(PathId, Buffer)>,
     next_tick: Instant,
     next_report: Instant,
@@ -150,7 +147,6 @@ impl<I: PacketIo> Engine<I> {
             io,
             streams: HashMap::new(),
             next_id: 0,
-            free: Vec::new(),
             received: Vec::new(),
             next_tick: now,
             next_report: now + REPORT_INTERVAL,
@@ -208,14 +204,12 @@ impl<I: PacketIo> Engine<I> {
 
     fn receive(&mut self) -> bool {
         for _ in 0..MAX_BATCHES {
-            let has_more = self.io.receive(&mut self.free, &mut self.received);
+            let has_more = self.io.receive(&mut self.received);
             let now = now();
             for (path, buffer) in self.received.drain(..) {
-                match self.streams.get_mut(&path.stream()).map(|active| &mut *active.stream) {
-                    Some(Stream::Receive(stream)) => {
-                        stream.receive(path.index(), buffer, now, &mut self.free);
-                    }
-                    _ => self.free.push(buffer),
+                let stream = self.streams.get_mut(&path.stream()).map(|active| &mut *active.stream);
+                if let Some(Stream::Receive(stream)) = stream {
+                    stream.receive(path.index(), buffer, now);
                 }
             }
             if !has_more {
@@ -235,7 +229,6 @@ impl<I: PacketIo> Engine<I> {
         let is_report = now.monotonic >= self.next_report;
         if is_report {
             self.next_report = now.monotonic + REPORT_INTERVAL;
-            self.free.truncate(MAX_FREE_BUFFERS);
         }
         let mut next = (!self.streams.is_empty()).then_some(self.next_report);
         for (id, active) in &mut self.streams {
@@ -250,7 +243,7 @@ impl<I: PacketIo> Engine<I> {
                     Some(self.next_tick)
                 }
                 Stream::Receive(stream) => {
-                    let deadline = stream.poll(now.monotonic, &mut self.free);
+                    let deadline = stream.poll(now.monotonic);
                     if is_report {
                         stream.report();
                     }

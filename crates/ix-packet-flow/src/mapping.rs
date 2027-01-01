@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::{
+    SharedBytes,
     futex::wake_all,
     layout::{Config, Descriptor, Header, State},
 };
@@ -86,6 +87,11 @@ impl Mapping {
     /// Other processes can read or change the payload at any time, so there is no reference to it.
     pub fn payload(&self, slot: u64) -> *mut u8 {
         unsafe { self.memory.address.add(self.config.slot_offset(slot)) }.as_ptr()
+    }
+
+    pub fn contiguous_slots(&self, first: u64, size: usize) -> SharedBytes<'_> {
+        assert!(self.config.slot_offset(first) + size <= self.memory.size);
+        unsafe { SharedBytes::from_mapped_memory(self.payload(first), size) }
     }
 
     /// Must be called before the writer changes a slot with an index below `end`. `end` must not decrease.

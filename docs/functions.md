@@ -265,6 +265,8 @@ Encodes video to JPEG XS and writes the codestreams to a packet flow. The encode
 
 The complete definition is in `jpeg_xs_encoder.proto`. `check` asks the library for the largest codestream of the format, so a format that JPEG XS does not support is rejected before the current instance is stopped. A codestream that is too small for its headers is only found when the instance is created. This needs a picture with very few pixels, because `bits_per_pixel` is at least 1.
 
+The level and the sublevel in the picture header follow VSF TR-08. Above its limits, which are 4 bits per pixel, 60 frames per second and 8192x4320, they follow ISO/IEC 21122-2:2019. The log has the selected document when the instance is created.
+
 The GPU writes the codestream to registered host memory, and `finish` checks the result of the encoder before the frame is committed.
 
 The pixel format v210a is rejected, because `ix-core` does not support it. VSF TR-08 requires a separate codestream for the alpha channel, but the library encodes it as a fourth component.
@@ -294,6 +296,15 @@ Decodes a packet flow with JPEG XS to v210. The decoder is the library in the fl
 The complete definition is in `jpeg_xs_decoder.proto`.
 
 The library needs the picture header of the stream to create a decoder. The processor therefore creates it in the first tick, and again if the header changes. This blocks the loop, and frames are lost if it takes longer than the 16 frames in the flow.
+
+Processing time, measured on 2026-12-29 with 3 bits per pixel. The codestreams came from `jpeg-xs-encoder` on the other host over RTP, in about 390 frames. The maximum includes the first frames:
+
+| Format | `ixdev-gpu1`, RTX A5000, median and maximum |
+|---|---|
+| 1080p50 | 1.1 ms, 4.7 ms |
+| 2160p50 | 3.2 ms, 8.0 ms |
+
+No frame was lost. In a test with the encoder on the same host, the decoder was created within 0.1 s after the instance, also for 2160p50.
 
 The processor compares the header of each codestream before it is decoded. The library requires the same bytes also in comments, for example a timecode. If only the content of comments is different, the processor replaces it in its copy of the codestream, and keeps the decoder. A codestream with a header that is not valid is not decoded, and also does not replace the decoder.
 

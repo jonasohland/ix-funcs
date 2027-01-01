@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    Config, Entry, Error, Notification, Result,
+    Config, Entry, Error, Notification, Result, SharedBytes,
     directory::{data_path, definition_path, flow_path, has_data},
     entry::Fragment,
     io_error,
@@ -35,6 +35,11 @@ struct Visit {
     slot_count: u64,
 }
 
+enum EntryLocation {
+    Flow { first_slot: u64, size: usize },
+    Copy,
+}
+
 /// Reads a flow. The writer does not know its readers and does not wait for them.
 pub struct Reader {
     mapping: Mapping,
@@ -44,6 +49,8 @@ pub struct Reader {
     next: u64,
     /// The data file was deleted, but the flow was not closed.
     is_deleted: bool,
+    entry_location: EntryLocation,
+    entry_copy: Vec<u8>,
 }
 
 impl Reader {
@@ -61,7 +68,15 @@ impl Reader {
             return Err(Error::NotFound(id.into()));
         }
         let mapping = Mapping::open(&data, false).map_err(error)?.ok_or_else(|| Error::UnknownLayout(id.into()))?;
-        let mut reader = Self { mapping, data, definition, next: 0, is_deleted: false };
+        let mut reader = Self {
+            mapping,
+            data,
+            definition,
+            next: 0,
+            is_deleted: false,
+            entry_location: EntryLocation::Copy,
+            entry_copy: Vec::new(),
+        };
         reader.seek();
         Ok(reader)
     }
@@ -116,6 +131,40 @@ impl Reader {
             return Err(Error::TooLarge { size, max: buffer.len() });
         }
         Ok((read, size))
+    }
+
+    /// Reads the next entry without a copy. `entry_data` then returns its data. If its fragments are not one after the
+    /// other in memory, the entry is copied into a buffer of the reader.
+    ///
+    /// The writer can overwrite the entry at any time after this call.
+    pub fn read_in_place(&mut self) -> Result<Read> {
+        self.entry_copy.clear();
+        self.entry_location = EntryLocation::Copy;
+        let first_slot = self.next;
+        let start = self.mapping.payload(first_slot).cast_const();
+        let (mut size, mut is_contiguous) = (0, true);
+        let visit = self.visit(|payload, fragment_size| {
+            is_contiguous &= payload == start.wrapping_add(size);
+            size += fragment_size;
+        })?;
+        if matches!(visit.read, Read::Entry(_)) {
+            if !is_contiguous {
+                let mut copy = std::mem::take(&mut self.entry_copy);
+                let result = self.read(&mut copy);
+                self.entry_copy = copy;
+                return result;
+            }
+            self.entry_location = EntryLocation::Flow { first_slot, size };
+        }
+        Ok(self.advance(visit))
+    }
+
+    /// The data of the entry from the last call of `read_in_place`. It is empty if the result was not an entry.
+    pub fn entry_data(&self) -> SharedBytes<'_> {
+        match self.entry_location {
+            EntryLocation::Flow { first_slot, size } => self.mapping.contiguous_slots(first_slot, size),
+            EntryLocation::Copy => self.entry_copy.as_slice().into(),
+        }
     }
 
     /// Returns the next entry without its data. The next call of `read` returns it again, or `Lost`.

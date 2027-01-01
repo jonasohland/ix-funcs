@@ -141,41 +141,39 @@ impl<B: AsRef<[u8]>> Receiver<B> {
         self.reorder.deadline()
     }
 
-    /// Handles a packet from the path with this index. Buffers that are not needed anymore are added to `free`.
-    pub fn receive(&mut self, path: usize, buffer: B, now: Now, writer: &mut Writer, free: &mut Vec<B>) {
+    /// Handles a packet from the path with this index.
+    pub fn receive(&mut self, path: usize, buffer: B, now: Now, writer: &mut Writer) {
         let Some((header, payload)) =
             Header::parse(buffer.as_ref()).filter(|(header, _)| header.payload_type == self.payload_type)
         else {
             self.stats.ignored += 1;
-            free.push(buffer);
             return;
         };
         if self.stream.as_ref().is_none_or(|stream| stream.ssrc != header.ssrc && stream.is_silent(now)) {
-            self.restart(&header, now, writer, free);
+            self.restart(&header, now, writer);
         }
         let mut held = Held { header, payload, arrival: now.tai, buffer };
         while self.is_current(&header) {
             match self.reorder.insert(header.sequence, now.monotonic, held) {
                 Ok(()) => {
                     self.current().add(&header);
-                    return self.accept(path, header.sequence, now, writer, free);
+                    return self.accept(path, header.sequence, now, writer);
                 }
                 Err((Rejected::Full, rejected)) => {
                     held = rejected;
                     let missing = self.reorder.skip_gap().expect("a full window has packets");
                     self.lose(missing, writer);
-                    self.poll(now.monotonic, writer, free);
+                    self.poll(now.monotonic, writer);
                     continue;
                 }
                 Err((Rejected::Late, rejected)) => {
                     match self.current().check_late(&header, now) {
                         Late::Duplicate => {
-                            free.push(rejected.buffer);
-                            return self.accept(path, header.sequence, now, writer, free);
+                            return self.accept(path, header.sequence, now, writer);
                         }
                         Late::Other => {}
                         Late::NewStream => {
-                            self.restart(&header, now, writer, free);
+                            self.restart(&header, now, writer);
                             held = rejected;
                             continue;
                         }
@@ -188,14 +186,13 @@ impl<B: AsRef<[u8]>> Receiver<B> {
                 break;
             }
             // The window then starts at this packet.
-            self.restart(&header, now, writer, free);
+            self.restart(&header, now, writer);
         }
         self.stats.ignored += 1;
-        free.push(held.buffer);
     }
 
     /// Reports packets as lost if the time limit has ended.
-    pub fn poll(&mut self, now: Instant, writer: &mut Writer, free: &mut Vec<B>) {
+    pub fn poll(&mut self, now: Instant, writer: &mut Writer) {
         while let Some(next) = self.reorder.next(now) {
             match next {
                 Next::Packet(held) => {
@@ -204,7 +201,6 @@ impl<B: AsRef<[u8]>> Receiver<B> {
                         self.last_error = Some(error.to_string());
                         self.discard(writer);
                     }
-                    free.push(held.buffer);
                 }
                 Next::Lost(count) => self.lose(count, writer),
             }
@@ -225,8 +221,8 @@ impl<B: AsRef<[u8]>> Receiver<B> {
         self.stream.as_ref().is_some_and(|stream| stream.ssrc == header.ssrc)
     }
 
-    fn restart(&mut self, header: &Header, now: Now, writer: &mut Writer, free: &mut Vec<B>) {
-        self.reorder.restart(header.sequence, |held| free.push(held.buffer));
+    fn restart(&mut self, header: &Header, now: Now, writer: &mut Writer) {
+        self.reorder.restart(header.sequence);
         if self.stream.is_some() {
             self.discard(writer);
             self.depacketizer.lost();
@@ -244,7 +240,7 @@ impl<B: AsRef<[u8]>> Receiver<B> {
         });
     }
 
-    fn accept(&mut self, path: usize, sequence: u16, now: Now, writer: &mut Writer, free: &mut Vec<B>) {
+    fn accept(&mut self, path: usize, sequence: u16, now: Now, writer: &mut Writer) {
         let stream = self.stream.as_mut().expect("a packet was accepted");
         stream.last_arrival = now.monotonic;
         let number = stream.number(sequence);
@@ -258,7 +254,7 @@ impl<B: AsRef<[u8]>> Receiver<B> {
             // It was counted as missing before.
             stats.missing = stats.missing.saturating_sub(1);
         }
-        self.poll(now.monotonic, writer, free);
+        self.poll(now.monotonic, writer);
     }
 
     fn deliver(&mut self, held: &Held<B>, writer: &mut Writer) -> Result<()> {

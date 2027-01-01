@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use ix_packet_flow::SharedBytes;
+
 use super::{MAX_PACKETS, PAYLOAD_HEADER_SIZE, PayloadHeader, PictureHeader, VideoInformation, boxes::BOXES_SIZE};
 use crate::{Error, HEADER_SIZE, Head, Packetizer, Result};
 
@@ -7,6 +9,8 @@ use crate::{Error, HEADER_SIZE, Head, Packetizer, Result};
 const DATA_ALIGNMENT: usize = 8;
 /// The first packet needs space for the boxes and the picture header.
 pub const MIN_PACKET_SIZE: usize = 256;
+
+const MAX_PICTURE_HEADER_END: usize = 256;
 
 pub struct JpegXsPacketizer {
     video: VideoInformation,
@@ -31,14 +35,16 @@ impl JpegXsPacketizer {
 }
 
 impl Packetizer for JpegXsPacketizer {
-    fn start(&mut self, entry: &[u8]) -> Result<usize> {
-        let boxes = self.video.to_boxes(&PictureHeader::parse(entry)?)?;
-        let count = (BOXES_SIZE + entry.len()).div_ceil(self.data_size);
+    fn start(&mut self, entry: SharedBytes) -> Result<usize> {
+        let mut headers = [0; MAX_PICTURE_HEADER_END];
+        let boxes = self.video.to_boxes(&PictureHeader::parse(entry.copy_start(&mut headers))?)?;
+        let size = entry.len();
+        let count = (BOXES_SIZE + size).div_ceil(self.data_size);
         if count > MAX_PACKETS {
-            return Err(Error::Unsupported(format!("a JPEG XS frame with {} bytes", entry.len())));
+            return Err(Error::Unsupported(format!("a JPEG XS frame with {size} bytes")));
         }
         self.boxes = boxes;
-        self.entry_size = entry.len();
+        self.entry_size = size;
         self.count = count;
         self.frame = (self.frame + 1) % 32;
         Ok(count)

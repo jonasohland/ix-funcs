@@ -13,7 +13,7 @@ control_plane_image=$(provide mock-control-plane)
 check() {
   local log
   log=$(kubectl -n "$namespace" logs "$1" -c encoder) || return
-  [[ $log == *"created for 1920x1080 v210 with 777600 bytes for each frame"* ]]
+  [[ $log == *"created for 1920x1080 v210 with 777600 bytes for each frame, level of VSF TR-08"* ]]
 }
 
 prepare_namespace

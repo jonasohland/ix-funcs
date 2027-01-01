@@ -8,6 +8,7 @@ mod futex;
 mod layout;
 mod mapping;
 mod reader;
+mod shared_bytes;
 mod writer;
 
 use std::{io, path::Path};
@@ -17,6 +18,7 @@ pub use entry::{Entry, EntryInfo};
 pub use futex::Notification;
 pub use layout::Config;
 pub use reader::{Read, Reader};
+pub use shared_bytes::SharedBytes;
 pub use writer::Writer;
 
 #[derive(Debug, thiserror::Error)]

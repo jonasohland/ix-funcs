@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use ix_packet_flow::{Config, EntryInfo, Read, Reader, Writer};
 use ix_testing::{Domain, codestream};
@@ -38,7 +41,7 @@ fn sender(ssrc: u32, sequence: u16) -> Sender {
 
 fn packets(sender: &mut Sender, entry: &[u8], time: i64) -> Vec<Packet> {
     let info = EntryInfo { presentation_time: time, end_of_frame: true, ..EntryInfo::default() };
-    let count = sender.start(entry, &info).unwrap();
+    let count = sender.start(entry.into(), &info).unwrap();
     let mut head = Head::EMPTY;
     let packet = |index| {
         let range = sender.packet(index, &mut head);
@@ -53,13 +56,25 @@ fn stream(ssrc: u32, sequence: u16, frames: std::ops::Range<i64>) -> Vec<Packet>
     frames.flat_map(|index| packets(&mut sender, &content(index as u64), frame_time(index))).collect()
 }
 
+/// Counts the packets that the receiver has not dropped.
+struct CountedPacket {
+    packet: Packet,
+    _counter: Arc<()>,
+}
+
+impl AsRef<[u8]> for CountedPacket {
+    fn as_ref(&self) -> &[u8] {
+        &self.packet
+    }
+}
+
 struct Test {
     _domain: Domain,
     writer: Writer,
     reader: Reader,
-    receiver: Receiver<Packet>,
+    receiver: Receiver<CountedPacket>,
     now: Now,
-    free: Vec<Packet>,
+    counter: Arc<()>,
 }
 
 impl Test {
@@ -70,17 +85,22 @@ impl Test {
         let config = ReceiverConfig { payload_type: PAYLOAD_TYPE, reorder_limit: LIMIT, time_source };
         let receiver = Receiver::new(config, CLOCK, RATE, 64, Box::new(JpegXsDepacketizer::new(64, 32)));
         let now = Now { monotonic: Instant::now(), tai: TIME + 1_000_000 };
-        Self { _domain: domain, writer, reader, receiver, now, free: Vec::new() }
+        Self { _domain: domain, writer, reader, receiver, now, counter: Arc::default() }
     }
 
     fn wait(&mut self, time: Duration) {
         self.now.monotonic += time;
         self.now.tai += time.as_nanos() as i64;
-        self.receiver.poll(self.now.monotonic, &mut self.writer, &mut self.free);
+        self.receiver.poll(self.now.monotonic, &mut self.writer);
+    }
+
+    fn held_count(&self) -> usize {
+        Arc::strong_count(&self.counter) - 1
     }
 
     fn receive_on(&mut self, path: usize, packet: &Packet) {
-        self.receiver.receive(path, packet.clone(), self.now, &mut self.writer, &mut self.free);
+        let packet = CountedPacket { packet: packet.clone(), _counter: self.counter.clone() };
+        self.receiver.receive(path, packet, self.now, &mut self.writer);
     }
 
     fn receive<'a>(&mut self, packets: impl IntoIterator<Item = &'a Packet>) {
@@ -168,7 +188,7 @@ fn restores_frames() {
         assert_eq!(test.frames().len(), 1);
     }
     assert_eq!(test.receiver.stats().paths[0], PathStats { received: 200, missing: 0 });
-    assert_eq!((test.free.len(), test.receiver.stats().lost), (200, 0));
+    assert_eq!((test.held_count(), test.receiver.stats().lost), (0, 0));
 }
 
 #[test]
@@ -182,7 +202,7 @@ fn drops_incomplete_frames() {
     let expected = [(0, false), (1, false), (3, true), (5, true), (7, true), (10, true), (11, false)];
     assert_eq!(test.frames(), expected);
     assert_eq!((test.receiver.stats().lost, test.receiver.stats().damaged), (9, 0));
-    assert_eq!(test.free.len(), 51);
+    assert_eq!(test.held_count(), 0);
 }
 
 #[test]
@@ -325,7 +345,7 @@ fn ignores_other_packets() {
     let mut packet = stream(1, 0, 0..1).remove(0);
     packet[1] = 97;
     test.receive([&packet, &vec![0; 5], &vec![]]);
-    assert_eq!((test.receiver.stats().ignored, test.free.len()), (3, 3));
+    assert_eq!((test.receiver.stats().ignored, test.held_count()), (3, 0));
 }
 
 #[test]
@@ -384,7 +404,6 @@ fn counts_missing_packets_after_a_long_outage_of_a_path() {
         if !(100..140_100).contains(&index) && index % 2 == 0 {
             test.receive_on(1, &packet(index));
         }
-        test.free.clear();
     }
     let received = 50 + 9900 / 2;
     let paths = [PathStats { received: 150_000, missing: 0 }, PathStats { received, missing: 149_999 - received }];

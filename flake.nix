@@ -22,11 +22,19 @@
         system:
         import nixpkgs {
           inherit system;
-          overlays = [ mxl.overlays.default ];
+          overlays = [
+            mxl.overlays.default
+            (_: prev: {
+              mxl = prev.mxl.override {
+                # The default of MXL is ARMv8.5, which AWS Graviton2 does not have.
+                targetArch = if prev.stdenv.hostPlatform.isAarch64 then "armv8.2-a" else null;
+              };
+            })
+          ];
           config = {
             allowUnfreePredicate = (import nixpkgs { inherit system; })._cuda.lib.allowUnfreeCudaPredicate;
-            # RTX A5000 and RTX 4000 Ada.
-            cudaCapabilities = [
+            # RTX A5000 and RTX 4000 Ada, and the T4G of the AWS instances with Graviton2.
+            cudaCapabilities = nixpkgs.lib.optional (system == "aarch64-linux") "7.5" ++ [
               "8.6"
               "8.9"
             ];
@@ -57,7 +65,8 @@
           inherit (pkgs.stdenv.hostPlatform) system;
           mxl-sdk = pkgs.callPackage ./nix/mxl-sdk.nix { };
           rustPackage = pkgs.callPackage ./nix/rust-package.nix { inherit mxl-sdk ix-jxs svt-jpeg-xs; };
-          inherit (ix-jpeg-xs.packages.${system}) ix-jxs;
+          # Built for the same GPUs as the code of this flake.
+          ix-jxs = ix-jpeg-xs.packages.${system}.ix-jxs.override { inherit (pkgs) cudaPackages; };
           svt-jpeg-xs = pkgs.callPackage ./nix/svt-jpeg-xs.nix { };
         in
         {

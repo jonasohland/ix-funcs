@@ -14,9 +14,18 @@ template <typename Function> void checkJxs(Function &&function) {
   }
 }
 
+// VSF TR-08 does not allow all formats and sizes that JPEG XS allows.
+bool isInTr08(ix_jxs_config config) {
+  config.conformance = IX_JXS_CONFORMANCE_TR08;
+  auto size = std::size_t{0};
+  auto error = ix_jxs_error{};
+  return ix_jxs_max_codestream_size(&config, &size, &error) == IX_JXS_OK
+         && config.target_size <= size;
+}
+
 ix_jxs_config toJxs(JpegXsEncoder::Config const &config) {
   auto const &format = config.format;
-  return {
+  auto jxs = ix_jxs_config{
       .layout = IX_JXS_LAYOUT_V210,
       .width = format.width,
       .height = format.height,
@@ -26,7 +35,12 @@ ix_jxs_config toJxs(JpegXsEncoder::Config const &config) {
       .frame_rate_denominator = format.rate.denominator,
       .packet_raw_mode = 0,
       .target_size = JpegXsEncoder::codestreamSize(config),
+      .conformance = IX_JXS_CONFORMANCE_2019,
   };
+  if (isInTr08(jxs)) {
+    jxs.conformance = IX_JXS_CONFORMANCE_TR08;
+  }
+  return jxs;
 }
 } // namespace
 
@@ -61,8 +75,12 @@ JpegXsEncoder::JpegXsEncoder(Config const &config)
     return ix_jxs_encoder_create(&jxs, &encoder, error);
   });
   _encoder = {encoder, Destroy{gpu}};
-  IX_LOG_INFO("created for {}x{} v210 with {} bytes for each frame", jxs.width,
-              jxs.height, _size);
+  IX_LOG_INFO("created for {}x{} v210 with {} bytes for each frame, level of "
+              "{}",
+              jxs.width, jxs.height, _size,
+              jxs.conformance == IX_JXS_CONFORMANCE_TR08
+                  ? "VSF TR-08"
+                  : "ISO/IEC 21122-2:2019");
 }
 
 void JpegXsEncoder::process(ix::Tick const &, Params const &, Values const &,

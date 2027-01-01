@@ -28,14 +28,14 @@ impl ReceiveStream {
         self.path_count = settings.paths.len();
     }
 
-    pub fn receive(&mut self, path: usize, buffer: Buffer, now: Now, free: &mut Vec<Buffer>) {
-        self.receiver.receive(path, buffer, now, &mut self.writer, free);
+    pub fn receive(&mut self, path: usize, buffer: Buffer, now: Now) {
+        self.receiver.receive(path, buffer, now, &mut self.writer);
     }
 
     /// Returns when it must be called again.
-    pub fn poll(&mut self, now: Instant, free: &mut Vec<Buffer>) -> Option<Instant> {
+    pub fn poll(&mut self, now: Instant) -> Option<Instant> {
         self.receiver.deadline()?;
-        self.receiver.poll(now, &mut self.writer, free);
+        self.receiver.poll(now, &mut self.writer);
         self.receiver.deadline()
     }
 

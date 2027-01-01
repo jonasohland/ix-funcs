@@ -1,10 +1,12 @@
 //! Sends and receives packets in batches. Another implementation can use AF_XDP or DPDK.
 
 mod batch;
+mod memory;
 mod socket;
 
-use std::{io, time::Duration};
+use std::{io, ops::Range, sync::Arc, time::Duration};
 
+use ix_packet_flow::SharedBytes;
 use ix_rtp::MAX_PATHS;
 
 pub use self::socket::SocketIo;
@@ -12,9 +14,6 @@ use crate::settings::Endpoint;
 
 /// The maximum number of packets in one call.
 pub const BATCH_SIZE: usize = 64;
-
-/// The largest packet is one of 9000 bytes with its IP header.
-const BUFFER_SIZE: usize = 9216;
 
 pub type StreamId = u64;
 
@@ -37,21 +36,15 @@ impl PathId {
     }
 }
 
-/// The memory for a received packet.
+/// A received packet. The memory can have several packets, and is used again when all of them are dropped.
 pub struct Buffer {
-    memory: Box<[u8]>,
-    size: usize,
-}
-
-impl Buffer {
-    fn new() -> Self {
-        Self { memory: vec![0; BUFFER_SIZE].into(), size: 0 }
-    }
+    memory: Arc<[u8]>,
+    range: Range<usize>,
 }
 
 impl AsRef<[u8]> for Buffer {
     fn as_ref(&self) -> &[u8] {
-        &self.memory[..self.size]
+        &self.memory[self.range.clone()]
     }
 }
 
@@ -59,7 +52,13 @@ impl AsRef<[u8]> for Buffer {
 #[derive(Clone, Copy)]
 pub struct Packet<'a> {
     pub head: &'a [u8],
-    pub data: &'a [u8],
+    pub data: SharedBytes<'a>,
+}
+
+impl Packet<'_> {
+    fn size(&self) -> usize {
+        self.head.len() + self.data.len()
+    }
 }
 
 pub trait PacketIo {
@@ -71,9 +70,8 @@ pub trait PacketIo {
     /// Returns after the timeout, or earlier if there are packets, or if another thread has requested it.
     fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()>;
 
-    /// Adds one batch of packets to `received`. The buffers are taken from `free` if it has enough. Returns false if
-    /// there are no more packets.
-    fn receive(&mut self, free: &mut Vec<Buffer>, received: &mut Vec<(PathId, Buffer)>) -> bool;
+    /// Adds one batch of packets to `received`. Returns false if there are no more packets.
+    fn receive(&mut self, received: &mut Vec<(PathId, Buffer)>) -> bool;
 
     /// Returns the number of packets that were sent. It can be less than the number of `packets`, and the others can
     /// be sent later. There are at most `BATCH_SIZE`.
