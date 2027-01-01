@@ -299,7 +299,9 @@ The control plane assigns the IDs of all output flows and the name of the instan
 
 A restarted function writes to the same flow IDs, so its readers can open the flows again without new configuration. If a flow with the ID already exists, MXL opens it instead of creating a new one. The function then checks that the format of the existing flow matches its own, and fails with an error if it does not.
 
-Only one instance writes to a flow ID. Kubernetes deployments use the `Recreate` strategy, because a rolling update starts the new pod before it stops the old one. The gap during an update is accepted.
+MXL allows several writers for a flow, so that a function, also one of another vendor, can be replaced without a gap. The control plane decides if two instances get the same flow ID. The function does not check if an MXL flow has another writer. A packet flow has only one writer, and a second one fails with an error.
+
+An identity belongs to one process. Kubernetes deployments use the `Recreate` strategy, because a rolling update starts the new pod with the same identity before it stops the old one. The gap during such an update is accepted. A replacement without a gap needs a second process with its own identity. It has not been tested with the functions in this repository.
 
 ## Repository layout
 

@@ -28,7 +28,9 @@ service Control {
   //
   // If a process connects again with the same `process_id`, the new stream replaces the old one. If
   // another process has the same identity, the control plane sends the old process a state without an
-  // instance before it ends its stream, because two processes must not write the same flows.
+  // instance before it ends its stream, because an identity belongs to one process. Processes with
+  // different identities can have the same MXL output flow, for example to replace a function without a
+  // gap. The function does not detect this. A packet flow has only one writer.
   rpc Attach(stream FunctionMessage) returns (stream DesiredState);
 
   // Sends the rows of all tables of an instance, and then each change. The function calls it when it
